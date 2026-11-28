@@ -73,8 +73,8 @@ ASSET_TYPES = {"css": "text/css", "html": "text/html", "htm": "text/html", "txt"
                "json": "application/json", "js": "application/javascript",
                "mjs": "application/javascript", "map": "application/json",
                "svg": "image/svg+xml", "xml": "text/xml", "webmanifest": "application/manifest+json"}
-# A site's login page loads and posts nothing outside its own origin.
-SITE_LOGIN_CSP = ("default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' "
+# A site's HTML pages and login page load and post nothing outside their own origin.
+SITE_CSP = ("default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' "
                   "'unsafe-inline'; img-src 'self'; form-action 'self'; base-uri 'none'; "
                   "frame-ancestors 'none'")
 TEXT_TYPES = ("text/", "application/json", "application/xml", "application/voicexml+xml",
@@ -212,6 +212,7 @@ class HttpCfg:
     site: Any = None
     site_cfgs: dict = field(default_factory=dict)
     site_paths: frozenset = frozenset()
+    own_names: frozenset = frozenset()     # the scenario's own hostname and FQDN
 
 
 DEFAULT_PAGES = [SimpleNamespace(path="/dashboard", title="Dashboard", requires_login=True,
@@ -269,6 +270,7 @@ def build_cfg(ctx: ListenerContext, settings: ServiceSettings) -> HttpCfg:
         cfg.server = settings.banner or "nginx"
         cfg.pages = list(DEFAULT_PAGES)
     cfg.accounts = frozenset(u.lower() for u, _ in settings.accounts)
+    cfg.own_names = frozenset({cfg.hostname, f"{cfg.hostname}.{cfg.domain}"})
     if cfg.sites:
         cfg.site_cfgs = {name: replace(cfg, **fields) for name, fields in per_site.items()}
     return cfg
@@ -532,6 +534,12 @@ class Exchange:
                  host: Optional[str] = None) -> None:
         self.conn = conn
         self.host = host            # the validated host, when it selected a site by name
+        site = cfg.site
+        # A site's own login and pages never sign anyone in: header credentials there are
+        # logged as failed attempts and a session cookie is not honoured.
+        self.on_site_path = site is not None and (
+            any(p.path == req.path for p in site.pages)
+            or (site.login is not None and site.login.path == req.path))
         self.ctx = conn.ctx
         self.cfg = cfg
         self.req = req
@@ -550,12 +558,13 @@ class Exchange:
 
     def _login(self, scheme: str, username: str, secret: str) -> bool:
         cache = self.conn.state.setdefault("http_auth", {})
-        key = (scheme, username, secret)
+        decide = not self.on_site_path
+        key = (scheme, username, secret, self.cfg.site.name if self.cfg.site else None, decide)
         if key in cache:
             return cache[key]
         if len(cache) > 64:
             cache.clear()
-        ok = self.conn.login(username, secret, client=self.ua,
+        ok = self.conn.login(username, secret, decide=decide, client=self.ua,
                              data={"method": scheme, "path": self.req.path[:200],
                                    **self.site_fields()})
         cache[key] = ok
@@ -563,7 +572,7 @@ class Exchange:
 
     def authenticate(self) -> None:
         sid = parse_cookies(self.req.header("cookie")).get(COOKIE_NAME)
-        if sid:
+        if sid and not self.on_site_path:
             store = sessions(self.ctx)
             sess = store.get(sid)
             if sess is not None:
@@ -929,7 +938,7 @@ class Exchange:
         except ValueError:
             return False
         local = {self.cfg.hostname, f"{self.cfg.hostname}.{self.cfg.domain}", "localhost",
-                 str(self.conn.dst_ip)}
+                 str(self.conn.dst_ip)} | self.cfg.own_names
         if host in local:
             return True
         return bool(self.cfg.sites) and self.cfg.sites.lookup(normalise_host(host)) is not None
@@ -976,7 +985,9 @@ class Exchange:
                     return 405, error_page(405, self.cfg.server), "text/html", []
                 ctype = page.content_type + ("; charset=utf-8" if page.content_type.startswith(
                     TEXT_TYPES) else "")
-                return page.status, self.site_text(page.body, page.content_type), ctype, []
+                headers = [("Content-Security-Policy", SITE_CSP)] \
+                    if page.content_type == "text/html" else []
+                return page.status, self.site_text(page.body, page.content_type), ctype, headers
         return None
 
     def site_text(self, text: str, ctype: str, error: str = "") -> bytes:
@@ -1010,7 +1021,7 @@ class Exchange:
         self.log["route"] = "site_login"
         if login.lure:
             self.ev["lure_id"] = login.lure
-        headers = [("Content-Security-Policy", SITE_LOGIN_CSP), ("Cache-Control", "no-store")]
+        headers = [("Content-Security-Policy", SITE_CSP), ("Cache-Control", "no-store")]
         ctype = "text/html; charset=utf-8"
         if method == "GET":
             return 200, self.site_login_page(), ctype, headers

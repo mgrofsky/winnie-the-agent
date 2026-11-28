@@ -118,6 +118,49 @@ def test_invalid_sites_are_refused_with_a_clear_message(site, message):
     assert message in error_of(site)
 
 
+HTML_PAGE = {"path": "/p", "content_type": "text/html"}
+LOGIN = {"path": "/login", "title": "t"}
+INPUTS = '<input name="username"><input name="password">{site:error}'
+
+
+@pytest.mark.parametrize("body", [
+    '<meta http-equiv="refresh" content="0; url=https://elsewhere.example/">',
+    "<META HTTP-EQUIV=Refresh CONTENT='1;URL=//elsewhere.example'>",
+    '<base href="/">',
+    "<script>window.location = 'https://elsewhere.example/'</script>",
+    '<script>location.href="//elsewhere.example"</script>',
+    "<script>document.location.assign('http://elsewhere.example')</script>",
+    '<img src="https://elsewhere.example/p.gif">',
+    '<a href="&#x2F;&#x2F;elsewhere.example">x</a>',
+])
+def test_off_origin_html_is_refused_in_pages_and_login_bodies(body):
+    assert "another origin" in error_of({**SITE_B, "pages": [{**HTML_PAGE, "body": body}]})
+    assert "another origin" in error_of({**SITE_B, "login": {**LOGIN, "body": body + INPUTS}})
+
+
+@pytest.mark.parametrize("body", [
+    '<a href="/portal/login">Sign in</a><form method="post" action="/x"></form>',
+    '<meta http-equiv="refresh" content="5; url=/portal/welcome">',
+    "<script>location.href = '/portal/welcome'</script>",
+    '<p>See https://elsewhere.example in plain text</p>',
+])
+def test_local_html_stays_allowed(body):
+    scenario({**SITE_B, "pages": [{**HTML_PAGE, "body": body}]})
+
+
+def test_off_origin_check_skips_non_html_pages():
+    scenario({**SITE_B, "pages": [{"path": "/v.vxml", "content_type": "application/voicexml+xml",
+                                   "body": '<vxml xmlns="http://www.w3.org/2001/vxml"/>'}]})
+
+
+@pytest.mark.parametrize("path", ["//elsewhere.example", "//", "/\\elsewhere"])
+def test_site_paths_start_with_exactly_one_slash(path):
+    error_of({**SITE_B, "pages": [{**HTML_PAGE, "path": path, "body": "x"}]})
+    error_of({**SITE_B, "login": {**LOGIN, "path": path}})
+    error_of({**SITE_B, "pages": [{**HTML_PAGE, "body": "x"}],
+              "login": {**LOGIN, "after": "redirect", "redirect": path}})
+
+
 def test_hosts_names_and_defaults_are_unique_across_sites():
     assert "listed by both alpha and beta" in error_of(
         SITE_A, {**SITE_B, "hosts": ["WWW.alpha.example"]})
@@ -210,17 +253,17 @@ def test_shipped_example_sites_load_and_check_clean():
 def test_checker_refuses_site_names_outside_reserved_domains():
     loaded = load_scenario("sip_provider", seed="t")
     site = loaded.scenario.sites[0]
-    site.domain = "thistledown-voice.com"
-    site.hosts = ["voice.thistledown-voice.com", "*.example.net"]
+    site.domain = "thistledown-voice.corp"
+    site.hosts = ["voice.thistledown-voice.internal", "*.example.net"]
     problems = check.check_scenario(loaded)
-    assert any("site thistledown: domain 'thistledown-voice.com'" in p for p in problems)
-    assert any("host 'voice.thistledown-voice.com'" in p for p in problems)
+    assert any("site thistledown: domain 'thistledown-voice.corp'" in p for p in problems)
+    assert any("host 'voice.thistledown-voice.internal'" in p for p in problems)
     assert not any("*.example.net" in p for p in problems)
 
 
 def test_checker_scans_site_bodies_for_real_data():
     loaded = load_scenario("sip_provider", seed="t")
-    loaded.scenario.sites[1].pages[1].body = '{"support": "help@' + 'realcarrier.com"}'
+    loaded.scenario.sites[1].pages[1].body = '{"support": "help@' + 'carrier.corp"}'
     assert any("email on non-reserved domain" in p for p in check.check_scenario(loaded))
 
 

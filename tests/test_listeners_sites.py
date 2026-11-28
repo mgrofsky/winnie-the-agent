@@ -479,3 +479,105 @@ async def test_each_allowed_content_type_is_served_as_itself(ctype, body, sent):
     if "{site:" in body:
         expected = "Bramble &amp; Co" if "html" in ctype or "xml" in ctype else "Bramble & Co"
         assert expected.encode() in got
+
+
+# ---- review round 2 -----------------------------------------------------------------------
+
+HEADER_CREDS = [
+    ("basic", [("Authorization", "Basic " + __import__("base64").b64encode(
+        b"admin:Winter2026").decode())]),
+    ("bearer", [("Authorization", "Bearer abcdefgh12345678")]),
+    ("api_key", [("X-API-Key", "k-abcdefgh12345678")]),
+]
+
+
+def accept_all(scen):
+    scen.scenario.services.http.policy.accept = "all"
+    return scen
+
+
+@pytest.mark.parametrize("scheme, headers", HEADER_CREDS)
+@pytest.mark.parametrize("path, method, body", [
+    ("/portal/login", "POST", b"email=a&passcode=b"), ("/portal/login", "GET", b""),
+    ("/", "GET", b""), ("/portal/welcome", "GET", b"")])
+async def test_header_credentials_on_site_paths_are_recorded_but_never_decided(
+        scheme, headers, path, method, body):
+    scen = accept_all(loaded())
+    ctx, servers, port = await start(scen)
+    try:
+        await get(port, path, host=LARK, method=method, body=body, headers=headers)
+    finally:
+        await stop(servers)
+    header_attempts = [e for e in auths(ctx) if e["data"]["method"] == scheme]
+    assert len(header_attempts) == 1
+    assert header_attempts[0]["success"] is False
+    assert header_attempts[0]["data"]["site"] == "thistledown"
+    assert all(e["success"] is False for e in auths(ctx))
+    assert commands(ctx)[-1].get("username") is None
+
+
+async def test_header_credentials_off_site_paths_are_still_decided():
+    ctx, servers, port = await start(accept_all(loaded()))
+    try:
+        await get(port, "/admin/api/rest/cdr", host=LARK, headers=HEADER_CREDS[1][1])
+    finally:
+        await stop(servers)
+    (attempt,) = auths(ctx)
+    assert attempt["success"] is True and attempt["data"]["site"] == "thistledown"
+
+
+async def test_header_honeytoken_on_a_site_page_is_matched():
+    scen = loaded()
+    token = scen.honeytokens["freepbx_api_secret"].value
+    ctx, servers, port = await start(scen)
+    try:
+        await get(port, "/", host=LARK, headers=[("Authorization", f"Bearer {token}")])
+    finally:
+        await stop(servers)
+    (attempt,) = auths(ctx)
+    assert attempt["data"]["honeytoken"] == "freepbx_api_secret" and attempt["success"] is False
+
+
+async def test_absolute_form_to_the_scenarios_own_name_is_not_a_proxy_with_a_default_site():
+    def with_default(sites):
+        sites[1]["default"] = True
+        return sites
+
+    scen = loaded(sites=with_default)
+    own = scen.scenario.identity
+    fqdn = f"{scen.hostname}.{own.domain}"
+    ctx, servers, port = await start(scen)
+    try:
+        for name in (scen.hostname, fqdn):
+            resp = parse(await raw(port, f"GET http://{name}/status.json HTTP/1.1\r\n"
+                                         f"Host: {name}\r\nConnection: close\r\n\r\n".encode()))
+            assert resp[0] == 200
+    finally:
+        await stop(servers)
+    assert not any(d.get("signal") == "http_proxy_attempt" for d in commands(ctx))
+
+
+async def test_basic_cache_is_per_site_across_a_keep_alive_host_switch():
+    cred = HEADER_CREDS[0][1][0]
+    ctx, servers, port = await start()
+    try:
+        await raw(port, (f"GET /admin/api/rest/cdr HTTP/1.1\r\nHost: {LARK}\r\n"
+                         f"{cred[0]}: {cred[1]}\r\n\r\n"
+                         f"GET /admin/api/rest/cdr HTTP/1.1\r\nHost: {LARK}\r\n"
+                         f"{cred[0]}: {cred[1]}\r\n\r\n"
+                         f"GET /admin/api/rest/cdr HTTP/1.1\r\nHost: {BRAMBLE}\r\n"
+                         f"{cred[0]}: {cred[1]}\r\nConnection: close\r\n\r\n").encode())
+    finally:
+        await stop(servers)
+    assert [e["data"]["site"] for e in auths(ctx)] == ["thistledown", "bramblecall"]
+
+
+async def test_html_site_pages_carry_the_csp_and_other_types_do_not():
+    ctx, servers, port = await start()
+    try:
+        page = await get(port, "/", host=LARK)
+        vxml = await get(port, "/ivr/main.vxml", host=BRAMBLE)
+    finally:
+        await stop(servers)
+    assert page[1]["content-security-policy"] == http.SITE_CSP
+    assert "content-security-policy" not in vxml[1]

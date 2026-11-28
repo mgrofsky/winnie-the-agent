@@ -604,7 +604,8 @@ MAX_SITE_PAGES = 12
 MAX_SITE_BODY = 32_768                   # characters in one site page or login body
 MAX_SITE_BYTES_TOTAL = 262_144           # characters in every site body together
 SITE_NAME_RE = r"^[a-z][a-z0-9_-]{0,31}$"
-SITE_PATH_RE = r"^/[A-Za-z0-9._~/-]{0,200}$"
+# One leading slash only: "//name" would be a protocol-relative URL in a Location header.
+SITE_PATH_RE = r"^/(?:[A-Za-z0-9._~-][A-Za-z0-9._~/-]{0,199})?$"
 FORM_FIELD_RE = r"^[A-Za-z_][A-Za-z0-9_.-]{0,63}$"
 SITE_CONTENT_TYPES = ("text/html", "text/plain", "application/json", "application/xml",
                       "text/xml", "application/voicexml+xml", "text/css",
@@ -616,6 +617,34 @@ XML_TYPES = ("application/xml", "text/xml", "application/voicexml+xml")
 OFFSITE_URL_RE = re.compile(
     r"(?:\b(?:src|href|action|formaction|srcset|data|poster|background|xlink:href)\s*=\s*"
     r"[\"']?\s*|url\(\s*[\"']?\s*|@import\s+[\"']?\s*)(?:[a-z][a-z0-9+.-]*:|[/\\]{2})", re.I)
+
+
+OFFSITE_TARGET = r"(?:[a-z][a-z0-9+.-]*:|[/\\]{2})"
+META_TAG_RE = re.compile(r"<meta\b[^>]{0,2000}>", re.I)
+META_REFRESH_URL_RE = re.compile(r"\burl\s*=\s*[\"']?\s*" + OFFSITE_TARGET, re.I)
+BASE_TAG_RE = re.compile(r"<base\b", re.I)
+LOCATION_SET_RE = re.compile(
+    r"\blocation\s*(?:\.\s*href\s*)?(?:=|\.\s*(?:assign|replace)\s*\()\s*[\"'`]\s*"
+    + OFFSITE_TARGET, re.I)
+
+
+def offsite_reference(body: str) -> Optional[str]:
+    """The first thing in an HTML body that loads, posts to or sends the browser to another
+    origin, or None: an absolute or protocol-relative URL in an attribute, ``url()`` or
+    ``@import``, a ``<base>`` tag, a meta refresh to another origin, or an inline script
+    setting ``location`` to one. Checked as written and with character references decoded.
+    A guard against mistakes; the Content-Security-Policy header is the control."""
+    import html as html_mod
+
+    for text in (body, re.sub(r"[\t\r\n]", "", html_mod.unescape(body))):
+        m = OFFSITE_URL_RE.search(text) or BASE_TAG_RE.search(text) or \
+            LOCATION_SET_RE.search(text)
+        if m:
+            return m.group(0)[:40]
+        for tag in META_TAG_RE.finditer(text):
+            if "refresh" in tag.group(0).lower() and META_REFRESH_URL_RE.search(tag.group(0)):
+                return tag.group(0)[:40]
+    return None
 
 
 def _site_body_check(where: str, body: str, ctype: str) -> None:
@@ -664,6 +693,11 @@ class SitePage(Strict):
     @model_validator(mode="after")
     def _body(self) -> "SitePage":
         _site_body_check(f"page {self.path}", self.body, self.content_type)
+        if self.content_type == "text/html":
+            found = offsite_reference(self.body)
+            if found:
+                raise ValueError(f"page {self.path}: the body loads or sends the browser to "
+                                 f"another origin ({found!r}); use local paths only")
         return self
 
 
@@ -701,13 +735,10 @@ class SiteLogin(Strict):
                              "redirect needs after = \"redirect\"")
         if self.body is not None:
             _site_body_check(f"login {self.path}", self.body, "text/html")
-            import html as html_mod
-
-            m = OFFSITE_URL_RE.search(self.body) or \
-                OFFSITE_URL_RE.search(re.sub(r"[\t\r\n]", "", html_mod.unescape(self.body)))
-            if m:
+            found = offsite_reference(self.body)
+            if found:
                 raise ValueError(f"login {self.path}: the body loads or posts to another "
-                                 f"origin ({m.group(0)[:40]!r}); use local paths only")
+                                 f"origin ({found!r}); use local paths only")
             for name in (self.fields.user_input, self.fields.password_input):
                 if not re.search(r"\bname\s*=\s*[\"']?" + re.escape(name) + r"[\"'\s>/]",
                                  self.body):

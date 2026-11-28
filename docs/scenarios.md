@@ -326,14 +326,23 @@ sites answers every name the same way.
   header, the login page title and branding, the API's `WWW-Authenticate` realm, generated
   assets and the model's prompt for unknown paths (whose answers are cached per site).
 - A login `body` is HTML with a `form` that posts to the login path and inputs named by
-  `fields`, and with `after = "fail"` a `{site:error}` where the failure message goes. It may not reference another origin (no absolute or protocol-relative URL in an
-  attribute, `url()` or `@import`). Without a `body` a plain form is generated. Login pages
-  are sent with a `Content-Security-Policy` that allows only the page's own origin.
+  `fields`, and with `after = "fail"` a `{site:error}` where the failure message goes.
+  Without a `body` a plain form is generated.
+- A login body and every `text/html` page body are refused if they point the browser at
+  another origin: an absolute or protocol-relative URL in an attribute, `url()` or
+  `@import`, a `<base>` tag, a meta refresh to another origin, or an inline script setting
+  `location` to one. Relative links and same-origin forms are fine. This check is a guard
+  against mistakes; the control is the `Content-Security-Policy` sent with the login page
+  and every HTML site page, which allows only the page's own origin.
+- Page, login and redirect paths start with exactly one `/`.
+- Header credentials (`Authorization`, the API-key header) sent to a site's login or pages
+  are logged as failed attempts, and a session cookie is not honoured there.
 - A login submit is logged as an `auth_attempt` with `method` `site_form`, `success` false,
   and honeytoken matching like any other login. It never creates a session. `after = "fail"`
   shows the login page with `failure_message`; `after = "redirect"` sends a 302 to `redirect`.
-- A site's pages and login answer only on its own names. On any other name their paths are
-  that host's 404.
+- A site's pages and login answer on its own names, and a `default = true` site's also
+  answer on every unlisted name, on requests with no valid `Host` header and on the bare
+  address. On any other name their paths are that host's 404.
 - At most 16 sites, and 262,144 characters of page and login bodies across them.
 
 `sip_provider` ships two invented brands: one with a sign-in page, one with a VoiceXML menu.

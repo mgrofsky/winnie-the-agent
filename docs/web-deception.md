@@ -373,16 +373,20 @@ its own organisation name, domain, host name, SIP realm, pages and login page.
   connection can visit several sites. SIP chooses it from the request's domain (the
   Request-URI, else the `To` header) and challenges a REGISTER or INVITE with that site's
   realm.
-- Every event of a request on a site carries `site` (the site's name) and `host` (the name
-  the client asked for, lower-cased, without its port). The `auth_attempt` of a login on a
-  site carries them too. Requests on no site are logged as before, with `host` holding the
-  raw `Host` header.
+- Every event of a request on a site carries `site` (the site's name) and `host`. When the
+  `Host` header named the site, `host` is that name, lower-cased and without its port. When
+  the request fell back to the `default = true` site, `host` is the raw `Host` header, as it
+  is for requests on no site. The `auth_attempt` of a login on a site carries both too.
+- A site's login and pages never sign anyone in. A login form, or credentials sent in
+  `Authorization` or the API-key header on those paths, is logged as a failed
+  `auth_attempt` (honeytokens are still matched), and a session cookie is not honoured there.
 - A triage record lists the sites its events named (up to eight, most frequent first). The
   record page shows them under Sites, and the Activity list shows a request's site after
   its service.
 - Sites follow the HTTP `Host` header. The listener speaks plain HTTP; behind a TLS front
   end, the `Host` header the front end forwards selects the site.
 
+## Safety
 
 - The flows send nothing: a recovery request gets the same "if an account exists" reply for
   every address, and no mail is sent. Every reset and activation token is "invalid or
