@@ -1,0 +1,425 @@
+"""Per-hostname sites in the HTTP and SIP traps (``sip_provider``'s two example brands)."""
+
+from __future__ import annotations
+
+import asyncio
+import copy
+import re
+import xml.etree.ElementTree as ET  # noqa: S405 - parses the trap's own answer
+
+import pytest
+
+from agents.budget import Budget
+from listeners import http, sip
+from listeners.base import Limits, ListenerContext, ServiceSettings
+from listeners.events import EventWriter
+from scenarios.loader import load_scenario
+from scenarios.schema import Scenario
+
+LARK = "voice.larkspur.example"
+BRAMBLE = "ivr.bramblecall.test"
+
+
+def loaded(seed="t", sites=None):
+    scen = load_scenario("sip_provider", seed=seed)
+    if sites is not None:
+        doc = scen.scenario.model_dump()
+        doc["sites"] = sites(copy.deepcopy(doc["sites"]))
+        scen.scenario = Scenario.model_validate(doc)
+    return scen
+
+
+async def start(scen=None, json_llm=None):
+    scen = scen or loaded()
+    ctx = ListenerContext(EventWriter(None), scenario=scen, bind_host="127.0.0.1", seed="t",
+                          honeytokens=scen.recognised_tokens(), json_llm=json_llm,
+                          budget=Budget() if json_llm else None,
+                          limits=Limits(rate_per_ip_per_minute=10_000))
+    svc = scen.scenario.services.http
+    settings = ServiceSettings(name="http", enabled=True, port=0, policy=svc.policy,
+                               accounts=scen.accounts_for("http"))
+    ctx.settings["http"] = settings
+    servers = await http.start(ctx, settings)
+    return ctx, servers, servers[0].sockets[0].getsockname()[1]
+
+
+async def stop(servers):
+    for s in servers:
+        s.close()
+        await s.wait_closed()
+
+
+async def raw(port, data: bytes) -> bytes:
+    r, w = await asyncio.open_connection("127.0.0.1", port)
+    w.write(data)
+    await w.drain()
+    out = await asyncio.wait_for(r.read(), 5)
+    w.close()
+    await asyncio.sleep(0.03)
+    return out
+
+
+def parse(resp: bytes):
+    head, _, body = resp.partition(b"\r\n\r\n")
+    lines = head.decode("latin-1").split("\r\n")
+    headers = {}
+    for line in lines[1:]:
+        k, _, v = line.partition(": ")
+        headers.setdefault(k.lower(), v)
+    return int(lines[0].split()[1]), headers, body
+
+
+async def get(port, path, host=LARK, method="GET", body=b"", headers=()):
+    lines = [f"{method} {path} HTTP/1.1"]
+    if host is not None:
+        lines.append(f"Host: {host}")
+    lines += [f"{k}: {v}" for k, v in headers] + ["User-Agent: t/1", "Connection: close"]
+    if body:
+        lines += ["Content-Type: application/x-www-form-urlencoded",
+                  f"Content-Length: {len(body)}"]
+    return parse(await raw(port, ("\r\n".join(lines) + "\r\n\r\n").encode() + body))
+
+
+def commands(ctx):
+    return [e["data"] for e in ctx.writer.events if e["event"] == "command"]
+
+
+def auths(ctx):
+    return [e for e in ctx.writer.events if e["event"] == "auth_attempt"]
+
+
+@pytest.mark.parametrize("host, site", [
+    (LARK, "larkspur"), ("VOICE.LarkSpur.Example", "larkspur"), (f"{LARK}:8443", "larkspur"),
+    (f"{LARK}.", "larkspur"), ("billing.larkspur.example", "larkspur"),
+    ("a.b.larkspur.example", "larkspur"), ("portal.bramblecall.test", "bramblecall"),
+    ("larkspur.example", None), ("unknown.test", None), ("10.0.0.5", None), (None, None),
+    ("bad_host!", None), ("a" * 300, None), ("[::1]:80", None),
+])
+async def test_the_host_header_selects_the_site(host, site):
+    ctx, servers, port = await start()
+    try:
+        status, _, body = await get(port, "/", host=host)
+    finally:
+        await stop(servers)
+    data = commands(ctx)[-1]
+    if site is None:
+        assert status == 302 and "site" not in data
+        assert data["host"] == (host or "")[:512]
+    else:
+        assert data["site"] == site
+        assert data["host"] == host.lower().split(":")[0].rstrip(".")
+        assert list(data).index("site") == list(data).index("host") + 1
+    if site == "larkspur":
+        assert status == 200 and b"<h1>Larkspur Voice</h1>" in body
+
+
+async def test_a_repeated_host_header_is_the_default_identity():
+    ctx, servers, port = await start()
+    try:
+        resp = parse(await raw(port, f"GET / HTTP/1.1\r\nHost: {LARK}\r\nHost: {LARK}\r\n"
+                                     "Connection: close\r\n\r\n".encode()))
+    finally:
+        await stop(servers)
+    assert resp[0] == 302 and "site" not in commands(ctx)[-1]
+
+
+async def test_host_selection_is_per_request_on_a_keep_alive_connection():
+    ctx, servers, port = await start()
+    try:
+        out = await raw(port, (f"GET /status.json HTTP/1.1\r\nHost: {BRAMBLE}\r\n\r\n"
+                               f"GET /status.json HTTP/1.1\r\nHost: {LARK}\r\n"
+                               "Connection: close\r\n\r\n").encode())
+    finally:
+        await stop(servers)
+    assert out.count(b"HTTP/1.1 ") == 2
+    assert b'"service": "Bramblecall Telecom IVR", "host": "ivr.bramblecall.test"' in out
+    assert [d.get("site") for d in commands(ctx)] == ["bramblecall", "larkspur"]
+    assert commands(ctx)[1]["status"] == 404
+
+
+async def test_site_pages_are_served_with_their_type():
+    ctx, servers, port = await start()
+    try:
+        vxml = await get(port, "/ivr/main.vxml", host=BRAMBLE)
+        status_json = await get(port, "/status.json", host="PORTAL.bramblecall.test")
+        head = await get(port, "/ivr/main.vxml", host=BRAMBLE, method="HEAD")
+        post = await get(port, "/ivr/main.vxml", host=BRAMBLE, method="POST", body=b"a=1")
+    finally:
+        await stop(servers)
+    assert vxml[0] == 200 and vxml[1]["content-type"] == "application/voicexml+xml; charset=utf-8"
+    root = ET.fromstring(vxml[2])  # noqa: S314
+    assert root.tag == "{http://www.w3.org/2001/vxml}vxml" and root.get("version") == "2.1"
+    assert b"Thank you for calling Bramblecall Telecom." in vxml[2]
+    assert status_json[1]["content-type"] == "application/json; charset=utf-8"
+    assert head[0] == 200 and head[2] == b"" and int(head[1]["content-length"]) == len(vxml[2])
+    assert post[0] == 405
+    data = commands(ctx)
+    assert data[0]["route"] == "site_page" and data[0]["lure_id"] == "bramblecall-ivr"
+    assert "lure_id" not in data[1]
+
+
+async def test_identity_follows_the_site_on_scenario_pages_and_errors():
+    ctx, servers, port = await start()
+    try:
+        lark_login = await get(port, "/admin/config.php", host=LARK)
+        own_login = await get(port, "/admin/config.php", host="web01")
+        missing = await get(port, "/nothing-here", host=BRAMBLE)
+        api = await get(port, "/admin/api/rest/cdr", host=LARK)
+    finally:
+        await stop(servers)
+    assert b"<title>Larkspur Voice customer portal - Larkspur Voice</title>" in lark_login[2]
+    assert b"hosted phone systems for small offices" in lark_login[2]
+    org = ctx.scenario.scenario.identity.org_name.encode()
+    assert org in own_login[2] and b"Larkspur" not in own_login[2]
+    # Apache's 404 address line names the host the client asked for.
+    assert missing[0] == 404 and b"Server at ivr.bramblecall.test Port 80" in missing[2]
+    assert api[1]["www-authenticate"] == 'Basic realm="Larkspur Voice"'
+
+
+async def test_one_sites_paths_are_another_hosts_plain_404_never_the_model():
+    class Llm:
+        calls = 0
+
+        def complete_json(self, system, user, schema):
+            Llm.calls += 1
+            return {"status": 200, "content_type": "text/plain", "body": "model page"}
+
+    ctx, servers, port = await start(json_llm=Llm())
+    try:
+        cross = await get(port, "/portal/login", host=BRAMBLE)
+        own = await get(port, "/ivr/main.vxml", host="web01")
+        other = await get(port, "/status.json", host=LARK)
+    finally:
+        await stop(servers)
+    assert [cross[0], own[0], other[0]] == [404, 404, 404]
+    assert Llm.calls == 0
+    assert all(d["route"] == "not_found" for d in commands(ctx))
+
+
+async def test_model_pages_are_cached_per_site():
+    class Llm:
+        def complete_json(self, system, user, schema):
+            org = re.search(r"application for ([A-Za-z ]+) \(", system).group(1)
+            return {"status": 200, "content_type": "text/plain", "body": f"page of {org}"}
+
+    ctx, servers, port = await start(json_llm=Llm())
+    try:
+        a = await get(port, "/about", host=LARK)
+        b = await get(port, "/about", host=BRAMBLE)
+        a2 = await get(port, "/about", host="x.larkspur.example")
+    finally:
+        await stop(servers)
+    assert a[2] == b"page of Larkspur Voice" and a2[2] == a[2]
+    assert b[2] == b"page of Bramblecall Telecom"
+    assert commands(ctx)[2].get("cache_hit") is True
+
+
+async def test_site_login_get_and_post_records_a_failed_attempt_and_redirects():
+    ctx, servers, port = await start()
+    try:
+        page = await get(port, "/portal/login", host=LARK)
+        sub = await get(port, "/portal/login", host=LARK, method="POST",
+                        body=b"email=ops%40larkspur.example&passcode=Winter2026")
+        missing = await get(port, "/portal/login", host=LARK, method="POST", body=b"email=x")
+        put = await get(port, "/portal/login", host=LARK, method="PUT", body=b"a=1")
+    finally:
+        await stop(servers)
+    status, headers, body = page
+    assert status == 200 and b'<input name="passcode"' in body and b"{site:" not in body
+    assert b'<p class="err"></p>' in body
+    assert "form-action 'self'" in headers["content-security-policy"]
+    assert headers["cache-control"] == "no-store"
+    assert sub[0] == 302 and sub[1]["location"] == "/portal/welcome"
+    assert "set-cookie" not in sub[1]
+    assert missing[0] == 200 and b"Please enter your username and password." in missing[2]
+    assert put[0] == 405
+    (attempt,) = auths(ctx)
+    assert attempt["username"] == "ops@larkspur.example" and attempt["password"] == "Winter2026"
+    assert attempt["success"] is False
+    assert attempt["data"] == {"method": "site_form", "path": "/portal/login",
+                               "site": "larkspur", "host": LARK}
+    data = commands(ctx)
+    assert data[1]["route"] == "site_login" and data[1]["lure_id"] == "larkspur-login"
+    assert data[1]["form_keys"] == "email,passcode" and data[1]["site"] == "larkspur"
+
+
+async def test_site_login_failure_page_and_honeytoken_hit():
+    def with_fail(sites):
+        sites[0]["login"] = {"path": "/portal/login", "title": "Sign in to Larkspur Voice",
+                             "failure_message": "That passcode is not right."}
+        return sites
+
+    scen = loaded(sites=with_fail)
+    token = scen.honeytokens["trunk_password"].value
+    ctx, servers, port = await start(scen)
+    try:
+        page = await get(port, "/portal/login", host=LARK)
+        sub = await get(port, "/portal/login", host=LARK, method="POST",
+                        body=f"username=admin&password={token}".encode())
+    finally:
+        await stop(servers)
+    assert b"<title>Sign in to Larkspur Voice - Larkspur Voice</title>" in page[2]
+    assert b'name="username"' in page[2] and b"<script" not in page[2]
+    assert not re.search(rb"(src|href)=\"(https?:)?//", page[2])
+    assert sub[0] == 200 and b"That passcode is not right." in sub[2]
+    (attempt,) = auths(ctx)
+    assert attempt["data"]["honeytoken"] == "trunk_password"
+    assert attempt["success"] is False
+
+
+async def test_auth_headers_on_a_site_carry_the_site():
+    ctx, servers, port = await start()
+    try:
+        await get(port, "/admin/api/rest/cdr", host=LARK,
+                  headers=[("Authorization", "Bearer abcdefgh12345678")])
+    finally:
+        await stop(servers)
+    (attempt,) = auths(ctx)
+    assert attempt["data"]["site"] == "larkspur" and attempt["data"]["host"] == LARK
+
+
+async def test_markers_in_site_pages_are_issued_and_recognised(monkeypatch):
+    def with_marker(sites):
+        sites[1]["pages"][1]["body"] = '{"build": "{marker:ivr_build}"}'
+        return sites
+
+    ctx, servers, port = await start(loaded(sites=with_marker))
+    try:
+        first = await get(port, "/status.json", host=BRAMBLE)
+        value = first[2].decode().split('"')[3]
+        assert re.fullmatch(r"[0-9a-f]{6,40}", value)
+        await get(port, f"/x?b={value}", host=BRAMBLE)
+    finally:
+        await stop(servers)
+    assert commands(ctx)[1]["marker"] == "ivr_build"
+
+
+async def test_absolute_form_to_a_site_host_is_not_a_proxy_attempt():
+    ctx, servers, port = await start()
+    try:
+        own = parse(await raw(port, f"GET http://{LARK}/ HTTP/1.1\r\nHost: {LARK}\r\n"
+                                    "Connection: close\r\n\r\n".encode()))
+        proxy = parse(await raw(port, b"GET http://elsewhere.example/ HTTP/1.1\r\n"
+                                      b"Host: elsewhere.example\r\nConnection: close\r\n\r\n"))
+    finally:
+        await stop(servers)
+    assert own[0] == 200 and proxy[0] == 400
+    assert commands(ctx)[1].get("signal") == "http_proxy_attempt"
+
+
+async def test_a_default_site_answers_unknown_hosts():
+    def with_default(sites):
+        sites[1]["default"] = True
+        return sites
+
+    ctx, servers, port = await start(loaded(sites=with_default))
+    try:
+        unknown = await get(port, "/status.json", host="who.test")
+        absent = await get(port, "/status.json", host=None)
+        named = await get(port, "/", host=LARK)
+    finally:
+        await stop(servers)
+    assert unknown[0] == absent[0] == 200 and b"Bramblecall" in unknown[2]
+    data = commands(ctx)
+    assert data[0]["site"] == data[1]["site"] == "bramblecall"
+    assert data[0]["host"] == "who.test" and data[1]["host"] == ""    # raw: no name matched
+    assert data[2]["site"] == "larkspur" and named[0] == 200
+
+
+async def test_hostile_host_values_are_bounded_and_never_reflected_raw():
+    ctx, servers, port = await start()
+    hostile = ['<script>alert(1)</script>', '"><img src=x onerror=1>', "a" * 4000,
+               "voice.larkspur.example\x00.evil", "%0d%0aSet-Cookie:x=1", "*.larkspur.example"]
+    try:
+        for value in hostile:
+            status, headers, body = await get(port, "/nothing", host=value)
+            assert status == 404
+            assert b"<script>" not in body and b"<img" not in body
+            assert "set-cookie" not in headers
+    finally:
+        await stop(servers)
+    for data in commands(ctx):
+        assert "site" not in data
+        assert len(data["host"]) <= 512
+
+
+# ---- SIP ------------------------------------------------------------------------------------
+
+def sip_core(scen=None):
+    scen = scen or loaded()
+    ctx = ListenerContext(EventWriter(None), scenario=scen, bind_host="127.0.0.1", seed="t",
+                          honeytokens=scen.recognised_tokens())
+    svc = scen.scenario.services.sip
+    settings = ServiceSettings(name="sip", enabled=True, port=0, policy=svc.policy,
+                               accounts=scen.accounts_for("sip"))
+    ctx.settings["sip"] = settings
+    return sip.SipCore(ctx, settings), ctx
+
+
+def sip_request(method, uri, to="<sip:200@127.0.0.1>", extra=""):
+    return (f"{method} {uri} SIP/2.0\r\nVia: SIP/2.0/TCP 127.0.0.1:5099;branch=z9hG4bK1\r\n"
+            f"From: <sip:200@127.0.0.1>;tag=1\r\nTo: {to}\r\nCall-ID: c-{method}\r\n"
+            f"CSeq: 1 {method}\r\n{extra}Content-Length: 0\r\n\r\n").encode()
+
+
+def realm_of(answer: bytes) -> str:
+    return re.search(rb'realm="([^"]*)"', answer).group(1).decode()
+
+
+@pytest.mark.parametrize("uri, to, site, realm", [
+    ("sip:voice.larkspur.example", "<sip:200@127.0.0.1>", "larkspur", "voice.larkspur.example"),
+    ("sip:200@PBX.LARKSPUR.example:5060;transport=tcp", "<sip:200@x>", "larkspur",
+     "voice.larkspur.example"),
+    ("sip:127.0.0.1", "<sip:200@ivr.bramblecall.test>", "bramblecall", "bramblecall.test"),
+    ("sips:200@portal.bramblecall.test", "<sip:200@127.0.0.1>", "bramblecall",
+     "bramblecall.test"),
+    ("sip:127.0.0.1", "<sip:200@127.0.0.1>", None, None),
+    ("sip:200@unknown.test", "<sip:200@unknown.test>", None, None),
+])
+def test_register_is_challenged_with_the_sites_realm(uri, to, site, realm):
+    core, ctx = sip_core()
+    ((_, answer),) = core.handle(sip_request("REGISTER", uri, to), ("127.0.0.1", 5099),
+                                 ("127.0.0.1", 5060), "tcp")
+    (event,) = [e for e in ctx.writer.events if e["event"] == "register"]
+    assert realm_of(answer) == (realm or ctx.scenario.scenario.services.sip.realm)
+    assert event["data"].get("site") == site
+    if site is None:
+        assert "host" not in event["data"]
+
+
+def test_invite_challenge_and_auth_attempt_carry_the_site():
+    core, ctx = sip_core()
+    ((_, answer),) = core.handle(sip_request("INVITE", "sip:2001@voice.larkspur.example"),
+                                 ("127.0.0.1", 5099), ("127.0.0.1", 5060), "tcp")
+    assert answer.startswith(b"SIP/2.0 407") and realm_of(answer) == "voice.larkspur.example"
+    auth = ('Authorization: Digest username="200",realm="voice.larkspur.example",'
+            'nonce="n",uri="sip:voice.larkspur.example",response="0123456789abcdef"\r\n')
+    core.handle(sip_request("REGISTER", "sip:voice.larkspur.example", extra=auth),
+                ("127.0.0.1", 5099), ("127.0.0.1", 5060), "tcp")
+    invite = next(e for e in ctx.writer.events if e["event"] == "invite")
+    attempt = next(e for e in ctx.writer.events if e["event"] == "auth_attempt")
+    assert invite["data"]["site"] == attempt["data"]["site"] == "larkspur"
+    assert attempt["data"]["host"] == "voice.larkspur.example"
+
+
+def test_a_site_without_a_realm_keeps_the_scenarios_realm():
+    def no_realm(sites):
+        sites[0]["sip_realm"] = None
+        return sites
+
+    core, ctx = sip_core(loaded(sites=no_realm))
+    ((_, answer),) = core.handle(sip_request("REGISTER", "sip:voice.larkspur.example"),
+                                 ("127.0.0.1", 5099), ("127.0.0.1", 5060), "tcp")
+    assert realm_of(answer) == ctx.scenario.scenario.services.sip.realm
+
+
+@pytest.mark.parametrize("value, host", [
+    ("sip:200@voice.larkspur.example:5060;transport=udp", "voice.larkspur.example"),
+    ("<sips:ivr.bramblecall.test>", "ivr.bramblecall.test"),
+    ('"Bob" <sip:bob@Example.NET>;tag=1', "example.net"),
+    ("sip:200@10.0.0.1", None), ("sip:200@[2001:db8::1]", None), ("tel:+15550100", None),
+    ("sip:" + "a" * 5000, None), ("sip:@", None), ("", None), (None, None),
+    ("sip:a@<script>.test", None), ("sip:" + "a@" * 400 + "x.test", None),
+])
+def test_uri_host(value, host):
+    assert sip.uri_host(value) == host

@@ -14,7 +14,8 @@ Rules (see ``check_text``):
   range: NANP 555-0100..0199, or the UK Ofcom drama ranges 01632 960xxx / 07700 900xxx;
 - email domains must be example.com/org/net, under .example/.test/.invalid, or the
   scenario's own identity.domain (or a subdomain of it);
-- identity.domain must itself be reserved (as above);
+- identity.domain must itself be reserved (as above), and so must each site's domain and
+  hosts (``[[sites]]``);
 - US SSN-shaped ###-##-#### only with area 000, 666 or 9xx;
 - AWS access-key-shaped AKIA... only when it is one of the sensor's own planted tokens
   (a literal one in a scenario could be someone's real key);
@@ -224,6 +225,16 @@ def check_scenario(loaded) -> list[str]:
         problems.append(f"{sc.name}: identity.domain {domain!r} is not under a reserved "
                         "TLD (.example/.test/.invalid) or example.com/org/net")
 
+    for site in sc.sites:
+        if not domain_is_reserved(site.domain):
+            problems.append(f"{sc.name}: site {site.name}: domain {site.domain!r} is not "
+                            "under a reserved TLD (.example/.test/.invalid) or "
+                            "example.com/org/net")
+        for host in site.hosts:
+            if not domain_is_reserved(host.removeprefix("*.")):
+                problems.append(f"{sc.name}: site {site.name}: host {host!r} is not under a "
+                                "reserved TLD (.example/.test/.invalid) or example.com/org/net")
+
     # The scenario's own domain is only an acceptable email domain if it is itself reserved.
     own = domain if domain_is_reserved(domain) else ""
 
@@ -253,6 +264,20 @@ def check_scenario(loaded) -> list[str]:
     return problems
 
 
+def load_error(exc: Exception) -> str:
+    """A load failure as one line per problem: where it is and what is wrong."""
+    from pydantic import ValidationError
+
+    if not isinstance(exc, ValidationError):
+        return str(exc)
+    lines = []
+    for err in exc.errors():
+        where = ".".join(str(p) for p in err.get("loc", ()))
+        msg = str(err.get("msg", "invalid")).removeprefix("Value error, ")
+        lines.append(f"\n  - {where or 'scenario'}: {msg}")
+    return f"{len(lines)} problem(s)" + "".join(lines)
+
+
 def main(argv: list[str] | None = None) -> int:
     from .loader import list_scenarios, load_scenario
 
@@ -262,7 +287,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             loaded = load_scenario(name, seed="check")
         except Exception as exc:  # report and keep going
-            print(f"{name}: FAILED TO LOAD: {exc}")
+            print(f"{name}: FAILED TO LOAD: {load_error(exc)}")
             total += 1
             continue
         problems = check_scenario(loaded)
