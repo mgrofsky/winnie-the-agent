@@ -777,3 +777,19 @@ def test_replies_that_do_not_pair_with_the_command_are_not_shown(tmp_path):
     good = Api(build_tree(tmp_path / "again").api_paths(), cache_seconds=0)
     first = good.get(f"/api/records/{sid}/replies", {})[1]["items"]
     assert first[0]["status"] == "reply"
+
+
+def test_a_row_whose_source_matched_a_framework_says_so(api, tree):
+    import ui_fixture
+    from agents.indicators import IndicatorMatch
+
+    rec = ui_fixture._record(
+        "campaign-ftp-198_51_100_30-signals", "campaign", "ftp", "198.51.100.30", tree.now,
+        "SUSPICIOUS", indicator_matches=[IndicatorMatch(
+            id="artex-addr", framework="ARTEX", label="ARTEX address", confidence="low",
+            count=1)])
+    ui_fixture.triage.write_record(rec, tree.reports)
+    body = items(api, per=200)
+    marked = {i["src"] for i in body["items"] if i.get("frameworks") == ["ARTEX"]}
+    assert marked == {"198.51.100.30"}
+    assert all("frameworks" not in i for i in body["items"] if i["src"] != "198.51.100.30")

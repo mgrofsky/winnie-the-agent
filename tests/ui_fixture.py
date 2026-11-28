@@ -217,6 +217,50 @@ def _record(rid: str, kind: str, protocol: str, ip: str, seen: datetime.datetime
                         last_seen=stamp, judgement=judgement, **kw)
 
 
+def add_signal_records(tree: Tree, label: str = SCRIPT) -> dict[str, str]:
+    """Write three HTTP campaign records with techniques, behaviours and indicator matches
+    (two of them naming ARTEX) beside ``build_tree``'s five, and return their ids by name.
+    ``label`` is the label of one behaviour, hostile by default."""
+    from agents.behaviours import BehaviourMatch
+    from agents.indicators import IndicatorMatch
+    from agents.triage import Technique
+
+    def at(minutes: int) -> datetime.datetime:
+        return tree.now - datetime.timedelta(minutes=minutes)
+
+    recon = BehaviourMatch(id="discovered-routes-used", label="agentic reconnaissance",
+                           confidence="medium", count=2)
+    records = {
+        "artex_a": _record("campaign-http-198_51_100_77-signals", "campaign", "http",
+                           "198.51.100.77", at(10), "SUSPICIOUS",
+                           techniques=[Technique(id="T1595", name="Active Scanning"),
+                                       Technique(id="T1110.001", name="Password Guessing")],
+                           indicator_matches=[IndicatorMatch(
+                               id="artex-ua-norma", framework="ARTEX",
+                               label="ARTEX default user agent (agent web fetch)",
+                               confidence="medium", count=2)],
+                           behaviours=[recon]),
+        "artex_b": _record("campaign-http-198_51_100_78-signals", "campaign", "http",
+                           "198.51.100.78", at(20), "MALICIOUS",
+                           techniques=[Technique(id="T1110", name="Brute Force")],
+                           indicator_matches=[IndicatorMatch(
+                               id="artex-ua-enrich", framework="ARTEX",
+                               label="ARTEX default user agent (asset enrichment)",
+                               confidence="low", count=1)]),
+        "plain": _record("campaign-http-198_51_100_79-signals", "campaign", "http",
+                         "198.51.100.79", at(30), "BENIGN",
+                         techniques=[Technique(id="T1110.003", name="Password Spraying")],
+                         indicator_matches=[IndicatorMatch(
+                             id="path-env", label="request for /.env", confidence="low",
+                             count=3)],
+                         behaviours=[BehaviourMatch(id="hostile-label", label=label,
+                                                    confidence="low", count=1)]),
+    }
+    for r in records.values():
+        triage.write_record(r, tree.reports)
+    return {name: r.id for name, r in records.items()}
+
+
 def _write_json(path: Path, payload) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, indent=2), encoding="utf-8")

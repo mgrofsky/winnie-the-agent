@@ -1,0 +1,193 @@
+"""Signals in Chromium: the chip row on Records, its filters in the route hash, the framework
+badge on a row, the map's framework ring entry and "only" toggle, and hostile labels shown as
+text."""
+
+from __future__ import annotations
+
+import re
+
+import pytest
+
+pytest.importorskip("playwright")
+
+from playwright.sync_api import expect  # noqa: E402
+
+from browser_support import CANARY_SVG, watch  # noqa: E402
+from test_browser_console import assert_nothing_injected, map_answer, open_section  # noqa: E402
+from ui_fixture import _record, add_signal_records, triage  # noqa: E402
+
+pytestmark = pytest.mark.browser
+
+
+def chips(page):
+    return page.get_by_role("group", name="Signals")
+
+
+def rows(page):
+    return page.locator("main tbody tr")
+
+
+def test_a_chip_filters_the_records_sets_the_hash_and_survives_reload(signed_in, lab):
+    page, seen = signed_in
+    add_signal_records(lab.tree, label="request bursts")
+    open_section(page, lab.base_url, "#/records")
+    group = chips(page)
+    artex = group.get_by_role("button", name=re.compile(r"^ARTEX \d+$"))
+    expect(artex).to_have_attribute("aria-pressed", "false")
+    expect(artex).to_contain_text("2")
+    expect(rows(page)).to_have_count(8)
+    # Frameworks come first, then techniques, then behaviours and indicators.
+    labels = group.locator(".chip-label").all_inner_texts()
+    assert labels[0] == "ARTEX" and labels[1] == "T1110 Brute Force"
+    artex.click()
+    expect(page).to_have_url(re.compile(r"framework=ARTEX"))
+    expect(rows(page)).to_have_count(2)
+    expect(chips(page).get_by_role("button", name=re.compile(r"^ARTEX \d+$"))).to_have_attribute(
+        "aria-pressed", "true")
+    expect(chips(page).get_by_role("button", name=re.compile(r"^ARTEX \d+$"))).to_be_focused()
+    badge = rows(page).first.locator(".badge.fw")
+    expect(badge).to_have_text(re.compile(r"^ARTEX"))
+    expect(badge).to_have_attribute("title", re.compile(r"Matched an ARTEX indicator, \w+ confidence"))
+    page.reload()
+    page.wait_for_load_state("networkidle")
+    expect(rows(page)).to_have_count(2)
+    expect(chips(page).get_by_role("button", name=re.compile(r"^ARTEX \d+$"))).to_have_attribute(
+        "aria-pressed", "true")
+    # A technique chip on top: T1110 also selects its sub-techniques.
+    chips(page).get_by_role("button", name=re.compile(r"^T1110 Brute Force \d+$")).click()
+    expect(page).to_have_url(re.compile(r"technique=T1110"))
+    expect(rows(page)).to_have_count(2)
+    chips(page).get_by_role("button", name="Clear").click()
+    expect(rows(page)).to_have_count(8)
+    assert "framework=" not in page.url and "technique=" not in page.url
+    expect(chips(page).get_by_role("button", name="Clear")).to_have_count(0)
+    chips(page).get_by_role("button", name=re.compile(r"^T1110 Brute Force \d+$")).click()
+    expect(rows(page)).to_have_count(3)
+    assert seen.problems() == []
+
+
+def test_the_filter_form_keeps_an_active_chip(signed_in, lab):
+    page, seen = signed_in
+    add_signal_records(lab.tree, label="request bursts")
+    page.goto(f"{lab.base_url}/#/records?framework=ARTEX")
+    page.wait_for_load_state("networkidle")
+    page.get_by_label("Judgement").select_option("MALICIOUS")
+    expect(page).to_have_url(re.compile(r"judgement=MALICIOUS"))
+    assert "framework=ARTEX" in page.url
+    expect(rows(page)).to_have_count(1)
+    assert seen.problems() == []
+
+
+def test_no_chip_row_when_no_record_has_a_signal(signed_in, lab):
+    page, seen = signed_in
+    open_section(page, lab.base_url, "#/records")
+    expect(rows(page)).to_have_count(5)
+    expect(chips(page)).to_be_hidden()
+    assert page.locator("main .badge.fw").count() == 0
+    assert seen.problems() == []
+
+
+def test_more_reveals_the_rest_and_hostile_labels_are_text(browser, lab):
+    context = browser.new_context(bypass_csp=True)
+    page = context.new_page()
+    seen = watch(page)
+    add_signal_records(lab.tree, label=CANARY_SVG)
+    try:
+        page.goto(lab.sign_in_url)
+        page.get_by_role("navigation", name="Sections").wait_for()
+        open_section(page, lab.base_url, "#/records")
+        group = chips(page)
+        expect(group.locator(".chip")).to_have_count(8)
+        more = group.get_by_role("button", name=re.compile(r"^More"))
+        expect(more).to_have_attribute("aria-expanded", "false")
+        more.click()
+        expect(group.locator(".chip")).to_have_count(10)
+        expect(group).to_contain_text(CANARY_SVG)
+        group.get_by_role("button", name=CANARY_SVG).click()
+        expect(rows(page)).to_have_count(1)
+        assert "signal=hostile-label" in page.url
+        assert_nothing_injected(page)
+        assert seen.problems() == []
+    finally:
+        context.close()
+
+
+def test_a_bad_signal_in_the_hash_is_ignored(signed_in, lab):
+    page, seen = signed_in
+    page.goto(f"{lab.base_url}/#/records?framework=%3Cb%3E&technique=T1&signal=..%2Fx")
+    page.wait_for_load_state("networkidle")
+    expect(rows(page)).to_have_count(5)
+    assert seen.problems() == []
+
+
+def test_an_activity_row_marks_a_source_whose_record_matched_a_framework(signed_in, lab):
+    from agents.indicators import IndicatorMatch
+
+    page, seen = signed_in
+    rec = _record("campaign-ftp-198_51_100_20-signals", "campaign", "ftp", "198.51.100.20",
+                  lab.tree.now, "SUSPICIOUS", indicator_matches=[IndicatorMatch(
+                      id="artex-addr", framework="ARTEX", label="ARTEX address",
+                      confidence="low", count=1)])
+    triage.write_record(rec, lab.tree.reports)
+    page.goto(f"{lab.base_url}/#/activity?src=198.51.100.20")
+    page.wait_for_load_state("networkidle")
+    badge = page.locator("main tbody tr").first.locator(".badge.fw")
+    expect(badge).to_have_attribute("title", re.compile(
+        r"This source's latest record matched an ARTEX indicator"))
+    assert seen.problems() == []
+
+
+def framework_map(lab) -> dict:
+    sources = ["198.51.100.7", "198.51.100.8", "198.51.100.20"]
+    now = lab.tree.now.isoformat()
+    data = map_answer(3, sources)
+    data["sources"][0].update(judgement="SUSPICIOUS", frameworks=["ARTEX"], last=now)
+    data["sources"][1].update(judgement="MALICIOUS", last=now)
+    data["items"] = [{"src": s, "service": "ssh", "offset": 10 + i, "time": now, "kind": "input",
+                      "summary": "uname -a", **({"frameworks": ["ARTEX"]} if i == 0 else {})}
+                     for i, s in enumerate(sources)]
+    return data
+
+
+def test_the_map_marks_framework_sources_and_can_show_only_them(signed_in, lab):
+    page, seen = signed_in
+    data = framework_map(lab)
+    page.route("**/api/map?*", lambda route: route.fulfill(json=data))
+    open_section(page, lab.base_url, "#/map")
+    feed = page.get_by_role("list", name="Events, newest first")
+    expect(feed.locator("li")).to_have_count(3)
+    expect(page.locator(".map-reading-key")).to_contain_text("matched an ARTEX indicator")
+    expect(feed.locator("li").filter(has_text="198.51.100.7").locator(".badge.fw")).to_have_count(1)
+    only = page.get_by_role("button", name="ARTEX only")
+    expect(only).to_have_attribute("aria-pressed", "false")
+    only.click()
+    expect(only).to_have_attribute("aria-pressed", "true")
+    expect(feed.locator("li")).to_have_count(1)
+    expect(feed).to_contain_text("198.51.100.7")
+    sources_tile = page.locator(".map-counters .tile", has_text="Sources shown")
+    expect(sources_tile.locator(".tile-value")).to_have_text("1")
+    page.locator("canvas.map-canvas").focus()
+    page.keyboard.press("ArrowRight")
+    details = page.locator(".map-detail")
+    expect(details).to_contain_text("latest record matched an ARTEX indicator")
+    page.keyboard.press("ArrowRight")                 # only one source is shown
+    expect(details).to_contain_text("198.51.100.7")
+    only.click()
+    expect(feed.locator("li")).to_have_count(3)
+    details.get_by_role("link", name=re.compile("Records with ARTEX indicators")).click()
+    expect(page.get_by_role("heading", level=1)).to_have_text("Records")
+    assert "framework=ARTEX" in page.url
+    assert seen.problems() == []
+
+
+def test_the_map_has_no_framework_toggle_or_key_without_a_framework_source(signed_in, lab):
+    page, seen = signed_in
+    data = map_answer(2, ["198.51.100.7", "198.51.100.8"])
+    page.route("**/api/map?*", lambda route: route.fulfill(json=data))
+    page.goto(f"{lab.base_url}/#/map?frameworks=1")
+    page.wait_for_load_state("networkidle")
+    expect(page.locator(".map-counters .tile", has_text="Sources shown")
+           .locator(".tile-value")).to_have_text("2")
+    expect(page.get_by_role("button", name=re.compile("only$"))).to_be_hidden()
+    expect(page.locator(".map-reading-key")).not_to_contain_text("indicator")
+    assert seen.problems() == []

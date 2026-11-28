@@ -267,3 +267,33 @@ def test_bad_map_home_is_refused_without_echo(text):
     with pytest.raises(ValueError) as err:
         parse_map_home(text)
     assert text not in str(err.value)
+
+
+def _framework_record(tree, src, minutes, framework="ARTEX"):
+    from agents.indicators import IndicatorMatch
+
+    rec = ui_fixture._record(
+        f"campaign-http-{src.replace('.', '_')}-{minutes:03d}", "campaign", "http", src,
+        tree.now - datetime.timedelta(minutes=minutes), "SUSPICIOUS",
+        indicator_matches=[IndicatorMatch(id="artex-ua-norma", framework=framework,
+                                          label="ARTEX default user agent", confidence="medium",
+                                          count=1)] if framework else [])
+    ui_fixture.triage.write_record(rec, tree.reports)
+    return rec
+
+
+def test_a_source_whose_newest_record_matched_a_framework_carries_it(tree):
+    _framework_record(tree, "198.51.100.7", 1)
+    lines = map_lines(tree.now - datetime.timedelta(seconds=40), 20,
+                      sources=["198.51.100.7", "198.51.100.20"])
+    api = make(tree, lines)
+    body = get(api)
+    sources = {s["src"]: s for s in body["sources"]}
+    assert sources["198.51.100.7"]["frameworks"] == ["ARTEX"]
+    assert "frameworks" not in sources["198.51.100.20"]
+    assert all(i.get("frameworks") == (["ARTEX"] if i["src"] == "198.51.100.7" else None)
+               for i in body["items"])
+    # A newer record without a framework match is the one the map follows.
+    _framework_record(tree, "198.51.100.7", 0, framework="")
+    sources = {s["src"]: s for s in get(api)["sources"]}
+    assert "frameworks" not in sources["198.51.100.7"]

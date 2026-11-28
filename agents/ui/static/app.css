@@ -59,6 +59,8 @@
   --map-land: #49374d;
   --map-coast: #534058;
   --map-grid: #2b212e;
+  --signal: #8fd8ea;          /* framework indicator matches: badge, chip and map ring */
+  --signal-bg: #1f3238;
 }
 /* ---- base ---------------------------------------------------------------------------- */
 
@@ -1117,6 +1119,66 @@ tr.focused {
 
 /* ---- records ------------------------------------------------------------------------- */
 
+/* Signals: one chip row above the Records list, and the framework badge (a ring, as on the
+   map) beside a judgement. */
+.signals {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s3);
+  margin: 0 0 var(--s4);
+}
+.signals[hidden] { display: none; }
+.signals-label {
+  flex: none;
+  color: var(--text-muted);
+  font-size: var(--fs-s);
+}
+.signals-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2) var(--s3);
+  min-width: 0;
+}
+.chip {
+  gap: var(--s3);
+  border-radius: 20px;
+  max-width: 100%;
+}
+.chip-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 26ch;
+}
+.chip-count {
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.chip-fw, .chip-fw[aria-pressed="true"] { border-color: var(--signal); color: var(--signal); }
+.chip-fw[aria-pressed="true"] { background: var(--signal-bg); }
+.chip-fw .chip-label::before, .badge.fw::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-inline-end: var(--s2);
+  border: 1.5px dashed currentColor;
+  border-radius: 50%;
+  background: none;
+  vertical-align: 0;
+}
+.badge.fw { color: var(--signal); background: var(--signal-bg); }
+.badge.fw::before { margin-inline-end: 0; }
+.btn-link { border-color: transparent; background: transparent; color: var(--accent); }
+.btn-link:hover { text-decoration: underline; }
+.judged {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+td .badge.fw { margin-inline-start: var(--s2); }
+.judged .badge.fw { margin-inline-start: 0; }
+
 .filters {
   display: flex;
   flex-wrap: wrap;
@@ -1812,6 +1874,7 @@ tr.row-detail > td {
 .map-key-malicious { color: var(--malicious); }
 .map-key-suspicious { color: var(--suspicious); }
 .map-key-unknown { color: var(--unknown); }
+.map-key-fw { color: var(--signal); }
 .map-display .header, .map-display .sidebar, .map-display .console-footer { display: none; }
 body.map-display:has(.sidebar) { display: block; }
 .map-display .main { max-width: none; padding: clamp(16px, 2vw, 48px); }
@@ -2027,6 +2090,8 @@ body.map-display:has(.sidebar) { display: block; }
 
 @media (max-width: 530px) {
   .header-right { flex-basis: 100%; }
+  .signals { flex-direction: column; gap: var(--s2); }
+  .chip-label { max-width: 15ch; }
   .overview-signals { grid-template-columns: minmax(0, 1fr); }
 }
 
