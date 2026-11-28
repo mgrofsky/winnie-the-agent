@@ -441,3 +441,60 @@ async def test_http_deception_scenario_survives_pathological_input(tmp_path):
     # Only the Bearer header logs a login attempt; no flow request does.
     assert {e["data"]["method"] for e in ctx.writer.events if e["event"] == "auth_attempt"} \
         <= {"bearer"}
+
+
+# ---- sites: hostile Host headers and SIP request domains ---------------------------------
+
+async def test_http_sites_survive_hostile_host_values(tmp_path):
+    from listeners import http
+    from scenarios.loader import load_scenario
+
+    scen = load_scenario("sip_provider", seed="fuzz")
+    assert scen.scenario.sites
+    ctx = ListenerContext(EventWriter(None), bind_host="127.0.0.1", scenario=scen, seed="fuzz",
+                          honeytokens=scen.recognised_tokens(),
+                          limits=Limits(rate_per_ip_per_minute=10_000, max_connections_per_ip=64,
+                                        max_connections_per_ip_per_service=64,
+                                        pre_login_timeout=2, read_timeout=2))
+    settings = ServiceSettings("http", True, 0, policy=LoginPolicy(accept="all"),
+                               accounts=scen.accounts_for("http"))
+    ctx.settings["http"] = settings
+    servers = await http.start(ctx, settings)
+    port = servers[0].sockets[0].getsockname()[1]
+
+    def with_host(value: bytes, path: bytes = b"/portal/login") -> bytes:
+        return b"GET " + path + b" HTTP/1.1\r\nHost: " + value + b"\r\n\r\n"
+
+    payloads = [
+        with_host(b"a." * 3900), with_host(b"." * 7900), with_host(b"-" * 7900),
+        with_host(b"x.thistledown.example" * 400), with_host(b"*." * 3900 + b"thistledown.example"),
+        with_host(b"voice.thistledown.example:" + b"9" * 7000), with_host(b"[" + b":" * 7000),
+        with_host(b"\xff" * 7900), with_host(b"%2e" * 2600),
+        b"GET / HTTP/1.1\r\n" + b"Host: voice.thistledown.example\r\n" * 49 + b"\r\n",
+        b"POST /portal/login HTTP/1.1\r\nHost: voice.thistledown.example\r\nContent-Type: "
+        b"application/x-www-form-urlencoded\r\nContent-Length: 60000\r\n\r\n"
+        + (b"email=" + b"a" * 9990 + b"&") * 6,
+    ] + repeats(".:-*[]", 70_000)
+    try:
+        result = await hammer(port, payloads, probe_request=with_host(b"voice.thistledown.example"))
+    finally:
+        for s in servers:
+            s.close()
+    assert result.worst_payload_seconds < PAYLOAD_BOUND, result
+    assert result.worst_probe_seconds < PROBE_BOUND, result
+    for e in ctx.writer.events:
+        data = e.get("data") or {}
+        assert len(str(data.get("host", ""))) <= 512
+        if data.get("site"):
+            assert data["site"] == "thistledown"
+
+
+def test_sip_request_domain_parsing_is_bounded():
+    from listeners import sip
+
+    values = ["sip:" + "a@" * 30_000, "sip:" + "a." * 30_000, "sips:" + ":" * 60_000,
+              "sip:" + "x" * 60_000 + "@y.test", "<sip:" * 12_000, "sip:a@" + "-" * 60_000]
+    for value in values:
+        started = time.perf_counter()
+        assert sip.uri_host(value) is None
+        assert time.perf_counter() - started < 0.05

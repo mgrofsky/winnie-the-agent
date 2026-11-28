@@ -521,6 +521,13 @@
     return short ? el("span", { cls: "muted", text: " · " + short }) : null;
   }
 
+  // The scenario site a request named (``[[sites]]``), as small muted text after the
+  // service; nothing for a request on no site.
+  function siteText(site) {
+    const name = str(site);
+    return name ? el("span", { cls: "muted site-name", text: " · " + name }) : null;
+  }
+
   function addressNode(addr, geo) {
     return el("span", null, mono(addr), geoText(geo));
   }
@@ -1975,6 +1982,7 @@
       fact("First seen", timeNode(r.first_seen)),
       fact("Last seen", timeNode(r.last_seen)),
       fact("Username", clip(r.username)),
+      arr(r.sites).length ? fact("Sites", tags(r.sites)) : null,
       fact("Logins", num(r.auth_successes) + " of " + num(r.auth_attempts)),
       fact("Connections", num(r.connections)),
       fact("Commands", num(r.commands))))));
@@ -2580,7 +2588,7 @@
       el("td", null, timeNode(it.time)),
       el("td", null, sourceLink(it.src), geoText(it.geo),
         frameworkBadges(it.frameworks, "This source's latest record matched")),
-      el("td", null, mono(it.service)),
+      el("td", null, mono(it.service), siteText(it.site)),
       el("td", null, kindLabel(it.kind)),
       el("td", null, clip(it.username)),
       el("td", null, outcomeBadge(it.outcome)),

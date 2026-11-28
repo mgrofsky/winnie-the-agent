@@ -596,6 +596,222 @@ class Services(Strict):
     s3: Optional[S3Service] = None
 
 
+# ---- sites: identities chosen by the host name a client asked for ------------------------
+
+MAX_SITES = 16
+MAX_SITE_HOSTS = 16
+MAX_SITE_PAGES = 12
+MAX_SITE_BODY = 32_768                   # characters in one site page or login body
+MAX_SITE_BYTES_TOTAL = 262_144           # characters in every site body together
+SITE_NAME_RE = r"^[a-z][a-z0-9_-]{0,31}$"
+# One leading slash only: "//name" would be a protocol-relative URL in a Location header.
+SITE_PATH_RE = r"^/(?:[A-Za-z0-9._~-][A-Za-z0-9._~/-]{0,199})?$"
+FORM_FIELD_RE = r"^[A-Za-z_][A-Za-z0-9_.-]{0,63}$"
+SITE_CONTENT_TYPES = ("text/html", "text/plain", "application/json", "application/xml",
+                      "text/xml", "application/voicexml+xml", "text/css",
+                      "application/javascript")
+SITE_PAGE_STATUS = Literal[200, 401, 403, 404, 410, 500, 503]
+XML_TYPES = ("application/xml", "text/xml", "application/voicexml+xml")
+# A login page loads nothing from another origin: no attribute or CSS url() may name a
+# scheme or a protocol-relative URL.
+OFFSITE_URL_RE = re.compile(
+    r"(?:\b(?:src|href|action|formaction|srcset|data|poster|background|xlink:href)\s*=\s*"
+    r"[\"']?\s*|url\(\s*[\"']?\s*|@import\s+[\"']?\s*)(?:[a-z][a-z0-9+.-]*:|[/\\]{2})", re.I)
+
+
+OFFSITE_TARGET = r"(?:[a-z][a-z0-9+.-]*:|[/\\]{2})"
+META_TAG_RE = re.compile(r"<meta\b[^>]{0,2000}>", re.I)
+META_REFRESH_URL_RE = re.compile(r"\burl\s*=\s*[\"']?\s*" + OFFSITE_TARGET, re.I)
+BASE_TAG_RE = re.compile(r"<base\b", re.I)
+LOCATION_SET_RE = re.compile(
+    r"\blocation\s*(?:\.\s*href\s*)?(?:=|\.\s*(?:assign|replace)\s*\()\s*[\"'`]\s*"
+    + OFFSITE_TARGET, re.I)
+
+
+def offsite_reference(body: str) -> Optional[str]:
+    """The first thing in an HTML body that loads, posts to or sends the browser to another
+    origin, or None: an absolute or protocol-relative URL in an attribute, ``url()`` or
+    ``@import``, a ``<base>`` tag, a meta refresh to another origin, or an inline script
+    setting ``location`` to one. Checked as written and with character references decoded.
+    A guard against mistakes; the Content-Security-Policy header is the control."""
+    import html as html_mod
+
+    for text in (body, re.sub(r"[\t\r\n]", "", html_mod.unescape(body))):
+        m = OFFSITE_URL_RE.search(text) or BASE_TAG_RE.search(text) or \
+            LOCATION_SET_RE.search(text)
+        if m:
+            return m.group(0)[:40]
+        for tag in META_TAG_RE.finditer(text):
+            if "refresh" in tag.group(0).lower() and META_REFRESH_URL_RE.search(tag.group(0)):
+                return tag.group(0)[:40]
+    return None
+
+
+def _site_body_check(where: str, body: str, ctype: str) -> None:
+    """Placeholders known and the body well formed for its type."""
+    from scenarios.sites import SITE_FIELD_RE, SITE_FIELDS
+
+    for name in SITE_FIELD_RE.findall(body):
+        if name not in SITE_FIELDS:
+            raise ValueError(f"{where}: unknown placeholder {{site:{name}}} (use one of "
+                             f"{', '.join(SITE_FIELDS)})")
+    sample = MARKER_RE.sub("m", SITE_FIELD_RE.sub("x", body))
+    if ctype == "application/json":
+        try:
+            json.loads(sample)
+        except ValueError as exc:
+            raise ValueError(f"{where}: body is not valid JSON ({exc.msg})") from None
+    elif ctype in XML_TYPES:
+        if re.search(r"<!(DOCTYPE|ENTITY)", sample, re.I):
+            raise ValueError(f"{where}: an XML body may not declare a DOCTYPE or entities")
+        import xml.etree.ElementTree as ET  # noqa: S405 - operator text, DOCTYPE refused above
+
+        try:
+            ET.fromstring(sample)  # noqa: S314
+        except ET.ParseError as exc:
+            raise ValueError(f"{where}: body is not well-formed XML ({exc})") from None
+
+
+class SitePage(Strict):
+    """A document one site serves at ``path``: HTML, text, JSON, XML, VoiceXML, CSS or
+    JavaScript, with ``{site:FIELD}`` and ``{marker:NAME}`` filled in per request."""
+
+    path: str = Field(pattern=SITE_PATH_RE)
+    content_type: str
+    body: str = Field(max_length=MAX_SITE_BODY)
+    status: SITE_PAGE_STATUS = 200
+    lure: Optional[str] = Field(default=None, pattern=LURE_ID_RE)
+
+    @field_validator("content_type")
+    @classmethod
+    def _ctype(cls, v: str) -> str:
+        if v not in SITE_CONTENT_TYPES:
+            raise ValueError(f"content_type {v!r} is not allowed (use one of "
+                             f"{', '.join(SITE_CONTENT_TYPES)})")
+        return v
+
+    @model_validator(mode="after")
+    def _body(self) -> "SitePage":
+        _site_body_check(f"page {self.path}", self.body, self.content_type)
+        if self.content_type == "text/html":
+            found = offsite_reference(self.body)
+            if found:
+                raise ValueError(f"page {self.path}: the body loads or sends the browser to "
+                                 f"another origin ({found!r}); use local paths only")
+        return self
+
+
+class SiteLoginFields(Strict):
+    """The ``name`` attributes of the login form's user and password inputs."""
+
+    user_input: str = Field(default="username", pattern=FORM_FIELD_RE)
+    password_input: str = Field(default="password", pattern=FORM_FIELD_RE)
+
+    @model_validator(mode="after")
+    def _distinct(self) -> "SiteLoginFields":
+        if self.user_input == self.password_input:
+            raise ValueError("login fields: user and password must be different inputs")
+        return self
+
+
+class SiteLogin(Strict):
+    """A sign-in page for one site. A submit is logged as an authentication attempt and is
+    answered with ``failure_message`` on the login page, or a redirect to ``redirect``."""
+
+    path: str = Field(pattern=SITE_PATH_RE)
+    title: str = Field(min_length=1, max_length=120, pattern=SAFE_TEXT_RE)
+    body: Optional[str] = Field(default=None, max_length=MAX_SITE_BODY)
+    fields: SiteLoginFields = Field(default_factory=SiteLoginFields)
+    after: Literal["fail", "redirect"] = "fail"
+    redirect: Optional[str] = Field(default=None, pattern=SITE_PATH_RE)
+    failure_message: str = Field(default="Invalid username or password.", max_length=200,
+                                 pattern=SAFE_TEXT_RE)
+    lure: Optional[str] = Field(default=None, pattern=LURE_ID_RE)
+
+    @model_validator(mode="after")
+    def _shape(self) -> "SiteLogin":
+        if (self.after == "redirect") != (self.redirect is not None):
+            raise ValueError(f"login {self.path}: after = \"redirect\" needs redirect, and "
+                             "redirect needs after = \"redirect\"")
+        if self.body is not None:
+            _site_body_check(f"login {self.path}", self.body, "text/html")
+            found = offsite_reference(self.body)
+            if found:
+                raise ValueError(f"login {self.path}: the body loads or posts to another "
+                                 f"origin ({found!r}); use local paths only")
+            for name in (self.fields.user_input, self.fields.password_input):
+                if not re.search(r"\bname\s*=\s*[\"']?" + re.escape(name) + r"[\"'\s>/]",
+                                 self.body):
+                    raise ValueError(f"login {self.path}: the body has no input named "
+                                     f"{name!r}")
+            if self.after == "fail" and "{site:error}" not in self.body:
+                raise ValueError(f"login {self.path}: a body for after = \"fail\" needs "
+                                 "{site:error} where the failure message goes")
+        return self
+
+
+class Site(Strict):
+    """``[[sites]]``: an identity chosen by the host name a client asked for. Values left
+    out fall back to the scenario's own."""
+
+    name: str = Field(pattern=SITE_NAME_RE)
+    hosts: list[str] = Field(min_length=1, max_length=MAX_SITE_HOSTS)
+    default: bool = False
+    org_name: Optional[str] = Field(default=None, min_length=2, max_length=80,
+                                    pattern=SAFE_TEXT_RE)
+    domain: Optional[str] = Field(default=None, min_length=4, max_length=253,
+                                  pattern=DOMAIN_RE)
+    hostname: Optional[str] = Field(default=None, pattern=HOSTNAME_RE)
+    login_title: Optional[str] = Field(default=None, max_length=120)
+    branding: Optional[str] = Field(default=None, max_length=500)
+    sip_realm: Optional[str] = Field(default=None, max_length=100, pattern=r"^[A-Za-z0-9._-]+$")
+    pages: list[SitePage] = Field(default_factory=list, max_length=MAX_SITE_PAGES)
+    login: Optional[SiteLogin] = None
+
+    @field_validator("hosts")
+    @classmethod
+    def _hosts(cls, v: list[str]) -> list[str]:
+        from scenarios.sites import valid_hostname
+
+        out = []
+        for raw in v:
+            host = raw.lower()
+            base = host[2:] if host.startswith("*.") else host
+            if not valid_hostname(base) or (host != base and "." not in base):
+                raise ValueError(f"bad site host {raw!r}: use a host name such as "
+                                 "portal.example.net or a wildcard such as *.example.net")
+            if host in out:
+                raise ValueError(f"site host {raw!r} is listed twice")
+            out.append(host)
+        return out
+
+    @model_validator(mode="after")
+    def _paths(self) -> "Site":
+        paths = [p.path for p in self.pages]
+        if len(paths) != len(set(paths)):
+            raise ValueError(f"site {self.name}: two pages share a path")
+        if self.login is not None:
+            if self.login.path in paths:
+                raise ValueError(f"site {self.name}: login path {self.login.path} is also a "
+                                 "page")
+            if self.login.redirect is not None and self.login.redirect not in paths:
+                raise ValueError(f"site {self.name}: login redirect {self.login.redirect} is "
+                                 "not one of this site's pages")
+        return self
+
+    def bodies(self) -> list[str]:
+        out = [p.body for p in self.pages]
+        if self.login is not None and self.login.body is not None:
+            out.append(self.login.body)
+        return out
+
+    def marker_names(self) -> set[str]:
+        found: set[str] = set()
+        for body in self.bodies():
+            found.update(MARKER_RE.findall(body))
+        return found
+
+
 HoneytokenKind = Literal["aws_access_key", "api_key", "bearer_token", "db_password",
                          "sip_trunk_password", "generic_password", "ssh_private_key_id"]
 
@@ -673,6 +889,47 @@ class Scenario(Strict):
     ssh: SshService = Field(default_factory=SshService)
     services: Services = Field(default_factory=Services)
     honeytokens: list[HoneytokenSpec] = Field(default_factory=list, max_length=20)
+    sites: list[Site] = Field(default_factory=list, max_length=MAX_SITES)
+
+    @model_validator(mode="after")
+    def _sites(self) -> "Scenario":
+        """Names and hosts unique, one default at most, caps across sites, and the identity
+        values a site leaves out filled in from the scenario's own."""
+        if not self.sites:
+            return self
+        names = [s.name for s in self.sites]
+        if len(names) != len(set(names)):
+            raise ValueError("sites: two sites share a name")
+        owner: dict[str, str] = {}
+        for site in self.sites:
+            for host in site.hosts:
+                if host in owner:
+                    raise ValueError(f"sites: host {host!r} is listed by both {owner[host]} "
+                                     f"and {site.name}")
+                owner[host] = site.name
+        if sum(s.default for s in self.sites) > 1:
+            raise ValueError("sites: at most one site may set default = true")
+        total = sum(len(b) for s in self.sites for b in s.bodies())
+        if total > MAX_SITE_BYTES_TOTAL:
+            raise ValueError(f"sites: page and login bodies together exceed "
+                             f"{MAX_SITE_BYTES_TOTAL} characters")
+        http = self.services.http
+        for site in self.sites:
+            if (site.pages or site.login) and http is None:
+                raise ValueError(f"site {site.name}: pages and login need [services.http]")
+            if site.sip_realm and self.services.sip is None:
+                raise ValueError(f"site {site.name}: sip_realm needs [services.sip]")
+        markers = set(http.marker_names()) if http is not None else set()
+        for site in self.sites:
+            markers |= site.marker_names()
+        if len(markers) > MAX_MARKER_NAMES:
+            raise ValueError(f"at most {MAX_MARKER_NAMES} marker names per scenario")
+        ident = self.identity
+        for site in self.sites:
+            site.org_name = site.org_name or ident.org_name
+            site.domain = site.domain or ident.domain
+            site.hostname = site.hostname or ident.hostname
+        return self
 
     @model_validator(mode="after")
     def _honeytoken_refs(self) -> "Scenario":

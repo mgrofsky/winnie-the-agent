@@ -52,6 +52,7 @@ from listeners.base import ConnClosed, Conn, ListenerContext, ServiceSettings, T
     start_tcp
 from listeners.events import new_task_name
 from listeners.wordlist import common_passwords
+from scenarios.sites import SiteIndex, normalise_host
 
 INVITE_FINAL_DELAY = 1.5          # seconds before 486/480 (tests patch this)
 UDP_DROP_REPORT_SECONDS = 60.0    # at most one "datagrams dropped" event per this period
@@ -80,6 +81,9 @@ REASONS = {100: "Trying", 180: "Ringing", 200: "OK", 400: "Bad Request", 401: "U
 REQUEST_LINE_RE = re.compile(r"^([A-Za-z]{2,16})\s+(\S{1,512})\s+SIP/2\.0$", re.IGNORECASE)
 AUTH_PARAM_RE = re.compile(r'([A-Za-z0-9_-]+)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^\s,]+))')
 URI_USER_RE = re.compile(r"(?:sips?|tel):([^@;>?\s]{1,128})", re.IGNORECASE)
+# The host part of a sip: or sips: URI (after any user part), up to a port or parameter.
+URI_HOST_RE = re.compile(r"sips?:(?:[^@;>?\s]{0,128}@)?([^;>?:@\s]{1,254})(?=[;>?:\s]|$)",
+                         re.IGNORECASE)
 
 
 # ---- parsing --------------------------------------------------------------------------------
@@ -164,6 +168,12 @@ def uri_user(value: Optional[str]) -> str:
         return ""
     m = URI_USER_RE.search(value)
     return m.group(1) if m else ""
+
+
+def uri_host(value: Optional[str]) -> Optional[str]:
+    """The validated host name of a SIP URI (Request-URI or a To header), or None."""
+    m = URI_HOST_RE.search((value or "")[:600])
+    return normalise_host(m.group(1)) if m else None
 
 
 def _hash(algorithm: str, text: str) -> str:
@@ -254,6 +264,7 @@ class SipCore:
         self.realm = svc.realm if svc is not None else DEFAULT_REALM
         self.server = settings.banner or (svc.server_header if svc is not None else DEFAULT_SERVER)
         self.max_expires = svc.register_expires if svc is not None else DEFAULT_EXPIRES
+        self.sites = SiteIndex(ctx.scenario.scenario.sites if ctx.scenario is not None else ())
         self.registrations: OrderedDict[str, dict[str, float]] = OrderedDict()
         self.tasks: OrderedDict[tuple[str, str], str] = OrderedDict()
         self.seen_sources: OrderedDict[str, None] = OrderedDict()
@@ -376,12 +387,24 @@ class SipCore:
         headers.append(Hdr("Content-Length", "0"))
         return render(f"SIP/2.0 {code} {REASONS.get(code, 'OK')}", headers, limit)
 
-    def challenge(self, ip: str, proxy: bool = False) -> Hdr:
+    def challenge(self, ip: str, proxy: bool = False, realm: Optional[str] = None) -> Hdr:
         nonce = self.issue_nonce(ip)
         name = "Proxy-Authenticate" if proxy else "WWW-Authenticate"
-        return Hdr(name, f'Digest realm="{self.realm}",nonce="{nonce}",opaque="",'
+        realm = realm or self.realm
+        return Hdr(name, f'Digest realm="{realm}",nonce="{nonce}",opaque="",'
                          f'algorithm=MD5,qop="auth"',
-                   short=f'Digest realm="{self.realm}",nonce="{nonce}"')
+                   short=f'Digest realm="{realm}",nonce="{nonce}"')
+
+    def site_for(self, req: SipRequest) -> tuple[Optional[object], Optional[str]]:
+        """The site the request's domain selects (Request-URI host, else the To host), and
+        that host when it matched a site by name."""
+        if not self.sites:
+            return None, None
+        for host in (uri_host(req.uri), uri_host(req.get("to"))):
+            site = self.sites.lookup(host)
+            if site is not None:
+                return site, host
+        return self.sites.default, None
 
     # ---- dispatch ------------------------------------------------------------------------
 
@@ -457,11 +480,18 @@ class SipCore:
         common = {"method": req.method, "uri": req.uri, "from": req.get("from") or "",
                   "to": req.get("to") or "", "contact": req.get("contact") or "",
                   "call_id": call_id}
+        site, host = self.site_for(req)
+        realm = None
+        if site is not None:
+            common["site"] = site.name
+            if host:
+                common["host"] = host
+            realm = site.sip_realm
         m = req.method
         if m == "REGISTER":
-            return self.on_register(req, src, transport, emit, ua, common, respond)
+            return self.on_register(req, src, transport, emit, ua, common, respond, realm)
         if m == "INVITE":
-            return self.on_invite(req, src, transport, emit, ua, common, respond, limit)
+            return self.on_invite(req, src, transport, emit, ua, common, respond, limit, realm)
         if m == "OPTIONS":
             emit("options", "SIP OPTIONS", client=ua, data=common)
             return respond(200, [Hdr("Accept", "application/sdp"),
@@ -479,7 +509,8 @@ class SipCore:
 
     def on_invite(self, req: SipRequest, src: tuple[str, int], transport: str, emit,
                   ua: Optional[str], common: dict, respond,
-                  limit: Optional[int] = None) -> list[tuple[float, bytes]]:
+                  limit: Optional[int] = None,
+                  realm: Optional[str] = None) -> list[tuple[float, bytes]]:
         ip = src[0]
         dialed = uri_user(req.uri)
         registered = self.is_registered(ip)
@@ -503,7 +534,7 @@ class SipCore:
              data=data)
         if data["stage"] == "challenge":
             # Like a PBX with no registration for this source: authenticate the call first.
-            return respond(407, [self.challenge(ip, proxy=True)])
+            return respond(407, [self.challenge(ip, proxy=True, realm=realm)])
         code = 486 if hashlib.sha256(dialed.encode()).digest()[0] % 2 == 0 else 480
         if transport == "udp":
             return self.udp_invite_responses(req, src, code, respond, limit)
@@ -527,7 +558,8 @@ class SipCore:
         return [(0.0, trying), (0.0, ringing)] + final
 
     def on_register(self, req: SipRequest, src: tuple[str, int], transport: str, emit,
-                    ua: Optional[str], common: dict, respond) -> list[tuple[float, bytes]]:
+                    ua: Optional[str], common: dict, respond,
+                    realm: Optional[str] = None) -> list[tuple[float, bytes]]:
         ip = src[0]
         auth = parse_auth(req.get("authorization") or req.get("proxy-authorization"))
         to_user = uri_user(req.get("to"))
@@ -536,7 +568,7 @@ class SipCore:
             emit("register", "SIP REGISTER challenged", client=ua, username=to_user or None,
                  data={**common, "stage": "challenge", "expires": expires,
                        "auth_scheme": (auth or {}).get("scheme", "")})
-            return respond(401, [self.challenge(ip)])
+            return respond(401, [self.challenge(ip, realm=realm)])
         username = auth.get("username", "") or to_user
         accounts = self.accounts
         recovered = recover_password(auth, req.method, self.candidates(username))
@@ -559,7 +591,7 @@ class SipCore:
         if not ok:
             emit("register", "SIP REGISTER rejected", client=ua, username=username,
                  success=False, data={**common, "stage": "rejected"})
-            return respond(401, [self.challenge(ip)])
+            return respond(401, [self.challenge(ip, realm=realm)])
         contact = req.get("contact") or ""
         self.register(ip, username, expires)
         stage = "unregistered" if expires == 0 else "registered"

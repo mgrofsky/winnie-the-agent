@@ -759,3 +759,109 @@ planted_in = [
 name = "freepbx_api_secret"
 kind = "api_key"
 planted_in = ["HTTP GET /admin/api/applications (billing-sync client_secret)"]
+
+# ---- sites: two white-label brands on their own names ---------------------------------------
+# A client that asks for one of these names (HTTP Host header, SIP Request-URI or To domain)
+# sees that brand; any other name sees the PBX above.
+
+[[sites]]
+name = "thistledown"
+hosts = ["voice.thistledown.example", "*.thistledown.example"]
+org_name = "Thistledown Voice"
+domain = "thistledown.example"
+hostname = "portal"
+login_title = "Thistledown Voice customer portal"
+branding = "Thistledown Voice - hosted phone systems for small offices"
+sip_realm = "voice.thistledown.example"
+
+[[sites.pages]]
+path = "/"
+content_type = "text/html"
+body = '''
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>{site:org_name}</title></head>
+<body>
+<h1>{site:org_name}</h1>
+<p>Hosted phone systems, call recording and voicemail to email.</p>
+<p><a href="/portal/login">Customer sign in</a></p>
+</body>
+</html>
+'''
+
+[[sites.pages]]
+path = "/portal/welcome"
+content_type = "text/html"
+body = '''
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>{site:org_name} portal</title></head>
+<body><p>Your session has expired. Please <a href="/portal/login">sign in</a> again.</p></body>
+</html>
+'''
+
+[sites.login]
+path = "/portal/login"
+title = "Sign in to Thistledown Voice"
+lure = "thistledown-login"
+after = "redirect"
+redirect = "/portal/welcome"
+fields = { user_input = "email", password_input = "passcode" }
+body = '''
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Sign in - {site:org_name}</title>
+<style>body{font-family:Arial,sans-serif;background:#f3f6f4}form{max-width:320px;margin:80px auto}</style>
+</head>
+<body>
+<form method="post" action="/portal/login">
+<h2>{site:org_name}</h2>
+<p class="err">{site:error}</p>
+<label>Email <input name="email" type="email" autocomplete="username"></label>
+<label>Passcode <input name="passcode" type="password" autocomplete="current-password"></label>
+<button type="submit">Sign in</button>
+</form>
+</body>
+</html>
+'''
+
+[[sites]]
+name = "bramblecall"
+hosts = ["ivr.bramblecall.test", "portal.bramblecall.test"]
+org_name = "Bramblecall Telecom"
+domain = "bramblecall.test"
+hostname = "ivr"
+sip_realm = "bramblecall.test"
+
+[[sites.pages]]
+path = "/ivr/main.vxml"
+content_type = "application/voicexml+xml"
+lure = "bramblecall-ivr"
+body = '''
+<?xml version="1.0" encoding="UTF-8"?>
+<vxml version="2.1" xmlns="http://www.w3.org/2001/vxml" xml:lang="en-US">
+  <menu id="main" dtmf="true">
+    <prompt>Thank you for calling {site:org_name}.
+      For billing, press 1. For technical support, press 2. To reach the operator, press 0.</prompt>
+    <choice next="#billing">billing</choice>
+    <choice next="#support">support</choice>
+    <choice next="#operator">operator</choice>
+    <noinput>Sorry, I did not hear you. <reprompt/></noinput>
+    <nomatch>Sorry, that is not an option. <reprompt/></nomatch>
+  </menu>
+  <form id="billing">
+    <block><prompt>Billing is open weekdays from eight to six.</prompt><goto next="#main"/></block>
+  </form>
+  <form id="support">
+    <block><prompt>Please hold for the next support engineer.</prompt><goto next="#main"/></block>
+  </form>
+  <form id="operator">
+    <block><prompt>Transferring you to the operator.</prompt><goto next="#main"/></block>
+  </form>
+</vxml>
+'''
+
+[[sites.pages]]
+path = "/status.json"
+content_type = "application/json"
+body = '''{"service": "{site:org_name} IVR", "host": "{site:fqdn}", "status": "ok"}'''

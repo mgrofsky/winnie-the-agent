@@ -139,6 +139,10 @@ code,
   color: var(--text-faint);
 }
 
+.site-name {
+  font-size: var(--fs-xs);
+}
+
 .num {
   font-variant-numeric: tabular-nums;
   text-align: right;

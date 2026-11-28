@@ -148,6 +148,18 @@ def describe(name: str, seed: str = "describe", scenarios_dir: Optional[str] = N
                 n_paths = len((svc.openapi or {}).get("paths", {}))
                 w(f"  OpenAPI document: {svc.openapi_path} ({n_paths} paths)")
 
+    for site in sc.sites:
+        w("")
+        w(f"Site {site.name}{' (default)' if site.default else ''}: {', '.join(site.hosts)}")
+        w(f"  identity: {site.org_name}, {site.hostname}.{site.domain}"
+          + (f"; SIP realm {site.sip_realm}" if site.sip_realm else ""))
+        for p in site.pages:
+            w(f"  page {p.path} ({p.content_type}, status {p.status})")
+        if site.login is not None:
+            after = f"redirect to {site.login.redirect}" if site.login.after == "redirect" \
+                else "failure message"
+            w(f"  login {site.login.path} \"{site.login.title}\" (after a submit: {after})")
+
     if loaded.bait:
         w("")
         w("Per-sensor bait (template = value for this seed)")

@@ -291,6 +291,7 @@ NOT_SEEN_ITEM_MAX = 60
 PART_LIMITS = {"actions": (5, ITEM_MAX), "assessment": (4, ITEM_MAX),
                "not_seen": (5, NOT_SEEN_ITEM_MAX)}
 CLIENTS_MAX, CLIENT_MAX = 3, 80
+SITES_MAX, SITE_MAX = 8, 32
 _SPACE_RE = re.compile(r"\s+")
 
 Item = Annotated[str, Field(min_length=1, max_length=ITEM_MAX)]
@@ -440,6 +441,10 @@ class TriageRecord(Strict):
     # version), attacker text, for the "who" line.
     clients: list[Annotated[str, Field(max_length=CLIENT_MAX)]] = Field(
         default_factory=list, max_length=CLIENTS_MAX)
+    # Campaigns: the scenario sites (``[[sites]]``) the source's requests named, most
+    # frequent first; empty when the scenario has no sites.
+    sites: list[Annotated[str, Field(max_length=SITE_MAX)]] = Field(
+        default_factory=list, max_length=SITES_MAX)
     # Where src_ip was when the record was written (``GeoInfo``); absent on records written
     # with the lookup off or before it existed.
     src_geo: Optional[GeoInfo] = None
@@ -1084,6 +1089,8 @@ def _campaign_record(c: Campaign, intent, stage, skill, judgement, techniques, n
         src_address_count=len(c.addresses) + c.extra_addresses,
         clients=clean_list([k for k, _ in c.clients.most_common(CLIENTS_MAX * 4)],
                            CLIENTS_MAX, CLIENT_MAX),
+        sites=clean_list([k for k, _ in c.sites.most_common(SITES_MAX * 4)], SITES_MAX,
+                         SITE_MAX),
         request_sequence=_request_sequence(c.requests),
         **(parts or {}),
     )
@@ -1521,6 +1528,8 @@ def write_record(record: TriageRecord, reports_dir: Path) -> Path:
         exclude["src_geo"] = {"rdns"}
     if record.src_shodan is None:
         exclude["src_shodan"] = True
+    if not record.sites:
+        exclude["sites"] = True
     _atomic_write(path, record.model_dump_json(indent=2, exclude=exclude or None))
     return path
 

@@ -29,7 +29,7 @@ import os
 import re
 import weakref
 from collections import OrderedDict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import SimpleNamespace
 from typing import Any, Literal, Optional
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -43,6 +43,7 @@ from listeners.ftp import AWS_CREDENTIALS_PATH, aws_profile
 from listeners.http_state import http_state
 from listeners.sqlfake import wire_text
 from scenarios.schema import MARKER_RE
+from scenarios.sites import SiteIndex, fill_site, normalise_host
 from scenarios.web_assets import app_name, asset_text
 
 MAX_REQUEST_LINE = 8192
@@ -72,6 +73,12 @@ ASSET_TYPES = {"css": "text/css", "html": "text/html", "htm": "text/html", "txt"
                "json": "application/json", "js": "application/javascript",
                "mjs": "application/javascript", "map": "application/json",
                "svg": "image/svg+xml", "xml": "text/xml", "webmanifest": "application/manifest+json"}
+# A site's HTML pages and login page load and post nothing outside their own origin.
+SITE_CSP = ("default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' "
+                  "'unsafe-inline'; img-src 'self'; form-action 'self'; base-uri 'none'; "
+                  "frame-ancestors 'none'")
+TEXT_TYPES = ("text/", "application/json", "application/xml", "application/voicexml+xml",
+              "application/javascript")
 ASSET_MTIME_BASE = 1_788_000_000    # asset Last-Modified times fall in the months after this
 PASS_FIELDS = ("password", "pass", "pwd", "passwd", "j_password", "secret")
 
@@ -81,8 +88,8 @@ _SESSIONS: "weakref.WeakKeyDictionary[ListenerContext, OrderedDict[str, dict]]" 
 # is kept without a body and rendered per request as the stack's own page.
 _PAGE_CACHE: "weakref.WeakKeyDictionary[ListenerContext, OrderedDict[tuple[str, str], tuple]]" = \
     weakref.WeakKeyDictionary()
-# Per listener context: (scenario, {asset path: (asset, text)}, marker names), built once
-# per scenario instead of once per connection.
+# Per listener context: (scenario, {asset path: (asset, text)}, marker names, {site name:
+# site HttpCfg fields}), built once per scenario instead of once per connection.
 _ASSETS: "weakref.WeakKeyDictionary[ListenerContext, tuple]" = weakref.WeakKeyDictionary()
 
 # Unknown paths that every stack here answers with its 404: no scenario runs WordPress, PHP
@@ -199,6 +206,13 @@ class HttpCfg:
     openapi_lure: str = "openapi"
     markers: frozenset = frozenset()                    # marker names used by the scenario
     accounts: frozenset = frozenset()                   # lowercased account names
+    # Sites (``[[sites]]``): the index, this request's site (None: the scenario's own
+    # identity), each site's cfg by name, and every site page and login path.
+    sites: Optional[SiteIndex] = None
+    site: Any = None
+    site_cfgs: dict = field(default_factory=dict)
+    site_paths: frozenset = frozenset()
+    own_names: frozenset = frozenset()     # the scenario's own hostname and FQDN
 
 
 DEFAULT_PAGES = [SimpleNamespace(path="/dashboard", title="Dashboard", requires_login=True,
@@ -229,9 +243,26 @@ def build_cfg(ctx: ListenerContext, settings: ServiceSettings) -> HttpCfg:
         cached = _ASSETS.get(ctx)
         if cached is None or cached[0] is not scen:
             app = app_name(cfg.domain)
+            sites = scen.scenario.sites
+            markers = set(svc.marker_names())
+            per_site = {}
+            for site in sites:
+                markers |= site.marker_names()
+                site_app = app_name(site.domain)
+                per_site[site.name] = {
+                    "org": site.org_name, "domain": site.domain, "hostname": site.hostname,
+                    "login_title": site.login_title or svc.login_title,
+                    "branding": site.branding if site.branding is not None else svc.branding,
+                    "assets": {a.path: (a, asset_text(a, svc, site_app)) for a in svc.assets},
+                    "site": site}
             cached = _ASSETS[ctx] = (scen, {a.path: (a, asset_text(a, svc, app))
-                                            for a in svc.assets}, svc.marker_names())
-        _, cfg.assets, cfg.markers = cached
+                                            for a in svc.assets}, frozenset(markers), per_site)
+        _, cfg.assets, cfg.markers, per_site = cached
+        if per_site:
+            cfg.sites = SiteIndex(scen.scenario.sites)
+            cfg.site_paths = frozenset(
+                [p.path for s in scen.scenario.sites for p in s.pages]
+                + [s.login.path for s in scen.scenario.sites if s.login is not None])
         cfg.openapi_aliases = tuple(svc.openapi_aliases)
         cfg.openapi_advertises = tuple(svc.openapi_advertises)
         cfg.openapi_lure = svc.openapi_lure
@@ -239,7 +270,33 @@ def build_cfg(ctx: ListenerContext, settings: ServiceSettings) -> HttpCfg:
         cfg.server = settings.banner or "nginx"
         cfg.pages = list(DEFAULT_PAGES)
     cfg.accounts = frozenset(u.lower() for u, _ in settings.accounts)
+    cfg.own_names = frozenset({cfg.hostname, f"{cfg.hostname}.{cfg.domain}"})
+    if cfg.sites:
+        cfg.site_cfgs = {name: replace(cfg, **fields) for name, fields in per_site.items()}
     return cfg
+
+
+def request_host(req: "Request") -> Optional[str]:
+    """The validated host name the request asked for: the Host header with its port and a
+    trailing dot removed, lower-cased. None when absent, repeated, malformed or an IP."""
+    values = [v for k, v in req.headers if k.lower() == "host"]
+    if len(values) != 1:
+        return None
+    return normalise_host(values[0])
+
+
+def cfg_for(cfg: HttpCfg, req: "Request") -> tuple[HttpCfg, Optional[str]]:
+    """The cfg of the site the request's host selects, and the validated host (None when
+    no site was matched by name)."""
+    if not cfg.sites:
+        return cfg, None
+    host = request_host(req)
+    site = cfg.sites.lookup(host)
+    if site is None:
+        site, host = cfg.sites.default, None
+    if site is None:
+        return cfg, None
+    return cfg.site_cfgs[site.name], host
 
 
 # ---- helpers ------------------------------------------------------------------------------
@@ -473,8 +530,16 @@ def source_key(conn: Conn) -> str:
 class Exchange:
     """One request/response, with logging fields accumulated along the way."""
 
-    def __init__(self, conn: Conn, cfg: HttpCfg, req: Request) -> None:
+    def __init__(self, conn: Conn, cfg: HttpCfg, req: Request,
+                 host: Optional[str] = None) -> None:
         self.conn = conn
+        self.host = host            # the validated host, when it selected a site by name
+        site = cfg.site
+        # A site's own login and pages never sign anyone in: header credentials there are
+        # logged as failed attempts and a session cookie is not honoured.
+        self.on_site_path = site is not None and (
+            any(p.path == req.path for p in site.pages)
+            or (site.login is not None and site.login.path == req.path))
         self.ctx = conn.ctx
         self.cfg = cfg
         self.req = req
@@ -493,19 +558,21 @@ class Exchange:
 
     def _login(self, scheme: str, username: str, secret: str) -> bool:
         cache = self.conn.state.setdefault("http_auth", {})
-        key = (scheme, username, secret)
+        decide = not self.on_site_path
+        key = (scheme, username, secret, self.cfg.site.name if self.cfg.site else None, decide)
         if key in cache:
             return cache[key]
         if len(cache) > 64:
             cache.clear()
-        ok = self.conn.login(username, secret, client=self.ua,
-                             data={"method": scheme, "path": self.req.path[:200]})
+        ok = self.conn.login(username, secret, decide=decide, client=self.ua,
+                             data={"method": scheme, "path": self.req.path[:200],
+                                   **self.site_fields()})
         cache[key] = ok
         return ok
 
     def authenticate(self) -> None:
         sid = parse_cookies(self.req.header("cookie")).get(COOKIE_NAME)
-        if sid:
+        if sid and not self.on_site_path:
             store = sessions(self.ctx)
             sess = store.get(sid)
             if sess is not None:
@@ -545,6 +612,15 @@ class Exchange:
             if self._login("api_key", "<api_key>", key.strip()):
                 self.schemes.add("api_key")
                 self.user = self.user or "<api_key>"
+
+    def site_fields(self) -> dict:
+        """``site`` and the validated ``host`` for an event of a request on a site."""
+        if self.cfg.site is None:
+            return {}
+        out = {"site": self.cfg.site.name}
+        if self.host:
+            out["host"] = self.host
+        return out
 
     def allowed(self, required: str) -> bool:
         if required == "none":
@@ -628,6 +704,10 @@ class Exchange:
         path = req.path
         method = "GET" if req.method == "HEAD" else req.method
 
+        if cfg.site is not None:
+            answer = self.site_answer(method)
+            if answer is not None:
+                return answer
         if path == cfg.login_path:
             self.log["route"] = "login"
             if method == "GET":
@@ -685,6 +765,10 @@ class Exchange:
             self.log["route"] = "root"
             target = self.first_page() if self.schemes else cfg.login_path
             return 302, b"", "text/html", [("Location", target)]
+        if path in cfg.site_paths:
+            # Another site's page or login: this host's own 404, never the model's.
+            self.log["route"] = "not_found"
+            return self.error(404)
         if self.is_api_path():
             self.log["route"] = "api_unknown"
             if not self.schemes:
@@ -724,7 +808,8 @@ class Exchange:
                 and model_may_answer(method, path)):
             return self.error(404)
         self.log["route"] = "unknown_page"
-        cache, key = page_cache(self.ctx), (method, path)
+        cache = page_cache(self.ctx)
+        key = (method, path) if self.cfg.site is None else (self.cfg.site.name, method, path)
         hit = cache.get(key)
         if hit is None:
             ans = await self.ask_model(page=True)
@@ -790,7 +875,11 @@ class Exchange:
         the site treats it as a directory and not as a missing file."""
         cfg, prefix = self.cfg, path.rstrip("/") + "/"
         known = [p.path for p in cfg.pages] + [r.path for r in cfg.routes] + \
-            [cfg.login_path, cfg.api_prefix or ""] + list(cfg.assets) + list(cfg.openapi_aliases)
+            [cfg.login_path, cfg.api_prefix or ""] + list(cfg.assets) + \
+            list(cfg.openapi_aliases)
+        if cfg.site is not None:
+            known += [p.path for p in cfg.site.pages] + \
+                ([cfg.site.login.path] if cfg.site.login is not None else [])
         return any(k.startswith(prefix) for k in known)
 
     def scenario_tokens(self, kinds) -> list:
@@ -849,8 +938,10 @@ class Exchange:
         except ValueError:
             return False
         local = {self.cfg.hostname, f"{self.cfg.hostname}.{self.cfg.domain}", "localhost",
-                 str(self.conn.dst_ip)}
-        return host in local
+                 str(self.conn.dst_ip)} | self.cfg.own_names
+        if host in local:
+            return True
+        return bool(self.cfg.sites) and self.cfg.sites.lookup(normalise_host(host)) is not None
 
     def form_login(self) -> tuple[int, bytes, str, list]:
         fields = self.body_fields()
@@ -862,7 +953,8 @@ class Exchange:
             return 200, self.login_page("Please enter your username and password."), \
                 "text/html; charset=utf-8", []
         ok = self.conn.login(user, pw, client=self.ua,
-                             data={"method": "form", "path": self.req.path[:200]})
+                             data={"method": "form", "path": self.req.path[:200],
+                                   **self.site_fields()})
         if not ok:
             return 200, self.login_page("Invalid username or password."), \
                 "text/html; charset=utf-8", []
@@ -876,6 +968,78 @@ class Exchange:
         return 302, b"", "text/html", [
             ("Location", self.first_page()),
             ("Set-Cookie", f"{COOKIE_NAME}={sid}; Path=/; HttpOnly; SameSite=Lax")]
+
+    # ---- sites ----------------------------------------------------------------------------
+
+    def site_answer(self, method: str) -> Optional[tuple[int, bytes, str, list]]:
+        """The answer of this request's site for its own login and pages, or None."""
+        site, path = self.cfg.site, self.req.path
+        if site.login is not None and path == site.login.path:
+            return self.site_login(method)
+        for page in site.pages:
+            if page.path == path:
+                self.log["route"] = "site_page"
+                if page.lure:
+                    self.ev["lure_id"] = page.lure
+                if method != "GET":
+                    return 405, error_page(405, self.cfg.server), "text/html", []
+                ctype = page.content_type + ("; charset=utf-8" if page.content_type.startswith(
+                    TEXT_TYPES) else "")
+                headers = [("Content-Security-Policy", SITE_CSP)] \
+                    if page.content_type == "text/html" else []
+                return page.status, self.site_text(page.body, page.content_type), ctype, headers
+        return None
+
+    def site_text(self, text: str, ctype: str, error: str = "") -> bytes:
+        """A site body with ``{site:FIELD}`` and this source's ``{marker:NAME}`` filled in."""
+        text = fill_site(text, self.cfg.site, ctype, error)
+        if self.cfg.markers and "{marker:" in text:
+            text = self.fill_markers(text)
+        return text.encode("utf-8")
+
+    def site_login_page(self, error: str = "") -> bytes:
+        login = self.cfg.site.login
+        if login.body is not None:
+            return self.site_text(login.body, "text/html", error)
+        err = f'<p class="err">{html.escape(error)}</p>' if error else ""
+        brand = f"<p>{html.escape(self.cfg.branding)}</p>" if self.cfg.branding else ""
+        user, pw = (html.escape(n) for n in (login.fields.user_input,
+                                             login.fields.password_input))
+        body = (f'<div class="box"><h2>{html.escape(login.title)}</h2>{brand}{err}'
+                f'<form method="post" action="{html.escape(login.path)}">'
+                f'<label for="{user}">Username</label>'
+                f'<input id="{user}" name="{user}" type="text" autocomplete="username">'
+                f'<label for="{pw}">Password</label>'
+                f'<input id="{pw}" name="{pw}" type="password" autocomplete="current-password">'
+                '<button type="submit">Sign in</button></form></div>')
+        return self.page_html(login.title, body, nav=False)
+
+    def site_login(self, method: str) -> tuple[int, bytes, str, list]:
+        """A site's sign-in page. A submit is logged as a failed authentication attempt and
+        answered with the failure message or the configured redirect; it never signs in."""
+        login = self.cfg.site.login
+        self.log["route"] = "site_login"
+        if login.lure:
+            self.ev["lure_id"] = login.lure
+        headers = [("Content-Security-Policy", SITE_CSP), ("Cache-Control", "no-store")]
+        ctype = "text/html; charset=utf-8"
+        if method == "GET":
+            return 200, self.site_login_page(), ctype, headers
+        if method != "POST":
+            return 405, error_page(405, self.cfg.server), "text/html", []
+        fields = self.body_fields()
+        self.log["form_keys"] = ",".join(sorted(fields))[:200]
+        user = fields.get(login.fields.user_input)
+        pw = fields.get(login.fields.password_input)
+        if user is None or pw is None:
+            return 200, self.site_login_page("Please enter your username and password."), \
+                ctype, headers
+        self.conn.login(user, pw, decide=False, client=self.ua,
+                        data={"method": "site_form", "path": self.req.path[:200],
+                              **self.site_fields()})
+        if login.after == "redirect":
+            return 302, b"", "text/html", [("Location", login.redirect)]
+        return 200, self.site_login_page(login.failure_message), ctype, headers
 
     def serve_route(self, route, params: dict[str, str]) -> tuple[int, bytes, str, list]:
         status, body, ctype, headers = self._serve_route(route, params)
@@ -1190,7 +1354,8 @@ async def handle(conn: Conn) -> None:
             return
         if not conn.command():
             return
-        ex = Exchange(conn, cfg, req)
+        req_cfg, host = cfg_for(cfg, req)
+        ex = Exchange(conn, req_cfg, req, host)
         status, body, ctype, headers = await ex.respond()
         conn_hdr = (req.header("connection") or "").lower()
         keep = ("close" not in conn_hdr) if req.version == "HTTP/1.1" else ("keep-alive" in conn_hdr)
@@ -1204,6 +1369,7 @@ async def handle(conn: Conn) -> None:
         # evidence come before optional headers and body fields.
         data = {"method": req.method, "path": req.path[:500], "query": req.query[:500],
                 "status": status, "host": req.header("host") or ""}
+        data.update(ex.site_fields())
         for k in ("route", "rung"):
             if k in ex.log:
                 data[k] = ex.log[k]

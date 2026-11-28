@@ -793,3 +793,24 @@ def test_a_row_whose_source_matched_a_framework_says_so(api, tree):
     marked = {i["src"] for i in body["items"] if i.get("frameworks") == ["ARTEX"]}
     assert marked == {"198.51.100.30"}
     assert all("frameworks" not in i for i in body["items"] if i["src"] != "198.51.100.30")
+
+
+def test_rows_carry_the_site_a_request_named(tmp_path):
+    t = build_tree(tmp_path / "tree")
+    write_log(t.log, [
+        listener(1, "http", "http-site", "command", data={"method": "GET", "path": "/",
+                                                          "status": 200, "site": "alpha",
+                                                          "host": "www.alpha.example"}),
+        listener(2, "http", "http-plain", "command", data={"method": "GET", "path": "/",
+                                                           "status": 302}),
+        listener(3, "sip", "sip-site", "register", data={"stage": "challenge",
+                                                         "site": "<img src=x>" * 10}),
+        listener(4, "ftp", "ftp-x", "command", data={"input": "LIST", "site": "nope"}),
+    ], mode="w")
+    body = items(Api(t.api_paths(), cache_seconds=0))
+    got = {i["session"]: i.get("site") for i in body["items"]}
+    assert got["http-site"] == "alpha"
+    assert got["http-plain"] is None and "site" not in next(
+        i for i in body["items"] if i["session"] == "http-plain")
+    assert got["sip-site"] == ("<img src=x>" * 10)[:32]
+    assert got["ftp-x"] is None

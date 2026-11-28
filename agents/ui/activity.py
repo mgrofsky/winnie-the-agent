@@ -284,6 +284,8 @@ def describe(rec: dict, service: str, kind: str, cap: int,
         if service in SQL_SERVICES:
             result = _sql_result(c(data.get("result"), 200))
     out = {"message": message, "sent": sent, "answered": answered, "result": result}
+    if service in ("http", "sip") and isinstance(data.get("site"), str) and data["site"]:
+        out["site"] = c(data["site"], 32)      # the scenario site the request named
     if kind == "login":
         password = rec.get("password")
         out["password"] = c(password) if password is not None else None

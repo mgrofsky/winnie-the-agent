@@ -735,3 +735,39 @@ def test_shipped_rules_reach_the_shipped_playbook_through_the_response_engine(tm
     assert set(steps) == {"tag_source", "capture_more", "notify"}
     assert [c[0] for c in conn.calls] and {c[0] for c in conn.calls} == {"notify"}
     assert list_queue(tmp_path / "state", now=LATER) == []
+
+
+# ---- scenario sites ---------------------------------------------------------------------
+
+def _site_events(sites):
+    out = []
+    for i, site in enumerate(sites):
+        data = {"method": "GET", "path": f"/p{i}", "status": 200, "seq": i + 1}
+        if site is not None:
+            data.update(site=site, host=f"{site}.example")
+        out.append(trap_event("http", "command", "198.51.100.77", "http-s1", i / 60, data=data))
+    return out
+
+
+def test_campaign_record_keeps_the_sites_its_events_named(tmp_path):
+    from agents.triage import SITES_MAX
+
+    sites = ["beta", "alpha", "beta", None] + [f"s{i}" for i in range(SITES_MAX + 4)]
+    sites += ["<b>x</b>‮", {"not": "a string"}, "y" * 200]
+    _, reports = _run(tmp_path, _site_events(sites), None)
+    r = load_records(reports)[0]
+    assert r.sites[0] == "beta" and "alpha" in r.sites
+    assert len(r.sites) == SITES_MAX and all(len(s) <= 32 for s in r.sites)
+    raw = json.loads(next((reports / "campaigns").glob("*.json")).read_text())
+    assert raw["sites"] == r.sites
+
+
+def test_a_record_without_sites_has_no_sites_key_and_old_records_load(tmp_path):
+    _, reports = _run(tmp_path, _site_events([None, None]), None)
+    path = next((reports / "campaigns").glob("*.json"))
+    raw = json.loads(path.read_text())
+    assert "sites" not in raw
+    assert load_records(reports)[0].sites == []
+    raw["sites"] = ["alpha"]
+    path.write_text(json.dumps(raw))
+    assert load_records(reports)[0].sites == ["alpha"]

@@ -693,6 +693,7 @@ header and body fields, so the 32-key cap never drops them:
 | `marker`, `marker_src` | a request presenting a per-source marker | The marker name; `marker_src` is `true` when it was issued to another source. |
 | `flow`, `flow_step` | a flow route | `username_check`, `recovery_request`, `recovery_reset` or `activation`, and the step (`exists`, `unknown`, `requested`, `token_rejected`, `missing`). |
 | `object_id_count` | an item route with a `lure` | Distinct IDs this source has asked of the route. |
+| `site` | a request on a scenario site (`[[sites]]`) | The site's name, right after `host`. When the `Host` header named the site, `host` holds that name (lower-cased, no port); on a fallback to the `default = true` site, and on requests on no site, it is the raw `Host` header. SIP events on a site carry the same two keys. |
 
 Discovery, markers and ID counts are held per source in memory, for a day after the
 source's last request: request counters for up to 65,536 sources, the rest for up to 8,192

@@ -741,11 +741,13 @@ class Conn:
             return False
         return True
 
-    def login(self, username: str, password: str, **extra) -> bool:
-        """Decide a login under the service's policy and log one auth_attempt event."""
+    def login(self, username: str, password: str, decide: bool = True, **extra) -> bool:
+        """Decide a login under the service's policy and log one auth_attempt event. With
+        ``decide=False`` the attempt is logged as failed and the policy is not consulted
+        (a page that never signs anyone in)."""
         svc = self.ctx.service(self.protocol)
-        ok = self.ctx.logins.decide(self.protocol, self.src_ip, username, password,
-                                    svc.policy, svc.accounts)
+        ok = decide and self.ctx.logins.decide(self.protocol, self.src_ip, username, password,
+                                               svc.policy, svc.accounts)
         data = dict(extra.pop("data", {}) or {})
         token = self.ctx.honeytoken_in(username, password)
         if token:

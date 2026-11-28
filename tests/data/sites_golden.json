@@ -1,0 +1,710 @@
+{
+ "dev_portal": [
+  {
+   "events": [
+    {
+     "data": {
+      "host": "web01",
+      "method": "GET",
+      "path": "/",
+      "query": "",
+      "req": 1,
+      "resp_bytes": 1113,
+      "resp_type": "text/html; charset=utf-8",
+      "route": "page",
+      "seq": 1,
+      "status": 200
+     },
+     "event": "command",
+     "message": "GET /",
+     "password": null,
+     "success": null,
+     "username": null
+    },
+    {
+     "data": {
+      "bytes_read": 74,
+      "commands": 1
+     },
+     "event": "close",
+     "message": "Connection closed",
+     "password": null,
+     "success": null,
+     "username": null
+    }
+   ],
+   "request": "GET / [('Host', 'web01')]",
+   "response": "HTTP/1.1 200 OK\r\nServer: nginx/1.24.0 (Ubuntu)\r\nDate: <v>\nContent-Type: text/html; charset=utf-8\r\nContent-Length: 1113\r\nConnection: close\r\n\r\n<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>Workspace - Wrenfield Cloud</title>\n<style>body{font-family:Arial,Helvetica,sans-serif;margin:0;background:#f4f6f8;color:#222}header{background:#1f3a5f;color:#fff;padding:12px 24px}header a{color:#cfe0f5;margin-right:14px;text-decoration:none}.who{float:right}main{padding:24px}table{border-collapse:collapse;background:#fff}td,th{border:1px solid #ccd;padding:6px 10px}.box{max-width:360px;margin:80px auto;background:#fff;padding:28px;border-radius:6px;box-shadow:0 1px 4px rgba(0,0,0,.15)}input{width:100%;padding:8px;margin:6px 0 14px;box-sizing:border-box}button{padding:9px 18px;background:#1f3a5f;color:#fff;border:0}.err{color:#b00020}</style>\n</head>\n<body>\n<header><strong>Wrenfield Cloud</strong> &nbsp; <a href=\"/\">Workspace</a> <a href=\"/logout\">Sign out</a></header>\n<main>\n<div id=\"root\">Loading workspace...</div>\n<noscript>You need to enable JavaScript to run this app. <a href=\"/signin\">Sign in</a></noscript>\n<script src=\"/env.js\"></script>\n<script defer src=\"/static/js/main.96e8bc9a.js\"></script>\n\n</main>\n</body>\n</html>\n"
+  },
+  {
+   "events": [
+    {
+     "data": {
+      "host": "web01:8080",
+      "method": "GET",
+      "path": "/no-such-page",
+      "query": "",
+      "req": 1,
+      "resp_bytes": 153,
+      "resp_type": "text/html",
+      "route": "not_found",
+      "seq": 2,
+      "status": 404
+     },
+     "event": "command",
+     "message": "GET /no-such-page",
+     "password": null,
+     "success": null,
+     "username": null
+    },
+    {
+     "data": {
+      "bytes_read": 91,
+      "commands": 1
+     },
+     "event": "close",
+     "message": "Connection closed",
+     "password": null,
+     "success": null,
+     "username": null
+    }
+   ],
+   "request": "GET /no-such-page [('Host', 'web01:8080')]",
+   "response": "HTTP/1.1 404 Not Found\r\nServer: nginx/1.24.0 (Ubuntu)\r\nDate: <v>\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.24.0</center>\r\n</body>\r\n</html>\r\n"
+  },
+  {
+   "events": [
+    {
+     "data": {
+      "canned": "not_found",
+      "host": "",
+      "method": "GET",
+      "path": "/admin",
+      "query": "",
+      "req": 1,
+      "resp_bytes": 153,
+      "resp_type": "text/html",
+      "route": "canned",
+      "seq": 3,
+      "status": 404
+     },
+     "event": "command",
+     "message": "GET /admin",
+     "password": null,
+     "success": null,
+     "username": null
+    },
+    {
+     "data": {
+      "bytes_read": 66,
+      "commands": 1
+     },
+     "event": "close",
+     "message": "Connection closed",
+     "password": null,
+     "success": null,
+     "username": null
+    }
+   ],
+   "request": "GET /admin []",
+   "response": "HTTP/1.1 404 Not Found\r\nServer: nginx/1.24.0 (Ubuntu)\r\nDate: <v>\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.24.0</center>\r\n</body>\r\n</html>\r\n"
+  },
+  {
+   "events": [
+    {
+     "data": {
+      "canned": "file",
+      "host": "WEB01",
+      "method": "GET",
+      "path": "/robots.txt",
+      "query": "",
+      "req": 1,
+      "resp_bytes": 26,
+      "resp_type": "text/plain",
+      "route": "canned",
+      "seq": 4,
+      "status": 200
+     },
+     "event": "command",
+     "message": "GET /robots.txt",
+     "password": null,
+     "success": null,
+     "username": null
+    },
+    {
+     "data": {
+      "bytes_read": 84,
+      "commands": 1
+     },
+     "event": "close",
+     "message": "Connection closed",
+     "password": null,
+     "success": null,
+     "username": null
+    }
+   ],
+   "request": "GET /robots.txt [('Host', 'WEB01')]",
+   "response": "HTTP/1.1 200 OK\r\nServer: nginx/1.24.0 (Ubuntu)\r\nDate: <v>\nContent-Type: text/plain\r\nContent-Length: 26\r\nConnection: close\r\n\r\nUser-agent: *\nDisallow: /\n"
+  },
+  {
+   "events": [
+    {
+     "data": {
+      "body": "username=admin&password=hunter2",
+      "body_bytes": 31,
+      "canned": "not_found",
+      "content_type": "application/x-www-form-urlencoded",
+      "host": "web01",
+      "method": "POST",
+      "path": "/login",
+      "query": "",
+      "req": 1,
+      "resp_bytes": 153,
+      "resp_type": "text/html",
+      "route": "canned",
+      "seq": 5,
+      "status": 404
+     },
+     "event": "command",
+     "message": "POST /login",
+     "password": null,
+     "success": null,
+     "username": null
+    },
+    {
+     "data": {
+      "bytes_read": 180,
+      "commands": 1
+     },
+     "event": "close",
+     "message": "Connection closed",
+     "password": null,
+     "success": null,
+     "username": null
+    }
+   ],
+   "request": "POST /login [('Content-Type', 'application/x-www-form-urlencoded'), ('Host', 'web01')]",
+   "response": "HTTP/1.1 404 Not Found\r\nServer: nginx/1.24.0 (Ubuntu)\r\nDate: <v>\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.24.0</center>\r\n</body>\r\n</html>\r\n"
+  },
+  {
+   "events": [
+    {
+     "data": {
+      "method": "form",
+      "path": "/signin"
+     },
+     "event": "auth_attempt",
+     "message": "Authentication attempt",
+     "password": "hunter2",
+     "success": false,
+     "username": "admin"
+    },
+    {
+     "data": {
+      "body": "username=admin&password=hunter2",
+      "body_bytes": 31,
+      "content_type": "application/x-www-form-urlencoded",
+      "form_keys": "password,username",
+      "host": "web01",
+      "method": "POST",
+      "path": "/signin",
+      "query": "",
+      "req": 1,
+      "resp_bytes": 1228,
+      "resp_type": "text/html; charset=utf-8",
+      "route": "login",
+      "seq": 6,
+      "status": 200
+     },
+     "event": "command",
+     "message": "POST /signin",
+     "password": null,
+     "success": null,
+     "username": null
+    },
+    {
+     "data": {
+      "bytes_read": 181,
+      "commands": 1
+     },
+     "event": "close",
+     "message": "Connection closed",
+     "password": null,
+     "success": null,
+     "username": null
+    }
+   ],
+   "request": "POST /signin [('Content-Type', 'application/x-www-form-urlencoded'), ('Host', 'web01')]",
+   "response": "HTTP/1.1 200 OK\r\nServer: nginx/1.24.0 (Ubuntu)\r\nDate: <v>\nContent-Type: text/html; charset=utf-8\r\nContent-Length: 1228\r\nConnection: close\r\n\r\n<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>Sign in to Wrenfield - Wrenfield Cloud</title>\n<style>body{font-family:Arial,Helvetica,sans-serif;margin:0;background:#f4f6f8;color:#222}header{background:#1f3a5f;color:#fff;padding:12px 24px}header a{color:#cfe0f5;margin-right:14px;text-decoration:none}.who{float:right}main{padding:24px}table{border-collapse:collapse;background:#fff}td,th{border:1px solid #ccd;padding:6px 10px}.box{max-width:360px;margin:80px auto;background:#fff;padding:28px;border-radius:6px;box-shadow:0 1px 4px rgba(0,0,0,.15)}input{width:100%;padding:8px;margin:6px 0 14px;box-sizing:border-box}button{padding:9px 18px;background:#1f3a5f;color:#fff;border:0}.err{color:#b00020}</style>\n</head>\n<body>\n<main>\n<div class=\"box\"><h2>Sign in to Wrenfield</h2><p>Wrenfield Cloud workspace</p><p class=\"err\">Invalid username or password.</p><form method=\"post\" action=\"/signin\"><label for=\"username\">Username</label><input id=\"username\" name=\"username\" type=\"text\" autocomplete=\"username\"><label for=\"password\">Password</label><input id=\"password\" name=\"password\" type=\"password\" autocomplete=\"current-password\"><button type=\"submit\">Sign in</button></form></div>\n</main>\n</body>\n</html>\n"
+  },
+  {
+   "events": [
+    {
+     "data": {
+      "body": "username=admin&password=hunter2",
+      "body_bytes": 31,
+      "content_type": "application/x-www-form-urlencoded",
+      "host": "web01",
+      "method": "POST",
+      "path": "/admin/config.php",
+      "query": "",
+      "req": 1,
+      "resp_bytes": 153,
+      "resp_type": "text/html",
+      "route": "not_found",
+      "seq": 7,
+      "status": 404
+     },
+     "event": "command",
+     "message": "POST /admin/config.php",
+     "password": null,
+     "success": null,
+     "username": null
+    },
+    {
+     "data": {
+      "bytes_read": 191,
+      "commands": 1
+     },
+     "event": "close",
+     "message": "Connection closed",
+     "password": null,
+     "success": null,
+     "username": null
+    }
+   ],
+   "request": "POST /admin/config.php [('Content-Type', 'application/x-www-form-urlencoded'), ('Host', 'web01')]",
+   "response": "HTTP/1.1 404 Not Found\r\nServer: nginx/1.24.0 (Ubuntu)\r\nDate: <v>\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.24.0</center>\r\n</body>\r\n</html>\r\n"
+  },
+  {
+   "events": [
+    {
+     "data": {
+      "host": "web01",
+      "method": "GET",
+      "path": "/api/v1/health",
+      "query": "",
+      "req": 1,
+      "resp_bytes": 69,
+      "resp_type": "application/json",
+      "route": "/api/v1/health",
+      "seq": 8,
+      "status": 200
+     },
+     "event": "command",
+     "message": "GET /api/v1/health",
+     "password": null,
+     "success": null,
+     "username": null
+    },
+    {
+     "data": {
+      "bytes_read": 87,
+      "commands": 1
+     },
+     "event": "close",
+     "message": "Connection closed",
+     "password": null,
+     "success": null,
+     "username": null
+    }
+   ],
+   "request": "GET /api/v1/health [('Host', 'web01')]",
+   "response": "HTTP/1.1 200 OK\r\nServer: nginx/1.24.0 (Ubuntu)\r\nDate: <v>\nContent-Type: application/json\r\nContent-Length: 69\r\nConnection: close\r\n\r\n{\"status\": \"ok\", \"service\": \"workspace-api\", \"build\": \"0aa20a0038c3\"}"
+  }
+ ],
+ "sip_provider_http": [
+  {
+   "events": [
+    {
+     "data": {
+      "host": "web01",
+      "method": "GET",
+      "path": "/",
+      "query": "",
+      "req": 1,
+      "resp_bytes": 0,
+      "resp_type": "",
+      "route": "root",
+      "seq": 1,
+      "status": 302
+     },
+     "event": "command",
+     "message": "GET /",
+     "password": null,
+     "success": null,
+     "username": null
+    },
+    {
+     "data": {
+      "bytes_read": 74,
+      "commands": 1
+     },
+     "event": "close",
+     "message": "Connection closed",
+     "password": null,
+     "success": null,
+     "username": null
+    }
+   ],
+   "request": "GET / [('Host', 'web01')]",
+   "response": "HTTP/1.1 302 Found\r\nServer: Apache/2.4.62 (Debian)\r\nDate: <v>\nContent-Length: 0\r\nConnection: close\r\nLocation: /admin/config.php\r\n\r\n"
+  },
+  {
+   "events": [
+    {
+     "data": {
+      "host": "web01:8080",
+      "method": "GET",
+      "path": "/no-such-page",
+      "query": "",
+      "req": 1,
+      "resp_bytes": 269,
+      "resp_type": "text/html; charset=iso-8859-1",
+      "route": "not_found",
+      "seq": 2,
+      "status": 404
+     },
+     "event": "command",
+     "message": "GET /no-such-page",
+     "password": null,
+     "success": null,
+     "username": null
+    },
+    {
+     "data": {
+      "bytes_read": 91,
+      "commands": 1
+     },
+     "event": "close",
+     "message": "Connection closed",
+     "password": null,
+     "success": null,
+     "username": null
+    }
+   ],
+   "request": "GET /no-such-page [('Host', 'web01:8080')]",
+   "response": "HTTP/1.1 404 Not Found\r\nServer: Apache/2.4.62 (Debian)\r\nDate: <v>\nContent-Type: text/html; charset=iso-8859-1\r\nContent-Length: 269\r\nConnection: close\r\n\r\n<!DOCTYPE HTML PUBLIC \"-//IETF//DTD HTML 2.0//EN\">\n<html><head>\n<title>404 Not Found</title>\n</head><body>\n<h1>Not Found</h1>\n<p>The requested URL was not found on this server.</p>\n<hr>\n<address>Apache/2.4.62 (Debian) Server at web01 Port 8080</address>\n</body></html>\n"
+  },
+  {
+   "events": [
+    {
+     "data": {
+      "host": "",
+      "method": "GET",
+      "path": "/admin",
+      "query": "",
+      "req": 1,
+      "resp_bytes": 271,
+      "resp_type": "text/html; charset=iso-8859-1",
+      "route": "not_found",
+      "seq": 3,
+      "status": 404
+     },
+     "event": "command",
+     "message": "GET /admin",
+     "password": null,
+     "success": null,
+     "username": null
+    },
+    {
+     "data": {
+      "bytes_read": 66,
+      "commands": 1
+     },
+     "event": "close",
+     "message": "Connection closed",
+     "password": null,
+     "success": null,
+     "username": null
+    }
+   ],
+   "request": "GET /admin []",
+   "response": "HTTP/1.1 404 Not Found\r\nServer: Apache/2.4.62 (Debian)\r\nDate: <v>\nContent-Type: text/html; charset=iso-8859-1\r\nContent-Length: 271\r\nConnection: close\r\n\r\n<!DOCTYPE HTML PUBLIC \"-//IETF//DTD HTML 2.0//EN\">\n<html><head>\n<title>404 Not Found</title>\n</head><body>\n<h1>Not Found</h1>\n<p>The requested URL was not found on this server.</p>\n<hr>\n<address>Apache/2.4.62 (Debian) Server at bos-pbx01 Port 80</address>\n</body></html>\n"
+  },
+  {
+   "events": [
+    {
+     "data": {
+      "canned": "file",
+      "host": "WEB01",
+      "method": "GET",
+      "path": "/robots.txt",
+      "query": "",
+      "req": 1,
+      "resp_bytes": 26,
+      "resp_type": "text/plain",
+      "route": "canned",
+      "seq": 4,
+      "status": 200
+     },
+     "event": "command",
+     "message": "GET /robots.txt",
+     "password": null,
+     "success": null,
+     "username": null
+    },
+    {
+     "data": {
+      "bytes_read": 84,
+      "commands": 1
+     },
+     "event": "close",
+     "message": "Connection closed",
+     "password": null,
+     "success": null,
+     "username": null
+    }
+   ],
+   "request": "GET /robots.txt [('Host', 'WEB01')]",
+   "response": "HTTP/1.1 200 OK\r\nServer: Apache/2.4.62 (Debian)\r\nDate: <v>\nContent-Type: text/plain\r\nContent-Length: 26\r\nConnection: close\r\n\r\nUser-agent: *\nDisallow: /\n"
+  },
+  {
+   "events": [
+    {
+     "data": {
+      "body": "username=admin&password=hunter2",
+      "body_bytes": 31,
+      "canned": "not_found",
+      "content_type": "application/x-www-form-urlencoded",
+      "host": "web01",
+      "method": "POST",
+      "path": "/login",
+      "query": "",
+      "req": 1,
+      "resp_bytes": 267,
+      "resp_type": "text/html; charset=iso-8859-1",
+      "route": "canned",
+      "seq": 5,
+      "status": 404
+     },
+     "event": "command",
+     "message": "POST /login",
+     "password": null,
+     "success": null,
+     "username": null
+    },
+    {
+     "data": {
+      "bytes_read": 180,
+      "commands": 1
+     },
+     "event": "close",
+     "message": "Connection closed",
+     "password": null,
+     "success": null,
+     "username": null
+    }
+   ],
+   "request": "POST /login [('Content-Type', 'application/x-www-form-urlencoded'), ('Host', 'web01')]",
+   "response": "HTTP/1.1 404 Not Found\r\nServer: Apache/2.4.62 (Debian)\r\nDate: <v>\nContent-Type: text/html; charset=iso-8859-1\r\nContent-Length: 267\r\nConnection: close\r\n\r\n<!DOCTYPE HTML PUBLIC \"-//IETF//DTD HTML 2.0//EN\">\n<html><head>\n<title>404 Not Found</title>\n</head><body>\n<h1>Not Found</h1>\n<p>The requested URL was not found on this server.</p>\n<hr>\n<address>Apache/2.4.62 (Debian) Server at web01 Port 80</address>\n</body></html>\n"
+  },
+  {
+   "events": [
+    {
+     "data": {
+      "body": "username=admin&password=hunter2",
+      "body_bytes": 31,
+      "content_type": "application/x-www-form-urlencoded",
+      "host": "web01",
+      "method": "POST",
+      "path": "/signin",
+      "query": "",
+      "req": 1,
+      "resp_bytes": 267,
+      "resp_type": "text/html; charset=iso-8859-1",
+      "route": "not_found",
+      "seq": 6,
+      "status": 404
+     },
+     "event": "command",
+     "message": "POST /signin",
+     "password": null,
+     "success": null,
+     "username": null
+    },
+    {
+     "data": {
+      "bytes_read": 181,
+      "commands": 1
+     },
+     "event": "close",
+     "message": "Connection closed",
+     "password": null,
+     "success": null,
+     "username": null
+    }
+   ],
+   "request": "POST /signin [('Content-Type', 'application/x-www-form-urlencoded'), ('Host', 'web01')]",
+   "response": "HTTP/1.1 404 Not Found\r\nServer: Apache/2.4.62 (Debian)\r\nDate: <v>\nContent-Type: text/html; charset=iso-8859-1\r\nContent-Length: 267\r\nConnection: close\r\n\r\n<!DOCTYPE HTML PUBLIC \"-//IETF//DTD HTML 2.0//EN\">\n<html><head>\n<title>404 Not Found</title>\n</head><body>\n<h1>Not Found</h1>\n<p>The requested URL was not found on this server.</p>\n<hr>\n<address>Apache/2.4.62 (Debian) Server at web01 Port 80</address>\n</body></html>\n"
+  },
+  {
+   "events": [
+    {
+     "data": {
+      "method": "form",
+      "path": "/admin/config.php"
+     },
+     "event": "auth_attempt",
+     "message": "Authentication attempt",
+     "password": "hunter2",
+     "success": false,
+     "username": "admin"
+    },
+    {
+     "data": {
+      "body": "username=admin&password=hunter2",
+      "body_bytes": 31,
+      "content_type": "application/x-www-form-urlencoded",
+      "form_keys": "password,username",
+      "host": "web01",
+      "method": "POST",
+      "path": "/admin/config.php",
+      "query": "",
+      "req": 1,
+      "resp_bytes": 1262,
+      "resp_type": "text/html; charset=utf-8",
+      "route": "login",
+      "seq": 7,
+      "status": 200
+     },
+     "event": "command",
+     "message": "POST /admin/config.php",
+     "password": null,
+     "success": null,
+     "username": null
+    },
+    {
+     "data": {
+      "bytes_read": 191,
+      "commands": 1
+     },
+     "event": "close",
+     "message": "Connection closed",
+     "password": null,
+     "success": null,
+     "username": null
+    }
+   ],
+   "request": "POST /admin/config.php [('Content-Type', 'application/x-www-form-urlencoded'), ('Host', 'web01')]",
+   "response": "HTTP/1.1 200 OK\r\nServer: Apache/2.4.62 (Debian)\r\nDate: <v>\nContent-Type: text/html; charset=utf-8\r\nContent-Length: 1262\r\nConnection: close\r\n\r\n<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>FreePBX Administration - Sallowing Voice</title>\n<style>body{font-family:Arial,Helvetica,sans-serif;margin:0;background:#f4f6f8;color:#222}header{background:#1f3a5f;color:#fff;padding:12px 24px}header a{color:#cfe0f5;margin-right:14px;text-decoration:none}.who{float:right}main{padding:24px}table{border-collapse:collapse;background:#fff}td,th{border:1px solid #ccd;padding:6px 10px}.box{max-width:360px;margin:80px auto;background:#fff;padding:28px;border-radius:6px;box-shadow:0 1px 4px rgba(0,0,0,.15)}input{width:100%;padding:8px;margin:6px 0 14px;box-sizing:border-box}button{padding:9px 18px;background:#1f3a5f;color:#fff;border:0}.err{color:#b00020}</style>\n</head>\n<body>\n<main>\n<div class=\"box\"><h2>FreePBX Administration</h2><p>Sallowing Voice - bos-pbx01 - FreePBX 16.0.40</p><p class=\"err\">Invalid username or password.</p><form method=\"post\" action=\"/admin/config.php\"><label for=\"username\">Username</label><input id=\"username\" name=\"username\" type=\"text\" autocomplete=\"username\"><label for=\"password\">Password</label><input id=\"password\" name=\"password\" type=\"password\" autocomplete=\"current-password\"><button type=\"submit\">Sign in</button></form></div>\n</main>\n</body>\n</html>\n"
+  },
+  {
+   "events": [
+    {
+     "data": {
+      "host": "web01",
+      "method": "GET",
+      "path": "/api/v1/health",
+      "query": "",
+      "req": 1,
+      "resp_bytes": 267,
+      "resp_type": "text/html; charset=iso-8859-1",
+      "route": "not_found",
+      "seq": 8,
+      "status": 404
+     },
+     "event": "command",
+     "message": "GET /api/v1/health",
+     "password": null,
+     "success": null,
+     "username": null
+    },
+    {
+     "data": {
+      "bytes_read": 87,
+      "commands": 1
+     },
+     "event": "close",
+     "message": "Connection closed",
+     "password": null,
+     "success": null,
+     "username": null
+    }
+   ],
+   "request": "GET /api/v1/health [('Host', 'web01')]",
+   "response": "HTTP/1.1 404 Not Found\r\nServer: Apache/2.4.62 (Debian)\r\nDate: <v>\nContent-Type: text/html; charset=iso-8859-1\r\nContent-Length: 267\r\nConnection: close\r\n\r\n<!DOCTYPE HTML PUBLIC \"-//IETF//DTD HTML 2.0//EN\">\n<html><head>\n<title>404 Not Found</title>\n</head><body>\n<h1>Not Found</h1>\n<p>The requested URL was not found on this server.</p>\n<hr>\n<address>Apache/2.4.62 (Debian) Server at web01 Port 80</address>\n</body></html>\n"
+  }
+ ],
+ "sip_provider_sip": [
+  {
+   "events": [
+    {
+     "data": {
+      "auth_scheme": "",
+      "call_id": "golden-REGISTER",
+      "contact": "",
+      "expires": 3600,
+      "from": "<sip:200@127.0.0.1>;tag=1",
+      "method": "REGISTER",
+      "stage": "challenge",
+      "to": "<sip:200@127.0.0.1>",
+      "uri": "sip:127.0.0.1"
+     },
+     "event": "register",
+     "message": "SIP REGISTER challenged",
+     "password": null,
+     "success": null,
+     "username": "200"
+    }
+   ],
+   "request": "REGISTER sip:127.0.0.1",
+   "response": [
+    "SIP/2.0 401 Unauthorized\r\nVia: SIP/2.0/TCP 127.0.0.1:5099;branch=z9hG4bK1\r\nFrom: <sip:200@127.0.0.1>;tag=1\r\nTo: <sip:200@127.0.0.1>;tag=c764833354\r\nCall-ID: golden-REGISTER\r\nCSeq: 1 REGISTER\r\nServer: FPBX-16.0.40(18.20.0)\r\nAllow: OPTIONS, REGISTER, SUBSCRIBE, NOTIFY, PUBLISH, INVITE, ACK, BYE, CANCEL, UPDATE, PRACK, MESSAGE, REFER\r\nWWW-Authenticate: Digest realm=\"sallowingvoice.example\",<v>,opaque=\"\",algorithm=MD5,qop=\"auth\"\r\nContent-Length: 0\r\n\r\n"
+   ]
+  },
+  {
+   "events": [
+    {
+     "data": {
+      "call_id": "golden-INVITE",
+      "contact": "",
+      "dialed": "2001",
+      "from": "<sip:200@127.0.0.1>;tag=1",
+      "has_sdp": false,
+      "high_signal": true,
+      "method": "INVITE",
+      "registered": false,
+      "signal": "sip_dialed_number",
+      "source_verified": true,
+      "stage": "challenge",
+      "to": "<sip:200@127.0.0.1>",
+      "uri": "sip:2001@127.0.0.1"
+     },
+     "event": "invite",
+     "message": "SIP INVITE",
+     "password": null,
+     "success": null,
+     "username": "200"
+    }
+   ],
+   "request": "INVITE sip:2001@127.0.0.1",
+   "response": [
+    "SIP/2.0 407 Proxy Authentication Required\r\nVia: SIP/2.0/TCP 127.0.0.1:5099;branch=z9hG4bK1\r\nFrom: <sip:200@127.0.0.1>;tag=1\r\nTo: <sip:200@127.0.0.1>;tag=b4def8f9b0\r\nCall-ID: golden-INVITE\r\nCSeq: 1 INVITE\r\nServer: FPBX-16.0.40(18.20.0)\r\nAllow: OPTIONS, REGISTER, SUBSCRIBE, NOTIFY, PUBLISH, INVITE, ACK, BYE, CANCEL, UPDATE, PRACK, MESSAGE, REFER\r\nProxy-Authenticate: Digest realm=\"sallowingvoice.example\",<v>,opaque=\"\",algorithm=MD5,qop=\"auth\"\r\nContent-Length: 0\r\n\r\n"
+   ]
+  },
+  {
+   "events": [
+    {
+     "data": {
+      "call_id": "golden-OPTIONS",
+      "contact": "",
+      "from": "<sip:200@127.0.0.1>;tag=1",
+      "method": "OPTIONS",
+      "to": "<sip:200@127.0.0.1>",
+      "uri": "sip:127.0.0.1"
+     },
+     "event": "options",
+     "message": "SIP OPTIONS",
+     "password": null,
+     "success": null,
+     "username": null
+    }
+   ],
+   "request": "OPTIONS sip:127.0.0.1",
+   "response": [
+    "SIP/2.0 200 OK\r\nVia: SIP/2.0/TCP 127.0.0.1:5099;branch=z9hG4bK1\r\nFrom: <sip:200@127.0.0.1>;tag=1\r\nTo: <sip:200@127.0.0.1>;tag=e57a3ff018\r\nCall-ID: golden-OPTIONS\r\nCSeq: 1 OPTIONS\r\nServer: FPBX-16.0.40(18.20.0)\r\nAllow: OPTIONS, REGISTER, SUBSCRIBE, NOTIFY, PUBLISH, INVITE, ACK, BYE, CANCEL, UPDATE, PRACK, MESSAGE, REFER\r\nAccept: application/sdp\r\nSupported: path, replaces\r\nContent-Length: 0\r\n\r\n"
+   ]
+  }
+ ]
+}

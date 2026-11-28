@@ -202,6 +202,8 @@ class Campaign:
     clients: Counter = field(default_factory=Counter)
     sip_extensions: Counter = field(default_factory=Counter)
     dialed: Counter = field(default_factory=Counter)
+    # Scenario sites (``[[sites]]``) the events named: the host name the source asked for.
+    sites: Counter = field(default_factory=Counter)
     commands: list[str] = field(default_factory=list)
     post_login: list[str] = field(default_factory=list)
     # HTTP campaigns: each request in log order (at most MAX_REQUESTS_KEPT).
@@ -330,7 +332,7 @@ def merge_campaign(into: Campaign, other: Campaign) -> None:
     into.successes += other.successes
     into.events += other.events
     for name in ("usernames", "passwords", "pairs", "clients", "sip_extensions", "dialed",
-                 "high_signal"):
+                 "sites", "high_signal"):
         mine = getattr(into, name)
         for key, n in getattr(other, name).items():
             _bump(mine, key, n)
@@ -513,6 +515,9 @@ def parse_log(path: os.PathLike | str, window_minutes: int = 60,
         client = rec.get("client")
         if client:
             _bump(camp.clients, _cap(client, 200))
+        site = _text(data.get("site"), 64)
+        if site:
+            _bump(camp.sites, site)
         if data.get("honeytoken"):
             camp.honeytokens.add(_cap(data.get("honeytoken"), 64))
         if data.get("high_signal") is True:
