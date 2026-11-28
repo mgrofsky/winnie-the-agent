@@ -308,7 +308,7 @@ sites answers every name the same way.
 | `login_title`, `branding` | Replace `[services.http]` `login_title` and `branding` on this site. |
 | `sip_realm` | The digest realm a REGISTER or INVITE to this site is challenged with. Needs `[services.sip]`. |
 | `[[sites.pages]]` | Up to 12 documents: `path`, `content_type`, `body` (up to 32,768 characters), `status` (200, 401, 403, 404, 410, 500 or 503) and `lure` (logged as `lure_id`). |
-| `[sites.login]` | A sign-in page: `path`, `title`, an optional `body`, `fields` (`user` and `password`, the input names; default `username` and `password`), `after` (`fail` or `redirect`), `redirect` (one of the site's page paths), `failure_message` and `lure`. |
+| `[sites.login]` | A sign-in page: `path`, `title`, an optional `body`, `fields` (`user_input` and `password_input`, the input names; default `username` and `password`), `after` (`fail` or `redirect`), `redirect` (one of the site's page paths), `failure_message` and `lure`. |
 
 - Host matching: the port and one trailing dot are removed. An exact host beats a wildcard
   and the longest wildcard suffix wins. `*.example.net` matches any name below
@@ -340,19 +340,19 @@ sites answers every name the same way.
 
 ```toml
 [[sites]]
-name = "larkspur"
-hosts = ["voice.larkspur.example", "*.larkspur.example"]
-org_name = "Larkspur Voice"
-domain = "larkspur.example"
+name = "thistledown"
+hosts = ["voice.thistledown.example", "*.thistledown.example"]
+org_name = "Thistledown Voice"
+domain = "thistledown.example"
 hostname = "portal"
-sip_realm = "voice.larkspur.example"
+sip_realm = "voice.thistledown.example"
 
 [sites.login]
 path = "/portal/login"
-title = "Sign in to Larkspur Voice"
+title = "Sign in to Thistledown Voice"
 after = "redirect"
 redirect = "/portal/welcome"
-fields = { user = "email", password = "passcode" }
+fields = { user_input = "email", password_input = "passcode" }
 
 [[sites.pages]]
 path = "/portal/welcome"

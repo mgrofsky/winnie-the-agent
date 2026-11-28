@@ -765,14 +765,14 @@ planted_in = ["HTTP GET /admin/api/applications (billing-sync client_secret)"]
 # sees that brand; any other name sees the PBX above.
 
 [[sites]]
-name = "larkspur"
-hosts = ["voice.larkspur.example", "*.larkspur.example"]
-org_name = "Larkspur Voice"
-domain = "larkspur.example"
+name = "thistledown"
+hosts = ["voice.thistledown.example", "*.thistledown.example"]
+org_name = "Thistledown Voice"
+domain = "thistledown.example"
 hostname = "portal"
-login_title = "Larkspur Voice customer portal"
-branding = "Larkspur Voice - hosted phone systems for small offices"
-sip_realm = "voice.larkspur.example"
+login_title = "Thistledown Voice customer portal"
+branding = "Thistledown Voice - hosted phone systems for small offices"
+sip_realm = "voice.thistledown.example"
 
 [[sites.pages]]
 path = "/"
@@ -802,11 +802,11 @@ body = '''
 
 [sites.login]
 path = "/portal/login"
-title = "Sign in to Larkspur Voice"
-lure = "larkspur-login"
+title = "Sign in to Thistledown Voice"
+lure = "thistledown-login"
 after = "redirect"
 redirect = "/portal/welcome"
-fields = { user = "email", password = "passcode" }
+fields = { user_input = "email", password_input = "passcode" }
 body = '''
 <!DOCTYPE html>
 <html lang="en">

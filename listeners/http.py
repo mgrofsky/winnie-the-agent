@@ -992,7 +992,8 @@ class Exchange:
             return self.site_text(login.body, "text/html", error)
         err = f'<p class="err">{html.escape(error)}</p>' if error else ""
         brand = f"<p>{html.escape(self.cfg.branding)}</p>" if self.cfg.branding else ""
-        user, pw = (html.escape(n) for n in (login.fields.user, login.fields.password))
+        user, pw = (html.escape(n) for n in (login.fields.user_input,
+                                             login.fields.password_input))
         body = (f'<div class="box"><h2>{html.escape(login.title)}</h2>{brand}{err}'
                 f'<form method="post" action="{html.escape(login.path)}">'
                 f'<label for="{user}">Username</label>'
@@ -1017,7 +1018,8 @@ class Exchange:
             return 405, error_page(405, self.cfg.server), "text/html", []
         fields = self.body_fields()
         self.log["form_keys"] = ",".join(sorted(fields))[:200]
-        user, pw = fields.get(login.fields.user), fields.get(login.fields.password)
+        user = fields.get(login.fields.user_input)
+        pw = fields.get(login.fields.password_input)
         if user is None or pw is None:
             return 200, self.site_login_page("Please enter your username and password."), \
                 ctype, headers

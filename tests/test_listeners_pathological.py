@@ -467,16 +467,16 @@ async def test_http_sites_survive_hostile_host_values(tmp_path):
 
     payloads = [
         with_host(b"a." * 3900), with_host(b"." * 7900), with_host(b"-" * 7900),
-        with_host(b"x.larkspur.example" * 400), with_host(b"*." * 3900 + b"larkspur.example"),
-        with_host(b"voice.larkspur.example:" + b"9" * 7000), with_host(b"[" + b":" * 7000),
+        with_host(b"x.thistledown.example" * 400), with_host(b"*." * 3900 + b"thistledown.example"),
+        with_host(b"voice.thistledown.example:" + b"9" * 7000), with_host(b"[" + b":" * 7000),
         with_host(b"\xff" * 7900), with_host(b"%2e" * 2600),
-        b"GET / HTTP/1.1\r\n" + b"Host: voice.larkspur.example\r\n" * 49 + b"\r\n",
-        b"POST /portal/login HTTP/1.1\r\nHost: voice.larkspur.example\r\nContent-Type: "
+        b"GET / HTTP/1.1\r\n" + b"Host: voice.thistledown.example\r\n" * 49 + b"\r\n",
+        b"POST /portal/login HTTP/1.1\r\nHost: voice.thistledown.example\r\nContent-Type: "
         b"application/x-www-form-urlencoded\r\nContent-Length: 60000\r\n\r\n"
         + (b"email=" + b"a" * 9990 + b"&") * 6,
     ] + repeats(".:-*[]", 70_000)
     try:
-        result = await hammer(port, payloads, probe_request=with_host(b"voice.larkspur.example"))
+        result = await hammer(port, payloads, probe_request=with_host(b"voice.thistledown.example"))
     finally:
         for s in servers:
             s.close()
@@ -486,7 +486,7 @@ async def test_http_sites_survive_hostile_host_values(tmp_path):
         data = e.get("data") or {}
         assert len(str(data.get("host", ""))) <= 512
         if data.get("site"):
-            assert data["site"] == "larkspur"
+            assert data["site"] == "thistledown"
 
 
 def test_sip_request_domain_parsing_is_bounded():

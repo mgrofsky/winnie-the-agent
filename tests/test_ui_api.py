@@ -906,6 +906,6 @@ def test_record_serves_sites_only_when_it_has_some(api, tree):
 
     assert "sites" not in ok(api, f"/api/records/{tree.ids['redis']}")["record"]
     rec = ui_fixture._record("campaign-http-198.51.100.93-s", "campaign", "http",
-                             "198.51.100.93", tree.now, "SUSPICIOUS", sites=["larkspur"])
+                             "198.51.100.93", tree.now, "SUSPICIOUS", sites=["thistledown"])
     write_record(rec, tree.reports)
-    assert ok(api, f"/api/records/{rec.id}")["record"]["sites"] == ["larkspur"]
+    assert ok(api, f"/api/records/{rec.id}")["record"]["sites"] == ["thistledown"]

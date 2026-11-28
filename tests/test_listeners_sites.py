@@ -16,7 +16,7 @@ from listeners.events import EventWriter
 from scenarios.loader import load_scenario
 from scenarios.schema import Scenario
 
-LARK = "voice.larkspur.example"
+LARK = "voice.thistledown.example"
 BRAMBLE = "ivr.bramblecall.test"
 
 
@@ -89,10 +89,10 @@ def auths(ctx):
 
 
 @pytest.mark.parametrize("host, site", [
-    (LARK, "larkspur"), ("VOICE.LarkSpur.Example", "larkspur"), (f"{LARK}:8443", "larkspur"),
-    (f"{LARK}.", "larkspur"), ("billing.larkspur.example", "larkspur"),
-    ("a.b.larkspur.example", "larkspur"), ("portal.bramblecall.test", "bramblecall"),
-    ("larkspur.example", None), ("unknown.test", None), ("10.0.0.5", None), (None, None),
+    (LARK, "thistledown"), ("VOICE.ThistleDown.Example", "thistledown"), (f"{LARK}:8443", "thistledown"),
+    (f"{LARK}.", "thistledown"), ("billing.thistledown.example", "thistledown"),
+    ("a.b.thistledown.example", "thistledown"), ("portal.bramblecall.test", "bramblecall"),
+    ("thistledown.example", None), ("unknown.test", None), ("10.0.0.5", None), (None, None),
     ("bad_host!", None), ("a" * 300, None), ("[::1]:80", None),
 ])
 async def test_the_host_header_selects_the_site(host, site):
@@ -109,8 +109,8 @@ async def test_the_host_header_selects_the_site(host, site):
         assert data["site"] == site
         assert data["host"] == host.lower().split(":")[0].rstrip(".")
         assert list(data).index("site") == list(data).index("host") + 1
-    if site == "larkspur":
-        assert status == 200 and b"<h1>Larkspur Voice</h1>" in body
+    if site == "thistledown":
+        assert status == 200 and b"<h1>Thistledown Voice</h1>" in body
 
 
 async def test_a_repeated_host_header_is_the_default_identity():
@@ -133,7 +133,7 @@ async def test_host_selection_is_per_request_on_a_keep_alive_connection():
         await stop(servers)
     assert out.count(b"HTTP/1.1 ") == 2
     assert b'"service": "Bramblecall Telecom IVR", "host": "ivr.bramblecall.test"' in out
-    assert [d.get("site") for d in commands(ctx)] == ["bramblecall", "larkspur"]
+    assert [d.get("site") for d in commands(ctx)] == ["bramblecall", "thistledown"]
     assert commands(ctx)[1]["status"] == 404
 
 
@@ -167,13 +167,13 @@ async def test_identity_follows_the_site_on_scenario_pages_and_errors():
         api = await get(port, "/admin/api/rest/cdr", host=LARK)
     finally:
         await stop(servers)
-    assert b"<title>Larkspur Voice customer portal - Larkspur Voice</title>" in lark_login[2]
+    assert b"<title>Thistledown Voice customer portal - Thistledown Voice</title>" in lark_login[2]
     assert b"hosted phone systems for small offices" in lark_login[2]
     org = ctx.scenario.scenario.identity.org_name.encode()
-    assert org in own_login[2] and b"Larkspur" not in own_login[2]
+    assert org in own_login[2] and b"Thistledown" not in own_login[2]
     # Apache's 404 address line names the host the client asked for.
     assert missing[0] == 404 and b"Server at ivr.bramblecall.test Port 80" in missing[2]
-    assert api[1]["www-authenticate"] == 'Basic realm="Larkspur Voice"'
+    assert api[1]["www-authenticate"] == 'Basic realm="Thistledown Voice"'
 
 
 async def test_one_sites_paths_are_another_hosts_plain_404_never_the_model():
@@ -206,10 +206,10 @@ async def test_model_pages_are_cached_per_site():
     try:
         a = await get(port, "/about", host=LARK)
         b = await get(port, "/about", host=BRAMBLE)
-        a2 = await get(port, "/about", host="x.larkspur.example")
+        a2 = await get(port, "/about", host="x.thistledown.example")
     finally:
         await stop(servers)
-    assert a[2] == b"page of Larkspur Voice" and a2[2] == a[2]
+    assert a[2] == b"page of Thistledown Voice" and a2[2] == a[2]
     assert b[2] == b"page of Bramblecall Telecom"
     assert commands(ctx)[2].get("cache_hit") is True
 
@@ -219,7 +219,7 @@ async def test_site_login_get_and_post_records_a_failed_attempt_and_redirects():
     try:
         page = await get(port, "/portal/login", host=LARK)
         sub = await get(port, "/portal/login", host=LARK, method="POST",
-                        body=b"email=ops%40larkspur.example&passcode=Winter2026")
+                        body=b"email=ops%40thistledown.example&passcode=Winter2026")
         missing = await get(port, "/portal/login", host=LARK, method="POST", body=b"email=x")
         put = await get(port, "/portal/login", host=LARK, method="PUT", body=b"a=1")
     finally:
@@ -234,18 +234,18 @@ async def test_site_login_get_and_post_records_a_failed_attempt_and_redirects():
     assert missing[0] == 200 and b"Please enter your username and password." in missing[2]
     assert put[0] == 405
     (attempt,) = auths(ctx)
-    assert attempt["username"] == "ops@larkspur.example" and attempt["password"] == "Winter2026"
+    assert attempt["username"] == "ops@thistledown.example" and attempt["password"] == "Winter2026"
     assert attempt["success"] is False
     assert attempt["data"] == {"method": "site_form", "path": "/portal/login",
-                               "site": "larkspur", "host": LARK}
+                               "site": "thistledown", "host": LARK}
     data = commands(ctx)
-    assert data[1]["route"] == "site_login" and data[1]["lure_id"] == "larkspur-login"
-    assert data[1]["form_keys"] == "email,passcode" and data[1]["site"] == "larkspur"
+    assert data[1]["route"] == "site_login" and data[1]["lure_id"] == "thistledown-login"
+    assert data[1]["form_keys"] == "email,passcode" and data[1]["site"] == "thistledown"
 
 
 async def test_site_login_failure_page_and_honeytoken_hit():
     def with_fail(sites):
-        sites[0]["login"] = {"path": "/portal/login", "title": "Sign in to Larkspur Voice",
+        sites[0]["login"] = {"path": "/portal/login", "title": "Sign in to Thistledown Voice",
                              "failure_message": "That passcode is not right."}
         return sites
 
@@ -258,7 +258,7 @@ async def test_site_login_failure_page_and_honeytoken_hit():
                         body=f"username=admin&password={token}".encode())
     finally:
         await stop(servers)
-    assert b"<title>Sign in to Larkspur Voice - Larkspur Voice</title>" in page[2]
+    assert b"<title>Sign in to Thistledown Voice - Thistledown Voice</title>" in page[2]
     assert b'name="username"' in page[2] and b"<script" not in page[2]
     assert not re.search(rb"(src|href)=\"(https?:)?//", page[2])
     assert sub[0] == 200 and b"That passcode is not right." in sub[2]
@@ -275,7 +275,7 @@ async def test_auth_headers_on_a_site_carry_the_site():
     finally:
         await stop(servers)
     (attempt,) = auths(ctx)
-    assert attempt["data"]["site"] == "larkspur" and attempt["data"]["host"] == LARK
+    assert attempt["data"]["site"] == "thistledown" and attempt["data"]["host"] == LARK
 
 
 async def test_markers_in_site_pages_are_issued_and_recognised(monkeypatch):
@@ -323,13 +323,13 @@ async def test_a_default_site_answers_unknown_hosts():
     data = commands(ctx)
     assert data[0]["site"] == data[1]["site"] == "bramblecall"
     assert data[0]["host"] == "who.test" and data[1]["host"] == ""    # raw: no name matched
-    assert data[2]["site"] == "larkspur" and named[0] == 200
+    assert data[2]["site"] == "thistledown" and named[0] == 200
 
 
 async def test_hostile_host_values_are_bounded_and_never_reflected_raw():
     ctx, servers, port = await start()
     hostile = ['<script>alert(1)</script>', '"><img src=x onerror=1>', "a" * 4000,
-               "voice.larkspur.example\x00.evil", "%0d%0aSet-Cookie:x=1", "*.larkspur.example"]
+               "voice.thistledown.example\x00.evil", "%0d%0aSet-Cookie:x=1", "*.thistledown.example"]
     try:
         for value in hostile:
             status, headers, body = await get(port, "/nothing", host=value)
@@ -367,9 +367,9 @@ def realm_of(answer: bytes) -> str:
 
 
 @pytest.mark.parametrize("uri, to, site, realm", [
-    ("sip:voice.larkspur.example", "<sip:200@127.0.0.1>", "larkspur", "voice.larkspur.example"),
-    ("sip:200@PBX.LARKSPUR.example:5060;transport=tcp", "<sip:200@x>", "larkspur",
-     "voice.larkspur.example"),
+    ("sip:voice.thistledown.example", "<sip:200@127.0.0.1>", "thistledown", "voice.thistledown.example"),
+    ("sip:200@PBX.THISTLEDOWN.example:5060;transport=tcp", "<sip:200@x>", "thistledown",
+     "voice.thistledown.example"),
     ("sip:127.0.0.1", "<sip:200@ivr.bramblecall.test>", "bramblecall", "bramblecall.test"),
     ("sips:200@portal.bramblecall.test", "<sip:200@127.0.0.1>", "bramblecall",
      "bramblecall.test"),
@@ -389,17 +389,17 @@ def test_register_is_challenged_with_the_sites_realm(uri, to, site, realm):
 
 def test_invite_challenge_and_auth_attempt_carry_the_site():
     core, ctx = sip_core()
-    ((_, answer),) = core.handle(sip_request("INVITE", "sip:2001@voice.larkspur.example"),
+    ((_, answer),) = core.handle(sip_request("INVITE", "sip:2001@voice.thistledown.example"),
                                  ("127.0.0.1", 5099), ("127.0.0.1", 5060), "tcp")
-    assert answer.startswith(b"SIP/2.0 407") and realm_of(answer) == "voice.larkspur.example"
-    auth = ('Authorization: Digest username="200",realm="voice.larkspur.example",'
-            'nonce="n",uri="sip:voice.larkspur.example",response="0123456789abcdef"\r\n')
-    core.handle(sip_request("REGISTER", "sip:voice.larkspur.example", extra=auth),
+    assert answer.startswith(b"SIP/2.0 407") and realm_of(answer) == "voice.thistledown.example"
+    auth = ('Authorization: Digest username="200",realm="voice.thistledown.example",'
+            'nonce="n",uri="sip:voice.thistledown.example",response="0123456789abcdef"\r\n')
+    core.handle(sip_request("REGISTER", "sip:voice.thistledown.example", extra=auth),
                 ("127.0.0.1", 5099), ("127.0.0.1", 5060), "tcp")
     invite = next(e for e in ctx.writer.events if e["event"] == "invite")
     attempt = next(e for e in ctx.writer.events if e["event"] == "auth_attempt")
-    assert invite["data"]["site"] == attempt["data"]["site"] == "larkspur"
-    assert attempt["data"]["host"] == "voice.larkspur.example"
+    assert invite["data"]["site"] == attempt["data"]["site"] == "thistledown"
+    assert attempt["data"]["host"] == "voice.thistledown.example"
 
 
 def test_a_site_without_a_realm_keeps_the_scenarios_realm():
@@ -408,13 +408,13 @@ def test_a_site_without_a_realm_keeps_the_scenarios_realm():
         return sites
 
     core, ctx = sip_core(loaded(sites=no_realm))
-    ((_, answer),) = core.handle(sip_request("REGISTER", "sip:voice.larkspur.example"),
+    ((_, answer),) = core.handle(sip_request("REGISTER", "sip:voice.thistledown.example"),
                                  ("127.0.0.1", 5099), ("127.0.0.1", 5060), "tcp")
     assert realm_of(answer) == ctx.scenario.scenario.services.sip.realm
 
 
 @pytest.mark.parametrize("value, host", [
-    ("sip:200@voice.larkspur.example:5060;transport=udp", "voice.larkspur.example"),
+    ("sip:200@voice.thistledown.example:5060;transport=udp", "voice.thistledown.example"),
     ("<sips:ivr.bramblecall.test>", "ivr.bramblecall.test"),
     ('"Bob" <sip:bob@Example.NET>;tag=1', "example.net"),
     ("sip:200@10.0.0.1", None), ("sip:200@[2001:db8::1]", None), ("tel:+15550100", None),

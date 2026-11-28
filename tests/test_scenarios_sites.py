@@ -55,7 +55,7 @@ def test_sites_fill_unset_identity_from_the_scenario_and_lower_case_hosts():
     assert (a.org_name, a.domain, a.hostname) == ("Alpha Supply", "alpha.example", "web01")
     assert (b.org_name, b.domain, b.hostname) == ("Harbor Tools", "harbor.test", "web01")
     assert b.hosts == ["portal.beta.test"]
-    assert a.login.fields.user == "username" and a.login.after == "fail"
+    assert a.login.fields.user_input == "username" and a.login.after == "fail"
 
 
 @pytest.mark.parametrize("site, message", [
@@ -90,7 +90,7 @@ def test_sites_fill_unset_identity_from_the_scenario_and_lower_case_hosts():
     ({**SITE_B, "login": {"path": "/login", "title": "t", "after": "redirect",
                           "redirect": "/nowhere"}}, "not one of this site's pages"),
     ({**SITE_B, "login": {"path": "/login", "title": "t",
-                          "fields": {"user": "a", "password": "a"}}}, "must be different"),
+                          "fields": {"user_input": "a", "password_input": "a"}}}, "must be different"),
     ({**SITE_B, "login": {"path": "/login", "title": "t",
                           "body": '<form action="https://elsewhere.example/x">'
                                   '<input name="username"><input name="password"></form>'}},
@@ -199,7 +199,7 @@ def test_fill_site_escapes_for_the_content_type():
 def test_shipped_example_sites_load_and_check_clean():
     loaded = load_scenario("sip_provider", seed="t")
     names = [s.name for s in loaded.scenario.sites]
-    assert names == ["larkspur", "bramblecall"]
+    assert names == ["thistledown", "bramblecall"]
     assert not any(s.default for s in loaded.scenario.sites)
     lark, bramble = loaded.scenario.sites
     assert lark.login is not None and lark.login.after == "redirect"
@@ -210,11 +210,11 @@ def test_shipped_example_sites_load_and_check_clean():
 def test_checker_refuses_site_names_outside_reserved_domains():
     loaded = load_scenario("sip_provider", seed="t")
     site = loaded.scenario.sites[0]
-    site.domain = "larkspur-voice.com"
-    site.hosts = ["voice.larkspur-voice.com", "*.example.net"]
+    site.domain = "thistledown-voice.com"
+    site.hosts = ["voice.thistledown-voice.com", "*.example.net"]
     problems = check.check_scenario(loaded)
-    assert any("site larkspur: domain 'larkspur-voice.com'" in p for p in problems)
-    assert any("host 'voice.larkspur-voice.com'" in p for p in problems)
+    assert any("site thistledown: domain 'thistledown-voice.com'" in p for p in problems)
+    assert any("host 'voice.thistledown-voice.com'" in p for p in problems)
     assert not any("*.example.net" in p for p in problems)
 
 
@@ -248,8 +248,8 @@ def test_describe_lists_the_sites():
     from scenarios.describe import describe
 
     text = describe("sip_provider")
-    assert "Site larkspur: voice.larkspur.example, *.larkspur.example" in text
+    assert "Site thistledown: voice.thistledown.example, *.thistledown.example" in text
     assert "page /ivr/main.vxml (application/voicexml+xml, status 200)" in text
-    assert 'login /portal/login "Sign in to Larkspur Voice" (after a submit: redirect to ' \
+    assert 'login /portal/login "Sign in to Thistledown Voice" (after a submit: redirect to ' \
         "/portal/welcome)" in text
     assert "Site " not in describe("dev_portal")

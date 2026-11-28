@@ -668,12 +668,14 @@ class SitePage(Strict):
 
 
 class SiteLoginFields(Strict):
-    user: str = Field(default="username", pattern=FORM_FIELD_RE)
-    password: str = Field(default="password", pattern=FORM_FIELD_RE)
+    """The ``name`` attributes of the login form's user and password inputs."""
+
+    user_input: str = Field(default="username", pattern=FORM_FIELD_RE)
+    password_input: str = Field(default="password", pattern=FORM_FIELD_RE)
 
     @model_validator(mode="after")
     def _distinct(self) -> "SiteLoginFields":
-        if self.user == self.password:
+        if self.user_input == self.password_input:
             raise ValueError("login fields: user and password must be different inputs")
         return self
 
@@ -706,7 +708,7 @@ class SiteLogin(Strict):
             if m:
                 raise ValueError(f"login {self.path}: the body loads or posts to another "
                                  f"origin ({m.group(0)[:40]!r}); use local paths only")
-            for name in (self.fields.user, self.fields.password):
+            for name in (self.fields.user_input, self.fields.password_input):
                 if not re.search(r"\bname\s*=\s*[\"']?" + re.escape(name) + r"[\"'\s>/]",
                                  self.body):
                     raise ValueError(f"login {self.path}: the body has no input named "
