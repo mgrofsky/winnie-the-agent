@@ -1605,16 +1605,21 @@ of the event log. Day, Week and Month reach as far back as the console's event i
 start time. The rate tile reads per minute up to an hour, per hour for a day, and per day
 for a week or a month.
 A source marker shows its latest triage judgement. Coral triangles are malicious, amber
-diamonds suspicious, and mint circles benign. A neutral marker means the source is
-untriaged. Brightness shows how recently the sensor heard from that source. Older markers
-fade within the selected window. The feed gives event times and service names in text.
+diamonds suspicious, and mint circles benign. A neutral square means the source is
+untriaged. Markers are all one size. The line from a source to the sensor and the dots on
+it take the marker's color. Brightness shows how recently the sensor heard from that
+source. Older markers and lines fade within the selected window. The feed gives event
+times and service names in text.
 
 - Every event in the window moves from its source to the sensor, again and again, until
   it leaves the window. A new event first makes one larger, brighter trip. Newer events
   move faster and brighter with longer trails, and older ones slow down and dim, following
-  the same age bands as the markers. One dot stands for each source and service, newest
-  first, up to 60 at a time (16 on Overview). A larger dot stands for more events. The
-  In flight count shows how many dots are moving.
+  the same age bands as the markers.
+- Volume is the number of dots on a path. Each source and service sends one dot for up
+  to 3 events in the window, 2 from 4 events, 3 from 8, 4 from 16 and 5 from 32, evenly
+  spaced along the path. The map moves up to 60 dots at a time (16 on Overview): every
+  path gets its first dot, newest first, before any path gets more. The In flight count
+  shows how many dots are moving.
 - A dashed ring around a marker means the source's latest triage record matched an
   indicator naming a framework, such as ARTEX. The reading key explains the ring while
   such a source is on the map, and its feed rows carry the framework badge. **ARTEX only**

@@ -3794,17 +3794,20 @@
     "1d": ["Per hour", 3600000], "7d": ["Per day", 86400000], "30d": ["Per day", 86400000] };
   const MAP_JUDGEMENT_VAR = { BENIGN: "--benign", SUSPICIOUS: "--suspicious", MALICIOUS: "--malicious" };
   // Motion: a new event makes one distinct trip, and every event in the window then loops from
-  // its source to the sensor until it leaves the window. One dot stands for each source and
-  // service, newest first. Age, as a share of the window, sets speed, brightness and trail.
+  // its source to the sensor until it leaves the window. Each source and service has a path;
+  // its volume is the number of dots on it (MAP_PATH_DOTS), evenly spaced. Paths and dots take
+  // the source's judgement colour; age, as a share of the window, sets speed, brightness and
+  // trail.
   const MAP_FLIGHT_MS = 1800;             // a new arrival's first trip
   const MAP_LOOP_FAST_MS = 2600;          // one loop for an event that just arrived
   const MAP_LOOP_SLOW_MS = 9000;          // one loop for an event at the window's edge
   const MAP_LOOP_EASE = 0.6;              // speed curve: trip = fast + (slow - fast) * age^ease
   const MAP_LOOP_FLOOR = 0.38;            // brightness at the window's edge
-  const MAP_LOOP_TRAIL = [0.18, 0.05];    // trail length as a share of the trip, newest to oldest
+  const MAP_LOOP_TRAIL = [0.135, 0.04];   // trail length as a share of the trip, newest to oldest
   const MAP_LOOP_FADE = 0.08;             // share of a trip spent fading in and fading out
-  const MAP_DOT_RADIUS = [1.6, 2.5, 3.4];   // moving dot radius: Overview, Map, display mode
-  const MAP_MARKER_RADIUS = [2.8, 3.6, 6];  // source marker radius before its size step: Overview, Map, display mode
+  const MAP_DOT_RADIUS = [1.2, 1.9, 2.6];   // moving dot radius: Overview, Map, display mode
+  const MAP_MARKER_RADIUS = [3, 4, 6.5];    // source marker radius, one size: Overview, Map, display mode
+  const MAP_PATH_DOTS = 5;                // most dots on one path: 1 up to 3 events, then one more per doubling
   const MAP_FLYING_PREVIEW = 16;          // dots in flight on the Overview map (MAP_FLYING elsewhere)
   const MAP_EVENTS = 300;                 // events kept for looping, as many as one answer holds
 
@@ -4389,6 +4392,7 @@
       el("span", { cls: "map-key-unknown", text: "□ Untriaged" }),
       names.length ? el("span", { cls: "map-key-fw", text: "◌ Ring · matched " +
         (names.length === 1 ? "an " + names[0] : "a framework") + " indicator" }) : null,
+      el("span", { cls: "muted", text: "Lines and dots share the marker color · More dots, more events" }),
       el("span", { cls: "muted", text: "Age · Bright < " + ageText(first) + " · Medium < " + ageText(second) +
         " · Faded thereafter" }));
   }
@@ -4773,8 +4777,20 @@
     return Math.max(MAP_LOOP_FLOOR, 0.45 - (0.45 - MAP_LOOP_FLOOR) * (age - second) / (end - second));
   }
 
+  // The colour of a source's marker, path and dots: its judgement, or neutral when untriaged.
+  function judgedColor(m, s) {
+    return color(m, lookup(MAP_JUDGEMENT_VAR, s.judgement, null) || "--unknown");
+  }
+
+  // Dots a path wants for its events in the window: 1 up to 3, 2 from 4, 3 from 8, 4 from 16,
+  // and MAP_PATH_DOTS from 32.
+  function pathDots(count) {
+    return count < 4 ? 1 : Math.min(MAP_PATH_DOTS, Math.floor(Math.log2(count)));
+  }
+
   // Draw arrivals and looping dots, advance each loop by the frame's elapsed time, and
-  // return how many dots are in flight.
+  // return how many dots are in flight. Under the cap every active path keeps one dot before
+  // any path gets more, newest first.
   function drawMotion(m, g, sensor, ts, dt) {
     const preview = m.mode === "preview";
     const radius = preview ? MAP_DOT_RADIUS[0] : m.mode === "wall" ? MAP_DOT_RADIUS[2] : MAP_DOT_RADIUS[1];
@@ -4790,27 +4806,50 @@
       const src = m.sources.get(f.src);
       if (!src || !shownSource(m, src) || m.off.has(f.service) || ts < f.start) continue;
       const head = (ts - f.start) / MAP_FLIGHT_MS;
-      drawDot(g, pathCurve(m, src, sensor), head, MAP_LOOP_TRAIL[0] * 1.4, radius + 1, 1);
+      g.fillStyle = g.strokeStyle = judgedColor(m, src);
+      drawDot(g, pathCurve(m, src, sensor), head, MAP_LOOP_TRAIL[0] * 1.4, radius * 1.3, 1);
       flying += 1;
     }
-    const cap = flyingCap(m);
     const now = Date.now(), end = MAP_WINDOW_MS[m.win];
+    const active = [];
     for (const loop of m.loops) {
-      if (flying >= cap) break;
       const age = Math.max(0, now - loop.t);
       const src = m.sources.get(loop.src);
       if (age > end || !src || !shownSource(m, src) || m.off.has(loop.service) || arriving.has(loop.key)) continue;
+      active.push({ loop, src, age, dots: 0 });
+    }
+    // m.loops is newest first: one dot each while room is left, then the extras.
+    let room = Math.max(0, flyingCap(m) - flying);
+    for (const a of active) {
+      if (!room) break;
+      a.dots = 1;
+      room -= 1;
+    }
+    for (const a of active) {
+      if (!room) break;
+      const extra = Math.min(room, pathDots(a.loop.count) - a.dots);
+      if (extra > 0) {
+        a.dots += extra;
+        room -= extra;
+      }
+    }
+    for (const { loop, src, age, dots } of active) {
+      if (!dots) continue;
       const share = age / end;
       const trip = MAP_LOOP_FAST_MS + (MAP_LOOP_SLOW_MS - MAP_LOOP_FAST_MS) * share ** MAP_LOOP_EASE;
-      // Progress accumulates per loop, so a changing speed never moves a dot backwards.
+      // Progress accumulates per path, so a changing speed never moves a dot backwards.
       const lap = m.laps.has(loop.key) ? m.laps.get(loop.key) : stableHash(loop.key) / 10007;
-      const head = (lap + dt / trip) % 1;
-      m.laps.set(loop.key, head);
-      const fade = Math.min(1, head / MAP_LOOP_FADE, (1 - head) / MAP_LOOP_FADE);
+      const lead = (lap + dt / trip) % 1;
+      m.laps.set(loop.key, lead);
       const trail = MAP_LOOP_TRAIL[0] + (MAP_LOOP_TRAIL[1] - MAP_LOOP_TRAIL[0]) * share;
-      const r = radius + Math.min(1.5, Math.log2(loop.count) / 2);
-      drawDot(g, pathCurve(m, src, sensor), head, trail, r, loopAlpha(m, age) * fade);
-      flying += 1;
+      const curve = pathCurve(m, src, sensor);
+      g.fillStyle = g.strokeStyle = judgedColor(m, src);
+      for (let k = 0; k < dots; k++) {
+        const head = (lead + k / dots) % 1;
+        const fade = Math.min(1, head / MAP_LOOP_FADE, (1 - head) / MAP_LOOP_FADE);
+        drawDot(g, curve, head, trail, radius, loopAlpha(m, age) * fade);
+      }
+      flying += dots;
     }
     return flying;
   }
@@ -4836,22 +4875,19 @@
       g.font = "10px " + color(m, "--font-ui");
       g.fillText("Unlocated", 10, m.h - 24);
     }
-    const pathColor = color(m, "--text-muted");
-    g.strokeStyle = pathColor;
     g.lineWidth = 1;
     for (const s of m.paths) {
-      g.globalAlpha = ageAlpha(m, s) * 0.48;
+      g.globalAlpha = ageAlpha(m, s) * 0.56;
+      g.strokeStyle = judgedColor(m, s);
       drawPath(g, pathCurve(m, s, sensor));
     }
-    g.fillStyle = pathColor;
     g.lineCap = "round";
     const flying = m.paused || m.still ? 0 : drawMotion(m, g, sensor, ts, dt);
     g.lineCap = "butt";
     for (const s of m.sources.values()) {
       if (!shownSource(m, s)) continue;
       const [x, y] = sourcePos(m, s);
-      const baseRadius = m.mode === "wall" ? MAP_MARKER_RADIUS[2] : m.mode === "preview" ? MAP_MARKER_RADIUS[0] : MAP_MARKER_RADIUS[1];
-      const r = baseRadius + Math.min(2, Math.log2(s.events + 1) / 2);
+      const r = m.mode === "wall" ? MAP_MARKER_RADIUS[2] : m.mode === "preview" ? MAP_MARKER_RADIUS[0] : MAP_MARKER_RADIUS[1];
       const judged = lookup(MAP_JUDGEMENT_VAR, s.judgement, null);
       g.globalAlpha = ageAlpha(m, s);
       g.fillStyle = g.strokeStyle = color(m, judged || "--unknown");
