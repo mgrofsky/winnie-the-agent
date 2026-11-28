@@ -3806,7 +3806,7 @@
   const MAP_LOOP_TRAIL = [0.135, 0.04];   // trail length as a share of the trip, newest to oldest
   const MAP_LOOP_FADE = 0.08;             // share of a trip spent fading in and fading out
   const MAP_DOT_RADIUS = [1.2, 1.9, 2.6];   // moving dot radius: Overview, Map, display mode
-  const MAP_MARKER_RADIUS = [3, 4, 6.5];    // source marker radius, one size: Overview, Map, display mode
+  const MAP_MARKER_RADIUS = [1.6, 2, 3.2];   // source marker radius, one size: Overview, Map, display mode
   const MAP_PATH_DOTS = 5;                // most dots on one path: 1 up to 3 events, then one more per doubling
   const MAP_FLYING_PREVIEW = 16;          // dots in flight on the Overview map (MAP_FLYING elsewhere)
   const MAP_EVENTS = 300;                 // events kept for looping, as many as one answer holds
@@ -4900,7 +4900,7 @@
       g.fillStyle = g.strokeStyle = color(m, judged || "--unknown");
       traceMarker(g, s, x, y, r);
       if (judged) g.fill();
-      else { g.lineWidth = 1.8; g.stroke(); }
+      else { g.lineWidth = Math.min(1.8, r * 0.5); g.stroke(); }
       if (s.frameworks.length) {
         // A dashed ring, wider than the solid hover ring: a framework indicator match.
         g.globalAlpha = Math.max(0.8, ageAlpha(m, s));
@@ -4908,7 +4908,7 @@
         g.lineWidth = m.mode === "preview" ? 1.2 : 1.6;
         g.setLineDash(m.mode === "preview" ? [2, 2] : [3, 2.5]);
         g.beginPath();
-        g.arc(x, y, r + (m.mode === "preview" ? 2.6 : m.mode === "wall" ? 5 : 4), 0, 2 * Math.PI);
+        g.arc(x, y, r + (m.mode === "preview" ? 2.4 : m.mode === "wall" ? 4 : 3.2), 0, 2 * Math.PI);
         g.stroke();
         g.setLineDash([]);
       }
