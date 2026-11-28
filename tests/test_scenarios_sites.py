@@ -239,3 +239,14 @@ def test_checker_load_error_names_the_site_and_field():
 def test_every_shipped_scenario_checks_clean(name, capsys):
     assert check.main([name]) == 0
     assert capsys.readouterr().out.strip() == f"{name}: ok"
+
+
+def test_describe_lists_the_sites():
+    from scenarios.describe import describe
+
+    text = describe("sip_provider")
+    assert "Site larkspur: voice.larkspur.example, *.larkspur.example" in text
+    assert "page /ivr/main.vxml (application/voicexml+xml, status 200)" in text
+    assert 'login /portal/login "Sign in to Larkspur Voice" (after a submit: redirect to ' \
+        "/portal/welcome)" in text
+    assert "Site " not in describe("dev_portal")

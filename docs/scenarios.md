@@ -36,7 +36,7 @@ leaves out FTP file contents and HTTP bodies, which may embed honeytokens.
 
 | Name | Services | Fake target |
 |---|---|---|
-| `sip_provider` | SIP, MySQL, FTP, S3, HTTP, SMTP, Telnet | Hosted PBX reseller on FreePBX 16 / Asterisk 18: SIP registration with extension ranges, FreePBX admin UI, CDR and configuration databases, config backups and voicemail copies on FTP, call recordings, CDR exports and config backups in S3 buckets, a legacy telnet console. |
+| `sip_provider` | SIP, MySQL, FTP, S3, HTTP, SMTP, Telnet | Hosted PBX reseller on FreePBX 16 / Asterisk 18: SIP registration with extension ranges, FreePBX admin UI, CDR and configuration databases, config backups and voicemail copies on FTP, call recordings, CDR exports and config backups in S3 buckets, a legacy telnet console. Two white-label brands as [sites](#sites) on their own names. |
 | `contact_center` | SIP, PostgreSQL, MSSQL, FTP, HTTP | Outsourced contact center: Asterisk trunks and agent extensions, agent desktop and supervisor console with a REST API, CRM database, call recordings and CRM exports on FTP. |
 | `bank` | PostgreSQL, Redis, FTP, S3, HTTP | Community bank: online banking and back-office portal, REST API for accounts, cards, transfers and statements, core-banking database, Redis session cache, FTP drop for payment batch files, S3 statement archive, batch staging and database backups. |
 | `healthcare` | HL7 MLLP, PostgreSQL, FTP, HTTP | Regional health system integration host: patient portal and EHR admin console, FHIR R4-style API (Patient, Observation, Encounter), inbound ADT/ORU feeds over MLLP, clinical database, lab and imaging FTP share. |
@@ -146,6 +146,7 @@ description = """..."""          # max 2000 characters
 [ssh]                            # persona prompt fragment and SSH accounts
 [services.<service>]             # one table per enabled service
 [[honeytokens]]                  # planted fake secrets
+[[sites]]                        # identities chosen by the host name a client asked for
 ```
 
 ### `[identity]`
@@ -291,6 +292,91 @@ Service-specific keys:
   access key id as `username`; a `password` other than `*` is the secret, and SigV4
   requests with that key are then verified.
 - **`smtp`**, **`telnet`**: common keys only.
+
+### `[[sites]]`
+
+A site is an identity chosen by the host name a client asked for: the HTTP `Host` header,
+or the domain of a SIP request (its Request-URI, else its `To` header). A scenario without
+sites answers every name the same way.
+
+| Key | Notes |
+|---|---|
+| `name` | `[a-z][a-z0-9_-]{0,31}`, unique. Logged as `site`. |
+| `hosts` | 1 to 16 host names (`portal.example.net`) or wildcards (`*.example.net`), compared in lower case. A host belongs to one site. |
+| `default` | `true` on at most one site: it answers names no site lists, and requests with no valid name. |
+| `org_name`, `domain`, `hostname` | The site's identity. Left out, the scenario's `[identity]` value applies. |
+| `login_title`, `branding` | Replace `[services.http]` `login_title` and `branding` on this site. |
+| `sip_realm` | The digest realm a REGISTER or INVITE to this site is challenged with. Needs `[services.sip]`. |
+| `[[sites.pages]]` | Up to 12 documents: `path`, `content_type`, `body` (up to 32,768 characters), `status` (200, 401, 403, 404, 410, 500 or 503) and `lure` (logged as `lure_id`). |
+| `[sites.login]` | A sign-in page: `path`, `title`, an optional `body`, `fields` (`user` and `password`, the input names; default `username` and `password`), `after` (`fail` or `redirect`), `redirect` (one of the site's page paths), `failure_message` and `lure`. |
+
+- Host matching: the port and one trailing dot are removed. An exact host beats a wildcard
+  and the longest wildcard suffix wins. `*.example.net` matches any name below
+  `example.net` and not `example.net` itself. An IP address, a malformed or repeated `Host`
+  header, or an unlisted name gets the default site, or the scenario's own identity.
+- `content_type` is one of `text/html`, `text/plain`, `application/json`, `application/xml`,
+  `text/xml`, `application/voicexml+xml`, `text/css` and `application/javascript`. A JSON
+  body must parse, and an XML or VoiceXML body must be well formed without a `DOCTYPE`.
+- `{site:FIELD}` in a page or login body is filled in per request: `name`, `org_name`,
+  `domain`, `hostname`, `fqdn` (`hostname.domain`) and, on a login page, `error` (the
+  failure message after a submit, empty otherwise). Values are escaped for HTML and XML, and
+  for JSON strings. `{marker:NAME}` works as in assets and counts toward the 16 marker names.
+  `{{...}}` templates are expanded at load time from the scenario's own identity.
+- A site's identity also applies to the scenario's own pages on that host: page titles and
+  header, the login page title and branding, the API's `WWW-Authenticate` realm, generated
+  assets and the model's prompt for unknown paths (whose answers are cached per site).
+- A login `body` is HTML with a `form` that posts to the login path and inputs named by
+  `fields`. It may not reference another origin (no absolute or protocol-relative URL in an
+  attribute, `url()` or `@import`). Without a `body` a plain form is generated. Login pages
+  are sent with a `Content-Security-Policy` that allows only the page's own origin.
+- A login submit is logged as an `auth_attempt` with `method` `site_form`, `success` false,
+  and honeytoken matching like any other login. It never creates a session. `after = "fail"`
+  shows the login page with `failure_message`; `after = "redirect"` sends a 302 to `redirect`.
+- A site's pages and login answer only on its own names. On any other name their paths are
+  that host's 404.
+- At most 16 sites, and 262,144 characters of page and login bodies across them.
+
+`sip_provider` ships two invented brands: one with a sign-in page, one with a VoiceXML menu.
+
+```toml
+[[sites]]
+name = "larkspur"
+hosts = ["voice.larkspur.example", "*.larkspur.example"]
+org_name = "Larkspur Voice"
+domain = "larkspur.example"
+hostname = "portal"
+sip_realm = "voice.larkspur.example"
+
+[sites.login]
+path = "/portal/login"
+title = "Sign in to Larkspur Voice"
+after = "redirect"
+redirect = "/portal/welcome"
+fields = { user = "email", password = "passcode" }
+
+[[sites.pages]]
+path = "/portal/welcome"
+content_type = "text/html"
+body = "<p>Your session has expired. <a href=\"/portal/login\">Sign in</a> again.</p>"
+
+[[sites]]
+name = "bramblecall"
+hosts = ["ivr.bramblecall.test"]
+org_name = "Bramblecall Telecom"
+
+[[sites.pages]]
+path = "/ivr/main.vxml"
+content_type = "application/voicexml+xml"
+body = '''<?xml version="1.0" encoding="UTF-8"?>
+<vxml version="2.1" xmlns="http://www.w3.org/2001/vxml">
+  <menu><prompt>Thank you for calling {site:org_name}. For billing, press 1.</prompt>
+    <choice next="#billing">billing</choice></menu>
+  <form id="billing"><block><prompt>Billing is open weekdays.</prompt></block></form>
+</vxml>'''
+```
+
+[web-deception.md](web-deception.md#several-names-on-one-sensor) covers the DNS side and
+what is logged.
 
 Generator kinds: `seq`, `uuid`, `first_name`, `last_name`, `full_name`, `email`, `phone`,
 `extension`, `amount`, `date`, `datetime`, `account_number`, `card_number`, `iban_like`,

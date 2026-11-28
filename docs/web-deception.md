@@ -363,7 +363,26 @@ include = ["tags"]
 Tagging and capturing more change only this honeypot and run automatically. The
 notification goes through whichever of those connectors are enabled.
 
-## Safety
+## Several names on one sensor
+
+One sensor can answer as several brands. Point a DNS record for each name at the sensor's
+address and list the names under a scenario's [`[[sites]]`](scenarios.md#sites), each with
+its own organisation name, domain, host name, SIP realm, pages and login page.
+
+- HTTP chooses the site from the `Host` header of each request, so one keep-alive
+  connection can visit several sites. SIP chooses it from the request's domain (the
+  Request-URI, else the `To` header) and challenges a REGISTER or INVITE with that site's
+  realm.
+- Every event of a request on a site carries `site` (the site's name) and `host` (the name
+  the client asked for, lower-cased, without its port). The `auth_attempt` of a login on a
+  site carries them too. Requests on no site are logged as before, with `host` holding the
+  raw `Host` header.
+- A triage record lists the sites its events named (up to eight, most frequent first). The
+  record page shows them under Sites, and the Activity list shows a request's site after
+  its service.
+- Sites follow the HTTP `Host` header. The listener speaks plain HTTP; behind a TLS front
+  end, the `Host` header the front end forwards selects the site.
+
 
 - The flows send nothing: a recovery request gets the same "if an account exists" reply for
   every address, and no mail is sent. Every reset and activation token is "invalid or
