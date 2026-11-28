@@ -70,6 +70,8 @@ from pydantic import ValidationError
 
 from agents import analyses, triage
 from agents.budget import ip_key
+from agents.indicators import CONFIDENCE_RANK, FRAMEWORK_PATTERN
+from agents.indicators import ID_PATTERN as SIGNAL_ID_PATTERN
 from agents.llm import DailyCallCounter
 from agents.playbooks import PLAYBOOKS_DIR, load_playbooks, tier_of
 from agents.respond import (
@@ -97,6 +99,7 @@ from agents.source_state import load as load_source_state
 from agents.source_state import valid_source_key
 from agents.triage import (
     JUDGEMENT_RANK,
+    TECHNIQUE_RE,
     Judgement,
     TriageRecord,
     geo_view,
@@ -193,6 +196,14 @@ APPROVAL_RE = re.compile(APPROVAL_ID_RE)
 APPROVAL_FILE_RE = re.compile(APPROVAL_ID_RE + r"\.json")
 RECORD_FILE_RE = re.compile(r"[^.].*\.json")   # what triage.load_records globs (*.json)
 VIEW_HASH_RE = re.compile(r"[0-9a-f]{64}")
+FRAMEWORK_RE = re.compile(FRAMEWORK_PATTERN)
+TECHNIQUE_ID_RE = re.compile(TECHNIQUE_RE)
+SIGNAL_RE = re.compile(SIGNAL_ID_PATTERN)
+# Signals on the Records list: technique ids on one item, and the facet entries served.
+SUMMARY_TECHNIQUES = 6
+FACET_FRAMEWORKS = 10
+FACET_TECHNIQUES = 20
+FACET_SIGNALS = 30
 DECIDE_RE = re.compile(r"queue/([^/]+)/(approve|reject)")
 SIGHTING_ROWS = 20
 MAX_TARGET = 64
@@ -562,12 +573,98 @@ class _DirCache:
             self._checked = float("-inf")
 
 
+@dataclass(frozen=True)
+class _Signals:
+    """A record's frameworks, techniques, behaviours and indicators, indexed once per load
+    for the Records filters and facets. Framework names that do not match
+    ``FRAMEWORK_PATTERN`` are left out, so every name served can be filtered on."""
+
+    frameworks: dict[str, str]               # name -> highest confidence of its matches
+    framework_keys: frozenset[str]           # names casefolded
+    techniques: tuple[tuple[str, str], ...]  # (id, name), first of each id
+    covers: frozenset[str]                   # ids a technique filter matches: each id and
+                                             # the parent of each sub-technique
+    signals: tuple[tuple[str, str, str], ...]  # (id, label, "behaviour" or "indicator")
+    signal_ids: frozenset[str]
+    behaviours: int
+    indicators: int
+
+
+def _signals_of(r: TriageRecord) -> _Signals:
+    frameworks: dict[str, str] = {}
+    for m in r.indicator_matches:
+        if m.framework and FRAMEWORK_RE.fullmatch(m.framework):
+            had = frameworks.get(m.framework)
+            if had is None or CONFIDENCE_RANK[m.confidence] > CONFIDENCE_RANK[had]:
+                frameworks[m.framework] = m.confidence
+    named: dict[str, tuple[str, str]] = {}
+    for t in r.techniques:
+        named.setdefault(t.id, (t.id, t.name))
+    techniques = tuple(named.values())
+    ids = set(named)
+    signals: dict[str, tuple[str, str, str]] = {}
+    for b in r.behaviours:
+        signals.setdefault(b.id, (b.id, b.label, "behaviour"))
+    for m in r.indicator_matches:
+        signals.setdefault(m.id, (m.id, m.label, "indicator"))
+    return _Signals(frameworks=frameworks,
+                    framework_keys=frozenset(f.casefold() for f in frameworks),
+                    techniques=techniques,
+                    covers=frozenset(ids | {i.split(".", 1)[0] for i in ids}),
+                    signals=tuple(signals.values()), signal_ids=frozenset(signals),
+                    behaviours=len(r.behaviours), indicators=len(r.indicator_matches))
+
+
+def _signals_view(sig: _Signals) -> dict:
+    """The small ``signals`` object on a Records list item."""
+    return {"frameworks": [{"name": n, "confidence": sig.frameworks[n]}
+                           for n in sorted(sig.frameworks)],
+            "techniques": [t[0] for t in sig.techniques[:SUMMARY_TECHNIQUES]],
+            "behaviours": sig.behaviours, "indicators": sig.indicators}
+
+
+def _facets(groups: dict[str, list[_Signals]]) -> dict:
+    """Framework, technique and signal entries with their record counts, most first, each
+    group counted over the records ``groups`` names for it."""
+    frameworks: Counter = Counter()
+    framework_names: dict[str, str] = {}
+    for sig in groups["framework"]:
+        for name in sig.frameworks:
+            framework_names.setdefault(name.casefold(), name)
+        frameworks.update(sig.framework_keys)
+    techniques: Counter = Counter()
+    technique_names: dict[str, str] = {}
+    for sig in groups["technique"]:
+        for tid, name in sig.techniques:
+            technique_names.setdefault(tid, name)
+        techniques.update(sig.covers)
+    signals: Counter = Counter()
+    signal_info: dict[str, tuple[str, str]] = {}
+    for sig in groups["signal"]:
+        for sid, label, kind in sig.signals:
+            signal_info.setdefault(sid, (label, kind))
+        signals.update(sig.signal_ids)
+
+    def top(counts: Counter, keep, cap: int) -> list:
+        ranked = sorted((k for k in counts if k in keep), key=lambda k: (-counts[k], k))
+        return ranked[:cap]
+
+    return {"frameworks": [{"name": framework_names[k], "records": frameworks[k]}
+                           for k in top(frameworks, framework_names, FACET_FRAMEWORKS)],
+            "techniques": [{"id": k, "name": technique_names[k], "records": techniques[k]}
+                           for k in top(techniques, technique_names, FACET_TECHNIQUES)],
+            "signals": [{"id": k, "label": signal_info[k][0], "type": signal_info[k][1],
+                         "records": signals[k]}
+                        for k in top(signals, signal_info, FACET_SIGNALS)]}
+
+
 @dataclass
 class _Records:
     newest: list[TriageRecord]               # newest first
     ranked: list[TriageRecord]               # triage.rank order
     by_id: dict[str, TriageRecord]
     stamps: dict[str, Optional[datetime.datetime]]
+    signals: dict[str, _Signals] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -637,6 +734,15 @@ def _known_as(item: dict, known: Optional[dict]) -> dict:
     otherwise, so answers are as before with the feature off)."""
     if known is not None:
         item["shodan"] = known
+    return item
+
+
+def _framed(item: dict, src: object, frameworks: dict, mask) -> dict:
+    """``item`` with ``"frameworks"`` added when the newest record of its source matched an
+    indicator naming a framework, and masking leaves the source as it is."""
+    names = frameworks.get(src) if isinstance(src, str) else None
+    if names and mask(src) == src:
+        item["frameworks"] = names
     return item
 
 
@@ -796,7 +902,7 @@ class Api:
         self._facets: tuple[object, dict] = (None, {})
         self._alarm_lock = threading.Lock()
         self._alarm: tuple[float, object] = (float("-inf"), None)
-        self._judged: tuple[object, dict] = (None, {})
+        self._judged: tuple[object, dict, dict] = (None, {}, {})
         self._routes: list[tuple[re.Pattern, Callable]] = [
             (re.compile(r"overview"), self.overview),
             (re.compile(r"records"), self.records),
@@ -882,7 +988,7 @@ class Api:
         floor = datetime.datetime.min.replace(tzinfo=UTC)
         newest = sorted(records, key=lambda r: stamps[r.id] or floor, reverse=True)
         return _Records(newest=newest, ranked=rank(records), by_id={r.id: r for r in records},
-                        stamps=stamps)
+                        stamps=stamps, signals={r.id: _signals_of(r) for r in records})
 
     def _load_queue(self) -> list[_Approval]:
         """Every approval file, as ``peek_queue`` lists them (a pure read; a file without a
@@ -1151,12 +1257,44 @@ class Api:
             if len(q) > 200:
                 raise _BadQuery
             items = [r for r in items if q in _haystack(r)]
+        items, facets = self._signal_filter(items, recs.signals, query)
         page = paginate(items, query)
-        page["items"] = [_summary(self._shown(r)) for r in page["items"]]
+        page["items"] = [{**_summary(self._shown(r)), "signals": _signals_view(recs.signals[r.id])}
+                         for r in page["items"]]
+        page["facets"] = facets
         page["sort"] = sort
         if self.geo is not None:
             page["geo"] = bool(getattr(self.geo, "enabled", True))
         return 200, page
+
+    @staticmethod
+    def _signal_filter(items: list[TriageRecord], index: dict[str, _Signals],
+                       query: dict[str, str]) -> tuple[list[TriageRecord], dict]:
+        """``items`` narrowed by ``framework`` (exact, any case), ``technique`` (an id; a
+        technique also matches its sub-techniques) and ``signal`` (a behaviour or indicator
+        id), and the facets of what remains. Each facet group is counted over the records
+        that match every filter but its own, so an entry's count is the list it selects."""
+        framework = (query.get("framework") or "").strip()
+        technique = (query.get("technique") or "").strip().upper()
+        signal = (query.get("signal") or "").strip()
+        if framework and not FRAMEWORK_RE.fullmatch(framework):
+            raise _BadQuery
+        if technique and not TECHNIQUE_ID_RE.fullmatch(technique):
+            raise _BadQuery
+        if signal and not SIGNAL_RE.fullmatch(signal):
+            raise _BadQuery
+        want_fw = framework.casefold()
+        tests = {"framework": (lambda s: want_fw in s.framework_keys) if framework else None,
+                 "technique": (lambda s: technique in s.covers) if technique else None,
+                 "signal": (lambda s: signal in s.signal_ids) if signal else None}
+        pairs = [(r, index[r.id]) for r in items]
+
+        def keep(but: Optional[str]) -> list[tuple[TriageRecord, _Signals]]:
+            active = [t for k, t in tests.items() if t is not None and k != but]
+            return [p for p in pairs if all(t(p[1]) for t in active)] if active else pairs
+
+        groups = {k: [p[1] for p in keep(k)] for k in tests}
+        return [p[0] for p in keep(None)], _facets(groups)
 
     def record(self, query: dict[str, str], rid: str) -> tuple[int, object]:
         r = self._record_id(rid)
@@ -1434,6 +1572,11 @@ class Api:
         finally:
             if f is not None:
                 f.close()
+        # A row whose source's newest record matched a framework indicator says so (a
+        # served source equals the raw one only when masking left it as it is).
+        frameworks = self._source_frameworks()
+        for item in items:
+            _framed(item, item["src"], frameworks, mask)
         # Stopped with older entries left (a full page or the read budget): continue below
         # the last one examined.
         next_before = last_examined[activity.OFF] \
@@ -1485,7 +1628,7 @@ class Api:
         fresh = window if after is None else [e for e in window if e[activity.OFF] > after]
         shown = fresh[-MAP_ITEMS:]
         mask = self._masker()
-        judged = self._judgements()
+        judged, frameworks = self._by_source()
         places: dict[str, tuple] = {}
 
         def where(src: Optional[str]) -> tuple:
@@ -1506,7 +1649,8 @@ class Api:
                 if f is not None and budget > 0:
                     budget -= activity.read_cost(e)
                     rec = activity.read_line(f, e)
-                items.append(self._map_item(e, rec, mask, where(e[activity.SRC]), judged))
+                items.append(self._map_item(e, rec, mask, where(e[activity.SRC]), judged,
+                                            frameworks))
         finally:
             if f is not None:
                 f.close()
@@ -1516,7 +1660,7 @@ class Api:
                      "oldest": _iso_ts(next((e[activity.TS] for e in entries
                                              if e[activity.TS] is not None), None)),
                      "located": bool(getattr(self.geo, "enabled", self.geo is not None)),
-                     "sources": self._map_sources(window, mask, where, judged),
+                     "sources": self._map_sources(window, mask, where, judged, frameworks),
                      "totals": self._map_totals(window, mask, where, since, now),
                      "sensor": {"name": self.sensor, "label": self.map_label or self.sensor,
                                 "point": list(self.map_home or MAP_HOME_DEFAULT),
@@ -1540,23 +1684,33 @@ class Api:
         return (list(at) if at is not None else None, place,
                 g.country_code if g is not None and g.country_code else None)
 
-    def _judgements(self) -> dict:
+    def _by_source(self) -> tuple[dict, dict]:
         """{(source, service): judgement} and {source: judgement} of the newest triage record
-        for each, built once per records load."""
+        for each, and {source: framework names} of each source whose newest record matched
+        an indicator naming a framework, built once per records load."""
         recs = self._records.get()
-        key, value = self._judged
+        key, judged, frameworks = self._judged
         if key is recs:
-            return value
-        value = {}
+            return judged, frameworks
+        judged, newest = {}, {}
         for r in recs.newest:
             for src in (r.src_ip, *r.src_addresses):
-                value.setdefault((src, r.protocol), r.judgement.value)
-                value.setdefault(src, r.judgement.value)
-        self._judged = (recs, value)
-        return value
+                judged.setdefault((src, r.protocol), r.judgement.value)
+                judged.setdefault(src, r.judgement.value)
+                newest.setdefault(src, r.id)
+        frameworks = {src: names for src, rid in newest.items()
+                      if (names := sorted(recs.signals[rid].frameworks))}
+        self._judged = (recs, judged, frameworks)
+        return judged, frameworks
+
+    def _judgements(self) -> dict:
+        return self._by_source()[0]
+
+    def _source_frameworks(self) -> dict:
+        return self._by_source()[1]
 
     def _map_item(self, e: tuple, rec: Optional[dict], mask, place: tuple,
-                  judged: dict) -> dict:
+                  judged: dict, frameworks: dict) -> dict:
         outcome = None if e[activity.OK] is None else \
             "success" if e[activity.OK] else "failure"
         user = mask(e[activity.USER])
@@ -1568,6 +1722,7 @@ class Api:
         j = judged.get((e[activity.SRC], e[activity.SERVICE]))
         if j is not None:
             item["judgement"] = j
+        _framed(item, e[activity.SRC], frameworks, mask)
         if rec is not None:
             port = rec.get("dst_port")
             if isinstance(port, int) and not isinstance(port, bool) and 1 <= port <= 65535:
@@ -1576,7 +1731,8 @@ class Api:
             item["summary"] = activity.summary(e[activity.KIND], user, e[activity.OK], d)
         return item
 
-    def _map_sources(self, window: list, mask, where, judged: dict) -> list[dict]:
+    def _map_sources(self, window: list, mask, where, judged: dict,
+                     frameworks: dict) -> list[dict]:
         counts = activity.TopCounter()
         last: dict[str, tuple] = {}
         for e in window:
@@ -1593,6 +1749,7 @@ class Api:
                     "last": _iso_ts(e[activity.TS]) if e is not None else None}
             if src in judged:
                 item["judgement"] = judged[src]
+            _framed(item, src, frameworks, mask)
             out.append(item)
         return out
 

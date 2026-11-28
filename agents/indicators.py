@@ -33,6 +33,7 @@ log = logging.getLogger("agents.indicators")
 DEFAULT_DIR = REPO_ROOT / "detections" / "indicators"
 ID_PATTERN = r"^[a-z0-9][a-z0-9_.-]{1,63}$"
 DAY_PATTERN = r"^\d{4}-\d{2}-\d{2}$"
+FRAMEWORK_PATTERN = r"^([A-Za-z0-9][A-Za-z0-9 ._-]{0,39})?$"   # empty: no framework
 VALUE_MAX = 200
 MAX_ENTRIES = 1_000            # across all files
 MAX_FILE_BYTES = 1 << 20
@@ -51,7 +52,7 @@ class Indicator(Strict):
     type: Literal["user_agent", "path", "query", "ipv4", "ipv6"]
     match: Literal["exact", "prefix", "contains"] = "exact"
     value: str = Field(min_length=1, max_length=VALUE_MAX)
-    framework: str = Field(default="", pattern=r"^([A-Za-z0-9][A-Za-z0-9 ._-]{0,39})?$")
+    framework: str = Field(default="", pattern=FRAMEWORK_PATTERN)
     label: str = Field(min_length=1, max_length=120)
     confidence: Confidence
     sources: list[str] = Field(min_length=1, max_length=5)

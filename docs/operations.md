@@ -1491,6 +1491,26 @@ the last 15 minutes of raw events, including traffic that has yet to be triaged.
 to investigate a source or put the map on a shared screen. The navigation button in the
 header expands the section names or collapses the sidebar to icons.
 
+### Records
+
+The Records screen lists triage records, newest first or by rank, with filters for kind,
+protocol, judgement, honeytoken use, source, country and text.
+
+- **Signals** is one row of chips above the list: frameworks first (for example
+  `ARTEX 4`), then the most common ATT&CK techniques, then behaviours and indicators, each
+  with the number of records it selects. A chip filters the list and is kept in the
+  address, so a filtered view can be bookmarked or shared. One chip of each kind can be on
+  at a time, together with the other filters. **More** shows the rest of the chips;
+  **Clear** turns them off. The row is absent while no record has a signal.
+- A technique chip also selects its sub-techniques: `T1110` includes `T1110.001`.
+- A record that matched an indicator naming a framework shows a framework badge (a dashed
+  ring and the name) beside its judgement; its tooltip gives the confidence. The badge
+  means the record matched that framework's indicator, as on the record page. It is
+  shown for context and never changes the judgement or the blocklist.
+- The same filters are on `/api/records`: `framework` (a name, any case), `technique` (an
+  ATT&CK id) and `signal` (a behaviour or indicator id). Each answer carries `facets`:
+  the frameworks, techniques and signals of the matching records with their counts.
+
 ### Activity
 
 The Activity screen (key `7`) lists every line of the event log, newest first: time,
@@ -1499,7 +1519,8 @@ was sent and what the honeypot answered, in plain monospace text, with long valu
 collapsed behind "Show more". Click a source to filter to it; click a session to see all
 of its events in order, for any service, with a link to its triage record when there is
 one. A record's page links back to its raw activity: a session to its own events, a
-campaign to its source and service over its time span.
+campaign to its source and service over its time span. A source whose latest triage
+record matched a framework indicator carries the framework badge.
 
 Filters live in the address, so a view can be bookmarked and the back button works:
 
@@ -1584,16 +1605,26 @@ of the event log. Day, Week and Month reach as far back as the console's event i
 start time. The rate tile reads per minute up to an hour, per hour for a day, and per day
 for a week or a month.
 A source marker shows its latest triage judgement. Coral triangles are malicious, amber
-diamonds suspicious, and mint circles benign. A neutral marker means the source is
-untriaged. Brightness shows how recently the sensor heard from that source. Older markers
-fade within the selected window. The feed gives event times and service names in text.
+diamonds suspicious, and mint circles benign. A neutral square means the source is
+untriaged. Markers are all one size. The line from a source to the sensor and the dots on
+it take the marker's color. Brightness shows how recently the sensor heard from that
+source. Older markers and lines fade within the selected window. The feed gives event
+times and service names in text.
 
 - Every event in the window moves from its source to the sensor, again and again, until
   it leaves the window. A new event first makes one larger, brighter trip. Newer events
   move faster and brighter with longer trails, and older ones slow down and dim, following
-  the same age bands as the markers. One dot stands for each source and service, newest
-  first, up to 60 at a time (16 on Overview). A larger dot stands for more events. The
-  In flight count shows how many dots are moving.
+  the same age bands as the markers.
+- Volume is the number of dots on a path. Each source and service sends one dot for up
+  to 3 events in the window, 2 from 4 events, 3 from 8, 4 from 16 and 5 from 32, evenly
+  spaced along the path. The map moves up to 60 dots at a time (16 on Overview): every
+  path gets its first dot, newest first, before any path gets more. The In flight count
+  shows how many dots are moving.
+- A dashed ring around a marker means the source's latest triage record matched an
+  indicator naming a framework, such as ARTEX. The reading key explains the ring while
+  such a source is on the map, and its feed rows carry the framework badge. **ARTEX only**
+  (**Frameworks only** when there are several) shows just those sources, their feed rows
+  and their dots. The source panel names the framework and links to the matching records.
 - Select a source to inspect it, then open its Activity history. You can also open a feed
   row with the keyboard. Service filters apply to the event feed and moving dots. Source
   markers summarize every service seen in the selected window.

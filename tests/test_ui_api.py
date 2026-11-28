@@ -78,6 +78,9 @@ def all_requests(tree):
         ("/api/records", {"kind": "session", "protocol": "ssh", "judgement": "malicious",
                           "honeytoken": "1", "src": "198.51.100.7", "q": "script"}),
         ("/api/records", {"judgement": "evil"}), ("/api/records", {"page": "x"}),
+        ("/api/records", {"framework": "ARTEX", "technique": "T1110", "signal": "path-env"}),
+        ("/api/records", {"framework": "<b>"}), ("/api/records", {"technique": "T1"}),
+        ("/api/records", {"signal": "../x"}),
         (f"/api/records/{sa}", {}), (f"/api/records/{tree.ids['ftp']}", {}),
         ("/api/records/../../etc/passwd", {}), ("/api/records/nope", {}),
         (f"/api/records/{sa}/transcript", {"per": "4"}),
@@ -737,3 +740,162 @@ def test_record_carries_the_sequence_and_findings_with_provenance(tree):
 def test_record_without_findings_has_no_findings_key(api, tree):
     body = ok(api, f"/api/records/{tree.ids['redis']}")
     assert "findings" not in body and body["record"]["request_sequence"] == []
+
+
+# ---- signals: frameworks, techniques, behaviours and indicators -------------------------------
+
+@pytest.fixture
+def signals(tree):
+    return ui_fixture.add_signal_records(tree)
+
+
+def names_of(body, tree, signals):
+    by_id = {v: k for k, v in {**tree.ids, **signals}.items() if isinstance(v, str)}
+    return {by_id[i["id"]] for i in body["items"]}
+
+
+@pytest.mark.parametrize("query,expected", [
+    ({"framework": "ARTEX"}, {"artex_a", "artex_b"}),
+    ({"framework": "artex"}, {"artex_a", "artex_b"}),          # any case
+    ({"framework": "Other"}, set()),
+    ({"technique": "T1110"}, {"artex_a", "artex_b", "plain"}),  # with its sub-techniques
+    ({"technique": "t1110.001"}, {"artex_a"}),
+    ({"technique": "T1110.003"}, {"plain"}),
+    ({"technique": "T1595"}, {"artex_a"}),
+    ({"technique": "T1059"}, set()),
+    ({"signal": "discovered-routes-used"}, {"artex_a"}),       # a behaviour
+    ({"signal": "path-env"}, {"plain"}),                       # an indicator
+    ({"framework": "ARTEX", "technique": "T1110"}, {"artex_a", "artex_b"}),
+    ({"framework": "ARTEX", "signal": "path-env"}, set()),
+    ({"framework": "ARTEX", "judgement": "malicious"}, {"artex_b"}),
+    ({"technique": "T1110", "kind": "session"}, set()),
+    ({"technique": "T1110", "q": "198.51.100.79"}, {"plain"}),
+])
+def test_signal_filters(api, tree, signals, query, expected):
+    body = ok(api, "/api/records", **query, per=200)
+    assert names_of(body, tree, signals) == expected and body["total"] == len(expected)
+
+
+@pytest.mark.parametrize("query", [
+    {"framework": "<b>"}, {"framework": "x" * 41}, {"framework": "-x"}, {"framework": "a\tb"},
+    {"technique": "T111"}, {"technique": "1110"}, {"technique": "T1110.1"},
+    {"technique": "T1110.0001"}, {"technique": "T1110 "+"x"},
+    {"signal": "Bad"}, {"signal": "a"}, {"signal": "x" * 65}, {"signal": "../x"},
+    {"framework": "ARTEX", "technique": "nope"},
+])
+def test_bad_signal_filters_are_400(api, signals, query):
+    assert api.get("/api/records", query) == (400, {"error": "bad query"})
+
+
+def test_each_item_carries_its_signals(api, tree, signals):
+    items = {i["id"]: i for i in ok(api, "/api/records", per=200)["items"]}
+    assert items[signals["artex_a"]]["signals"] == {
+        "frameworks": [{"name": "ARTEX", "confidence": "medium"}],
+        "techniques": ["T1595", "T1110.001"], "behaviours": 1, "indicators": 1}
+    assert items[signals["plain"]]["signals"] == {
+        "frameworks": [], "techniques": ["T1110.003"], "behaviours": 1, "indicators": 1}
+    assert items[tree.ids["session_a"]]["signals"] == {
+        "frameworks": [], "techniques": [], "behaviours": 0, "indicators": 0}
+
+
+def test_signals_stay_out_of_the_queue_record_summary(api, tree):
+    # The queue's record summary is part of each view_hash; the signals are list-only.
+    card = next(i for i in ok(api, "/api/queue")["items"] if i["record"])
+    assert "signals" not in card["record"]
+
+
+def test_facets_count_records_per_entry_most_first(api, signals):
+    facets = ok(api, "/api/records")["facets"]
+    assert facets["frameworks"] == [{"name": "ARTEX", "records": 2}]
+    assert facets["techniques"] == [
+        {"id": "T1110", "name": "Brute Force", "records": 3},
+        {"id": "T1110.001", "name": "Password Guessing", "records": 1},
+        {"id": "T1110.003", "name": "Password Spraying", "records": 1},
+        {"id": "T1595", "name": "Active Scanning", "records": 1}]
+    assert {(f["id"], f["type"], f["records"]) for f in facets["signals"]} == {
+        ("discovered-routes-used", "behaviour", 1), ("hostile-label", "behaviour", 1),
+        ("artex-ua-norma", "indicator", 1), ("artex-ua-enrich", "indicator", 1),
+        ("path-env", "indicator", 1)}
+    label = {f["id"]: f["label"] for f in facets["signals"]}["hostile-label"]
+    assert label == ui_fixture.SCRIPT          # served as text, the console sets it as text
+
+
+def test_facets_follow_the_other_filters_but_not_their_own(api, signals):
+    facets = ok(api, "/api/records", framework="ARTEX")["facets"]
+    assert facets["frameworks"] == [{"name": "ARTEX", "records": 2}]   # its own: unchanged
+    assert {t["id"]: t["records"] for t in facets["techniques"]} == {
+        "T1110": 2, "T1110.001": 1, "T1595": 1}
+    assert "path-env" not in {f["id"] for f in facets["signals"]}
+    judged = ok(api, "/api/records", judgement="benign")["facets"]
+    assert judged["frameworks"] == [] and [t["id"] for t in judged["techniques"]] == \
+        ["T1110.003"]
+
+
+@pytest.mark.parametrize("start", [{}, {"framework": "ARTEX"}, {"technique": "T1110"},
+                                   {"signal": "path-env"}, {"kind": "campaign"}])
+def test_every_facet_entry_selects_as_many_records_as_it_counts(api, signals, start):
+    facets = ok(api, "/api/records", **start)["facets"]
+    for group, param, key in (("frameworks", "framework", "name"),
+                              ("techniques", "technique", "id"), ("signals", "signal", "id")):
+        for entry in facets[group]:
+            body = ok(api, "/api/records", **{**start, param: entry[key]})
+            assert body["total"] == entry["records"], (start, group, entry)
+
+
+def test_facets_and_item_techniques_are_capped(api, signals, monkeypatch):
+    monkeypatch.setattr(api_mod, "FACET_TECHNIQUES", 2)
+    monkeypatch.setattr(api_mod, "FACET_SIGNALS", 1)
+    monkeypatch.setattr(api_mod, "SUMMARY_TECHNIQUES", 1)
+    body = ok(api, "/api/records", per=200)
+    assert [t["id"] for t in body["facets"]["techniques"]] == ["T1110", "T1110.001"]
+    assert len(body["facets"]["signals"]) == 1
+    assert max(len(i["signals"]["techniques"]) for i in body["items"]) == 1
+
+
+def test_a_framework_name_outside_the_pattern_is_never_served(api, tree):
+    from agents.indicators import IndicatorMatch
+
+    rec = ui_fixture._record(
+        "campaign-http-198_51_100_90-odd", "campaign", "http", "198.51.100.90", tree.now,
+        "BENIGN", indicator_matches=[IndicatorMatch(id="odd-entry", framework="<b>X</b>",
+                                                    label="odd", confidence="low", count=1)])
+    ui_fixture.triage.write_record(rec, tree.reports)
+    body = ok(api, "/api/records", per=200)
+    item = next(i for i in body["items"] if i["id"] == rec.id)
+    assert item["signals"]["frameworks"] == [] and body["facets"]["frameworks"] == []
+    assert [f["id"] for f in body["facets"]["signals"]] == ["odd-entry"]
+
+
+@pytest.mark.slow
+def test_facets_over_five_thousand_records_stay_cheap(tmp_path):
+    import time
+
+    from agents.indicators import IndicatorMatch
+    from agents.triage import Technique
+
+    tree = build_tree(tmp_path / "tree")
+    now = tree.now
+    techniques = [Technique(id="T1110", name="Brute Force"),
+                  Technique(id="T1110.001", name="Password Guessing"),
+                  Technique(id="T1595", name="Active Scanning"),
+                  Technique(id="T1059", name="Command and Scripting Interpreter")]
+    for n in range(5_000):
+        rec = ui_fixture._record(
+            f"campaign-http-scale-{n:05d}", "campaign", "http", f"198.51.100.{n % 250}", now,
+            "SUSPICIOUS", techniques=techniques[n % 3:n % 3 + 2],
+            indicator_matches=[IndicatorMatch(id=f"entry-{n % 40:02d}",
+                                              framework="ARTEX" if n % 7 == 0 else "",
+                                              label=f"entry {n % 40}", confidence="low",
+                                              count=1)])
+        ui_fixture.triage.write_record(rec, tree.reports)
+    api = Api(tree.api_paths(), cache_seconds=60)
+    ok(api, "/api/records")                         # loads and indexes the records once
+    bodies = []
+    for query in ({}, {"framework": "ARTEX"}, {"technique": "T1110", "signal": "entry-07"}):
+        started = time.perf_counter()
+        for _ in range(10):
+            body = ok(api, "/api/records", **query)
+        per_request = (time.perf_counter() - started) / 10
+        assert per_request < 0.5, (query, per_request)
+        bodies.append(body)
+    assert bodies[1]["total"] == bodies[0]["facets"]["frameworks"][0]["records"] == 715

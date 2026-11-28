@@ -609,3 +609,46 @@ def test_selected_source_has_its_own_judgement_and_activity_link(signed_in, lab)
     expect(page.get_by_role("heading", level=1)).to_have_text("Activity")
     assert "src=" + sources[1] in page.url
     assert seen.problems() == []
+
+
+def volume_answer(now: datetime.datetime, per_source: dict[str, int]) -> dict:
+    """A /api/map answer whose sources each sent ``per_source[src]`` SSH events in the last
+    minute."""
+    items, offset = [], 10
+    for src, count in per_source.items():
+        for i in range(count):
+            items.append({"src": src, "service": "ssh", "offset": offset,
+                          "time": (now - datetime.timedelta(seconds=30 + i)).isoformat()})
+            offset += 1
+    data = map_answer(len(items), list(per_source), newest=offset, items=items)
+    for s in data["sources"]:
+        s["events"] = per_source[s["src"]]
+    return data
+
+
+@pytest.mark.parametrize("per_source,expected", [
+    ({"198.51.100.7": 1}, 1),
+    ({"198.51.100.7": 3, "198.51.100.8": 4}, 3),          # 1 + 2
+    ({"198.51.100.7": 20}, 4),                            # 16 or more: 4 dots
+    ({"198.51.100.7": 40, "198.51.100.8": 8}, 8),         # capped at 5, plus 3
+])
+def test_more_events_send_more_dots_along_a_path(signed_in, lab, per_source, expected):
+    page, seen = signed_in
+    data = volume_answer(datetime.datetime.now(datetime.timezone.utc), per_source)
+    page.route("**/api/map?*", lambda route: route.fulfill(json=data))
+    open_section(page, lab.base_url, "#/map")
+    page.wait_for_timeout(3000)                       # past every first trip
+    assert flying(page) == expected
+    assert seen.problems() == []
+
+
+def test_the_dot_cap_holds_with_many_busy_paths(signed_in, lab):
+    page, seen = signed_in
+    # 30 paths that would each take 3 dots (90) share the Map's 60.
+    per_source = {f"198.51.100.{n}": 8 for n in range(100, 130)}
+    data = volume_answer(datetime.datetime.now(datetime.timezone.utc), per_source)
+    page.route("**/api/map?*", lambda route: route.fulfill(json=data))
+    open_section(page, lab.base_url, "#/map")
+    page.wait_for_timeout(3000)
+    assert flying(page) == 60
+    assert seen.problems() == []

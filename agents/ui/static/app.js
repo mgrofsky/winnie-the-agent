@@ -26,6 +26,7 @@
   const STALE_WARN_HOURS = 6;
   const STALE_BAD_HOURS = 24;
   const PER_PAGE = 50;
+  const SIGNAL_CHIPS = 8;             // signal chips shown before "More"
   const TRANSCRIPT_PER = 100;
   const MORE_LINES = 6;
   const MORE_CHARS = 600;
@@ -39,6 +40,9 @@
   const TOKEN_NAME_RE = /^[A-Za-z0-9_.-]{1,64}$/;
   const PROTOCOL_RE = /^[a-z0-9]{1,16}$/;
   const COUNTRY_RE = /^[A-Z]{2}$/;
+  const FRAMEWORK_RE = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}$/;
+  const TECHNIQUE_RE = /^T\d{4}(\.\d{3})?$/;
+  const SIGNAL_RE = /^[a-z0-9][a-z0-9_.-]{1,63}$/;
   const ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
   const COMPACT_TIME_RE = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/;
   const SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
@@ -1709,14 +1713,116 @@
       country: COUNTRY_RE.test(country) ? country : "",
       q: (params.get("q") || "").slice(0, 200),
       sort: pick("sort", ["rank"]),
+      ...signalFilters(params),
     };
+  }
+
+  // The Signals filters of a route: a framework name, a technique id and a behaviour or
+  // indicator id, each kept only when it has the server's form.
+  function signalFilters(params) {
+    const framework = (params.get("framework") || "").trim();
+    const technique = (params.get("technique") || "").trim().toUpperCase();
+    const signal = (params.get("signal") || "").trim();
+    return {
+      framework: FRAMEWORK_RE.test(framework) ? framework : "",
+      technique: TECHNIQUE_RE.test(technique) ? technique : "",
+      signal: SIGNAL_RE.test(signal) ? signal : "",
+    };
+  }
+
+  // "ARTEX" beside a judgement: the record (or, with `who`, a source's latest record)
+  // matched an indicator naming that framework. Never an attribution.
+  function frameworkBadge(name, confidence, who) {
+    const level = typeof confidence === "string" && confidence ? ", " + confidence + " confidence" : "";
+    const said = (who || "Matched") + " an " + name + " indicator" + level;
+    const b = el("span", { cls: "badge fw", attrs: { title: said } }, name,
+      el("span", { cls: "visually-hidden", text: " (" + said + ")" }));
+    return b;
+  }
+
+  function frameworkBadges(list, who) {
+    return arr(list).map((f) => typeof f === "string" ? { name: f } : obj(f))
+      .filter((f) => typeof f.name === "string" && FRAMEWORK_RE.test(f.name)).slice(0, 3)
+      .map((f) => frameworkBadge(f.name, f.confidence, who));
+  }
+
+  let chipFocus = "";   // the chip to focus again after its click re-renders the screen
+
+  // One row of toggle chips from the list answer's facets: frameworks, then techniques,
+  // then behaviours and indicators. A chip sets its filter in the route hash (one value
+  // per kind); its count is the number of records it selects.
+  function drawSignals(box, facets, f, ui) {
+    const fx = obj(facets);
+    const chips = [];
+    const add = (param, value, label, count, cls, said) => {
+      if (chips.some((c) => c.param === param && c.value === value)) return;
+      chips.push({ param, value, label, count, cls, said, on: f[param] === value });
+    };
+    for (const x of arr(fx.frameworks).map(obj)) {
+      if (FRAMEWORK_RE.test(str(x.name))) add("framework", x.name, x.name, x.records, "chip-fw",
+        "Records that matched an " + x.name + " indicator");
+    }
+    for (const x of arr(fx.techniques).map(obj)) {
+      if (TECHNIQUE_RE.test(str(x.id))) add("technique", x.id, x.id + " " + str(x.name), x.records, "",
+        "Technique " + x.id + " " + str(x.name));
+    }
+    for (const x of arr(fx.signals).map(obj)) {
+      if (!SIGNAL_RE.test(str(x.id))) continue;
+      const kind = x.type === "behaviour" ? "Behaviour" : "Indicator";
+      add("signal", x.id, str(x.label) || x.id, x.records, "", kind + ": " + (str(x.label) || x.id));
+    }
+    // An active filter keeps its chip even when nothing matches it now.
+    for (const param of ["framework", "technique", "signal"]) {
+      if (f[param]) add(param, f[param], f[param], 0, param === "framework" ? "chip-fw" : "", f[param]);
+    }
+    const active = chips.some((c) => c.on);
+    const key = JSON.stringify(chips) + ui.more;
+    if (key === ui.key) return;
+    ui.key = key;
+    box.hidden = !chips.length;
+    if (!chips.length) {
+      box.replaceChildren();
+      return;
+    }
+    const shown = ui.more ? chips : chips.filter((c, i) => i < SIGNAL_CHIPS || c.on);
+    const go = (params, focus) => {
+      chipFocus = focus;
+      location.hash = hashFor("/records", Object.assign({}, f, params, { page: "" }));
+    };
+    const nodes = shown.map((c) => {
+      const id = c.param + ":" + c.value;
+      const b = button("", () => go({ [c.param]: c.on ? "" : c.value }, id), ("btn-small chip " + c.cls).trim());
+      b.append(el("span", { cls: "chip-label", text: c.label }),
+        el("span", { cls: "chip-count", text: num(c.count) }));
+      b.setAttribute("aria-pressed", String(c.on));
+      b.setAttribute("title", c.said + ": " + plural(Number(c.count) || 0, "record", "records"));
+      b.dataset.chip = id;
+      return b;
+    });
+    if (chips.length > shown.length || ui.more) {
+      const more = button(ui.more ? "Fewer" : "More (" + num(chips.length - shown.length) + ")", () => {
+        ui.more = !ui.more;
+        ui.key = "";
+        drawSignals(box, facets, f, ui);
+        box.querySelector("[data-more]")?.focus();
+      }, "btn-small btn-link");
+      more.dataset.more = "1";
+      more.setAttribute("aria-expanded", String(ui.more));
+      nodes.push(more);
+    }
+    if (active) nodes.push(button("Clear", () => go({ framework: "", technique: "", signal: "" }, "clear"), "btn-small btn-link"));
+    setKids(box, el("span", { cls: "signals-label", text: "Signals" }), el("div", "signals-chips", nodes));
+    const again = chipFocus && box.querySelector("[data-chip=\"" + CSS.escape(chipFocus) + "\"]");
+    if (again) again.focus();
+    chipFocus = "";
   }
 
   function viewRecords(route, main) {
     setTitle("Records");
     const f = recordFilters(route.params);
     const page = pageParam(route.params, "page");
-    const active = Boolean(f.kind || f.protocol || f.judgement || f.honeytoken || f.src || f.country || f.q);
+    const active = Boolean(f.kind || f.protocol || f.judgement || f.honeytoken || f.src || f.country || f.q ||
+      f.framework || f.technique || f.signal);
 
     const select = (name, label, options) => {
       const s = el("select", { attrs: { name: name } },
@@ -1761,6 +1867,7 @@
       }
       next.protocol = next.protocol.toLowerCase();
       next.country = next.country.toUpperCase();
+      Object.assign(next, { framework: f.framework, technique: f.technique, signal: f.signal });
       if (next.country && !COUNTRY_RE.test(next.country)) {
         countryInput.setCustomValidity("Two letters, the country's ISO code (DE, US, ...).");
         form.reportValidity();
@@ -1775,16 +1882,20 @@
     }
 
     const filterSection = el("section", "section", form);
+    const signals = el("div", { cls: "signals", attrs: { role: "group", "aria-label": "Signals" } });
+    signals.hidden = true;
+    const ui = { more: false, key: "" };
     const results = section("Records", { flush: true });
     main.append(pageHead("Records"),
       intro("Triaged sessions and campaigns: what each source did and how serious it looks. Open one for the detail."),
-      filterSection, results.node);
+      filterSection, signals, results.node);
 
     const query = Object.assign({}, f, { page: page, per: PER_PAGE, sort: f.sort || "newest" });
     return {
-      refresh: (kind) => fill(results.body, () => apiGet(API.records, query),
-        (data) => drawRecordTable(obj(data), active, (p) => hashFor("/records", Object.assign({}, f, { page: p }))),
-        kind !== "initial"),
+      refresh: (kind) => fill(results.body, () => apiGet(API.records, query), (data) => {
+        drawSignals(signals, obj(data).facets, f, ui);
+        return drawRecordTable(obj(data), active, (p) => hashFor("/records", Object.assign({}, f, { page: p })));
+      }, kind !== "initial"),
     };
   }
 
@@ -1802,7 +1913,7 @@
         href: href,
         cells: [
           href ? link(href, when) : when,
-          judgementBadge(r.judgement),
+          el("span", "judged", judgementBadge(r.judgement), frameworkBadges(obj(r.signals).frameworks)),
           mono(r.protocol),
           str(r.kind),
           addressNode(r.src_ip, r.geo),
@@ -2467,7 +2578,8 @@
     const row = el("tr", "nav-row",
       el("td", null, toggle),
       el("td", null, timeNode(it.time)),
-      el("td", null, sourceLink(it.src), geoText(it.geo)),
+      el("td", null, sourceLink(it.src), geoText(it.geo),
+        frameworkBadges(it.frameworks, "This source's latest record matched")),
       el("td", null, mono(it.service)),
       el("td", null, kindLabel(it.kind)),
       el("td", null, clip(it.username)),
@@ -3682,16 +3794,20 @@
     "1d": ["Per hour", 3600000], "7d": ["Per day", 86400000], "30d": ["Per day", 86400000] };
   const MAP_JUDGEMENT_VAR = { BENIGN: "--benign", SUSPICIOUS: "--suspicious", MALICIOUS: "--malicious" };
   // Motion: a new event makes one distinct trip, and every event in the window then loops from
-  // its source to the sensor until it leaves the window. One dot stands for each source and
-  // service, newest first. Age, as a share of the window, sets speed, brightness and trail.
+  // its source to the sensor until it leaves the window. Each source and service has a path;
+  // its volume is the number of dots on it (MAP_PATH_DOTS), evenly spaced. Paths and dots take
+  // the source's judgement colour; age, as a share of the window, sets speed, brightness and
+  // trail.
   const MAP_FLIGHT_MS = 1800;             // a new arrival's first trip
   const MAP_LOOP_FAST_MS = 2600;          // one loop for an event that just arrived
   const MAP_LOOP_SLOW_MS = 9000;          // one loop for an event at the window's edge
   const MAP_LOOP_EASE = 0.6;              // speed curve: trip = fast + (slow - fast) * age^ease
   const MAP_LOOP_FLOOR = 0.38;            // brightness at the window's edge
-  const MAP_LOOP_TRAIL = [0.18, 0.05];    // trail length as a share of the trip, newest to oldest
+  const MAP_LOOP_TRAIL = [0.135, 0.04];   // trail length as a share of the trip, newest to oldest
   const MAP_LOOP_FADE = 0.08;             // share of a trip spent fading in and fading out
-  const MAP_DOT_RADIUS = [1.6, 2.5, 3.4];   // moving dot radius: Overview, Map, display mode
+  const MAP_DOT_RADIUS = [1.2, 1.9, 2.6];   // moving dot radius: Overview, Map, display mode
+  const MAP_MARKER_RADIUS = [3, 4, 6.5];    // source marker radius, one size: Overview, Map, display mode
+  const MAP_PATH_DOTS = 5;                // most dots on one path: 1 up to 3 events, then one more per doubling
   const MAP_FLYING_PREVIEW = 16;          // dots in flight on the Overview map (MAP_FLYING elsewhere)
   const MAP_EVENTS = 300;                 // events kept for looping, as many as one answer holds
 
@@ -3814,7 +3930,8 @@
       land: null, colors: {}, lastOK: 0, paused: false, still: false, hide: mode !== "full",
       off: new Set(), services: [], sources: new Map(), feed: [], flights: [], rows: new Map(),
       events: new Map(), loops: [], laps: new Map(), paths: [], lastTs: 0, unlocated: false,
-      sensor: null, hover: null, selected: null, status: el("span", { cls: "map-status", text: "Connecting" }),
+      sensor: null, hover: null, selected: null, onlyFw: false, frameworks: null,
+      status: el("span", { cls: "map-status", text: "Connecting" }),
       note: el("div", { cls: "stack", attrs: { "aria-live": "polite" } }),
       canvas: el("canvas", { cls: "map-canvas", attrs: { role: "img", "aria-label": "World map of recent activity" } }),
     };
@@ -3841,6 +3958,7 @@
     if (display) params.set("display", "1");
     if (m.privateView) params.set("hide", "1");
     if (m.off.size) params.set("off", [...m.off].join(","));
+    if (m.onlyFw) params.set("frameworks", "1");
     return "#/map?" + params.toString();
   }
 
@@ -3851,6 +3969,7 @@
     m.privateView = route.params.get("hide") === "1";
     m.hide = wall || m.privateView;
     m.off = new Set((route.params.get("off") || "").split(",").filter((s) => PROTOCOL_RE.test(s)).slice(0, 20));
+    m.onlyFw = route.params.get("frameworks") === "1";
     setTitle(wall ? "Live activity" : "Map");
     m.counters = el("div", "map-counters");
     m.list = el("ol", { cls: "map-feed-list", attrs: { "aria-label": "Events, newest first" } });
@@ -3915,8 +4034,17 @@
       m.detail = el("div", { cls: "map-detail", attrs: { "aria-live": "polite" } });
       m.detail.hidden = true;
       const display = button("Display mode", () => { location.hash = mapHref(m, true); }, "btn-small");
+      // Shown only while a source on the map matched a framework indicator.
+      m.fwToggle = button("", () => {
+        m.onlyFw = !m.onlyFw;
+        m.flights = [];
+        m.fwToggle.setAttribute("aria-pressed", String(m.onlyFw));
+        refreshShown(m);
+      }, "btn-small chip chip-fw");
+      m.fwToggle.setAttribute("aria-pressed", String(m.onlyFw));
+      m.fwToggle.hidden = true;
       main.append(pageHead("Map", display), intro("Explore recent activity by source and service."),
-        el("div", "map-tools", m.status, winGroup, hideField, pause), m.note, m.counters, layout);
+        el("div", "map-tools", m.status, winGroup, hideField, pause, m.fwToggle), m.note, m.counters, layout);
       addMapControls(m);
       m.breakdown = el("div", "stack");
       stage.append(m.detail, m.key, m.legend, el("details", "map-breakdown",
@@ -4062,6 +4190,7 @@
     const p = arr(o.point);
     return { src: str(o.src), events: Number(o.events) || 1, place: str(o.place), country: str(o.country),
       judgement: str(o.judgement), service: str(o.service), last: parseTime(o.last || o.time),
+      frameworks: arr(o.frameworks).filter((f) => typeof f === "string" && FRAMEWORK_RE.test(f)).slice(0, 3),
       lat: p.length === 2 && p.every(Number.isFinite) ? p[0] : null,
       lon: p.length === 2 && p.every(Number.isFinite) ? p[1] : null };
   }
@@ -4137,6 +4266,7 @@
       });
       m.flights = m.flights.slice(-flyingCap(m));
     }
+    syncFrameworks(m);
     indexMap(m);
     setKids(m.note);
     if (d.located === false) {
@@ -4204,7 +4334,7 @@
     for (const key of m.laps.keys()) {
       if (!groups.has(key)) m.laps.delete(key);
     }
-    const sources = [...m.sources.values()];
+    const sources = [...m.sources.values()].filter((s) => shownSource(m, s));
     m.unlocated = sources.some((s) => s.lat === null);
     m.paths = sources.filter((s) => s.lat !== null).sort((a, b) => (b.last || 0) - (a.last || 0))
       .slice(0, m.mode === "preview" ? 6 : 20);
@@ -4214,12 +4344,60 @@
     return minutes < 60 ? minutes + "m" : minutes < 1440 ? minutes / 60 + "h" : minutes / 1440 + "d";
   }
 
+  // Which sources the map shows: all, or with "ARTEX only" on, those whose latest record
+  // matched a framework indicator.
+  function shownSource(m, s) {
+    return !m.onlyFw || Boolean(s && s.frameworks.length);
+  }
+
+  // The framework names on the map now; the toggle and the reading key follow them. With
+  // none left the toggle hides and turns off, so the map is never left empty by it.
+  function syncFrameworks(m) {
+    // A source that gained or lost a match gets its feed rows drawn again.
+    const marked = [...m.sources.values()].filter((s) => s.frameworks.length)
+      .map((s) => s.src + " " + s.frameworks.join(",")).sort().join("|");
+    if (m.fwMarked !== undefined && marked !== m.fwMarked && m.list) drawFeed(m);
+    m.fwMarked = marked;
+    const names = [...new Set([...m.sources.values()].flatMap((s) => s.frameworks))].sort();
+    const key = names.join(",");
+    if (m.frameworks !== null && key === m.frameworks.join(",")) return;
+    m.frameworks = names;
+    if (!names.length && m.onlyFw) {
+      m.onlyFw = false;
+      if (m.fwToggle) m.fwToggle.setAttribute("aria-pressed", "false");
+      if (m.list) drawFeed(m);
+    }
+    if (m.fwToggle) {
+      m.fwToggle.hidden = !names.length;
+      m.fwToggle.textContent = names.length === 1 ? names[0] + " only" : "Frameworks only";
+      m.fwToggle.setAttribute("title", "Show only sources whose latest record matched " +
+        (names.length === 1 ? "an " + names[0] : "a framework") + " indicator");
+    }
+    if (m.key) drawReadingKey(m);
+  }
+
+  function refreshShown(m) {
+    if (m.sources.has(m.selected) && !shownSource(m, m.sources.get(m.selected))) {
+      m.selected = null;
+      if (m.detail) m.detail.replaceChildren();
+    }
+    indexMap(m);
+    if (m.totals) drawCounters(m, m.totals);
+    drawFeed(m);
+    drawDetail(m);
+    kick(m);
+  }
+
   function drawReadingKey(m) {
     const [first, second] = MAP_AGE_MINUTES[m.win];
+    const names = m.frameworks || [];
     setKids(m.key, el("span", { cls: "map-key-malicious", text: "▲ Malicious" }),
       el("span", { cls: "map-key-suspicious", text: "◆ Suspicious" }),
       el("span", { cls: "map-key-benign", text: "● Benign" }),
       el("span", { cls: "map-key-unknown", text: "□ Untriaged" }),
+      names.length ? el("span", { cls: "map-key-fw", text: "◌ Ring · matched " +
+        (names.length === 1 ? "an " + names[0] : "a framework") + " indicator" }) : null,
+      el("span", { cls: "muted", text: "Lines and dots share the marker color · More dots, more events" }),
       el("span", { cls: "muted", text: "Age · Bright < " + ageText(first) + " · Medium < " + ageText(second) +
         " · Faded thereafter" }));
   }
@@ -4253,7 +4431,8 @@
     }
     // Both the service and source lists can be capped by the server.
     const metrics = [tile("Events in the last " + MAP_WINDOW_TEXT[m.win], num(total)),
-      tile("Sources shown", num(m.sources.size)), tile("Services shown", num(nServices))];
+      tile("Sources shown", num([...m.sources.values()].filter((s) => shownSource(m, s)).length)),
+      tile("Services shown", num(nServices))];
     if (m.mode === "full") {
       const [rate, unit] = MAP_RATE[m.win];
       metrics.splice(1, 0, tile(rate, (total / (MAP_WINDOW_MS[m.win] / unit)).toFixed(1)));
@@ -4271,7 +4450,8 @@
 
   function syncFeed(m) {
     // Insert deltas before existing rows so keyboard focus survives a poll.
-    const visible = m.feed.filter((it) => !m.off.has(str(it.service))).slice(0, m.mode === "wall" ? 4 : MAP_FEED);
+    const visible = m.feed.filter((it) => !m.off.has(str(it.service)) && (!m.onlyFw || feedFrameworks(m, it).length))
+      .slice(0, m.mode === "wall" ? 4 : MAP_FEED);
     const keys = new Set(visible.map((it) => it.offset));
     for (const [id, row] of m.rows) {
       if (!keys.has(id)) {
@@ -4293,6 +4473,14 @@
     return REGION_NAMES?.of(code) || code;
   }
 
+  // The frameworks of an event's source: from its source on the map, which every poll
+  // refreshes, or from the event while the source is not listed.
+  function feedFrameworks(m, it) {
+    const source = m.sources.get(str(it.src));
+    if (source) return source.frameworks;
+    return arr(it.frameworks).filter((f) => typeof f === "string" && FRAMEWORK_RE.test(f)).slice(0, 3);
+  }
+
   function mapFeedRow(m, it) {
     const src = str(it.src);
     const when = parseTime(it.time);
@@ -4305,7 +4493,8 @@
     const judgement = lookup(MAP_JUDGEMENT_VAR, it.judgement, null) ? it.judgement : "Untriaged";
     const li = el("li", "map-row",
       el("div", "map-row-head", el("span", { cls: "mono faint", text: when ? clockUtc(when) : "—" }),
-        judgementBadge(judgement), el("span", { cls: "map-svc", text: shownService + port }),
+        judgementBadge(judgement), frameworkBadges(feedFrameworks(m, it), "This source's latest record matched"),
+        el("span", { cls: "map-svc", text: shownService + port }),
         !wall ? el("span", { cls: "map-kind", text: kindLabel(it.kind) }) : null,
         !wall && it.outcome ? outcomeBadge(it.outcome) : null),
       el("div", "map-row-where", el("span", { text: place }),
@@ -4326,7 +4515,8 @@
 
   function drawDetail(m) {
     if (!m.detail) return;
-    const s = m.sources.get(m.selected);
+    const found = m.sources.get(m.selected);
+    const s = found && shownSource(m, found) ? found : null;
     if (!s) m.selected = null;
     m.detail.hidden = !s;
     if (!s) {
@@ -4334,10 +4524,12 @@
       return;
     }
     const text = [m.hide ? s.place || "Unlocated" : s.src, s.judgement || "Untriaged",
-      s.last ? relative(s.last, Date.now()) : "Age unknown", s.service, plural(s.events, "event", "events")].join(" · ");
+      s.last ? relative(s.last, Date.now()) : "Age unknown", s.service, plural(s.events, "event", "events"),
+      ...s.frameworks.map((f) => "latest record matched an " + f + " indicator")].join(" · ");
     if (!m.detail.firstChild) {
       m.detail.append(el("span"));
       if (!m.hide && ADDRESS_RE.test(s.src)) m.detail.append(link(activityHref({ src: s.src, win: "1h" }), "View activity →"));
+      for (const f of s.frameworks) m.detail.append(link(hashFor("/records", { framework: f }), "Records with " + f + " indicators →"));
       m.detail.append(button("Close", () => {
         m.selected = null;
         drawDetail(m);
@@ -4385,7 +4577,7 @@
       if (!["ArrowLeft", "ArrowRight", "ArrowDown", "ArrowUp", "Escape"].includes(ev.key)) return;
       ev.preventDefault();
       if (ev.key === "Escape") { select(null); return; }
-      const sources = [...m.sources.values()];
+      const sources = [...m.sources.values()].filter((s) => shownSource(m, s));
       if (!sources.length) return;
       const delta = ev.key === "ArrowLeft" || ev.key === "ArrowUp" ? -1 : 1;
       const index = sources.findIndex((s) => s.src === m.selected);
@@ -4429,6 +4621,7 @@
     const rect = m.canvas.getBoundingClientRect();
     let hit = null, nearest = 13;
     for (const s of m.sources.values()) {
+      if (!shownSource(m, s)) continue;
       const [x, y] = sourcePos(m, s);
       const distance = Math.hypot(ev.clientX - rect.left - x, ev.clientY - rect.top - y);
       if (distance < nearest) { nearest = distance; hit = s.src; }
@@ -4591,8 +4784,20 @@
     return Math.max(MAP_LOOP_FLOOR, 0.45 - (0.45 - MAP_LOOP_FLOOR) * (age - second) / (end - second));
   }
 
+  // The colour of a source's marker, path and dots: its judgement, or neutral when untriaged.
+  function judgedColor(m, s) {
+    return color(m, lookup(MAP_JUDGEMENT_VAR, s.judgement, null) || "--unknown");
+  }
+
+  // Dots a path wants for its events in the window: 1 up to 3, 2 from 4, 3 from 8, 4 from 16,
+  // and MAP_PATH_DOTS from 32.
+  function pathDots(count) {
+    return count < 4 ? 1 : Math.min(MAP_PATH_DOTS, Math.floor(Math.log2(count)));
+  }
+
   // Draw arrivals and looping dots, advance each loop by the frame's elapsed time, and
-  // return how many dots are in flight.
+  // return how many dots are in flight. Under the cap every active path keeps one dot before
+  // any path gets more, newest first.
   function drawMotion(m, g, sensor, ts, dt) {
     const preview = m.mode === "preview";
     const radius = preview ? MAP_DOT_RADIUS[0] : m.mode === "wall" ? MAP_DOT_RADIUS[2] : MAP_DOT_RADIUS[1];
@@ -4606,29 +4811,52 @@
     for (const f of m.flights) {
       arriving.add(f.key);
       const src = m.sources.get(f.src);
-      if (!src || m.off.has(f.service) || ts < f.start) continue;
+      if (!src || !shownSource(m, src) || m.off.has(f.service) || ts < f.start) continue;
       const head = (ts - f.start) / MAP_FLIGHT_MS;
-      drawDot(g, pathCurve(m, src, sensor), head, MAP_LOOP_TRAIL[0] * 1.4, radius + 1, 1);
+      g.fillStyle = g.strokeStyle = judgedColor(m, src);
+      drawDot(g, pathCurve(m, src, sensor), head, MAP_LOOP_TRAIL[0] * 1.4, radius * 1.3, 1);
       flying += 1;
     }
-    const cap = flyingCap(m);
     const now = Date.now(), end = MAP_WINDOW_MS[m.win];
+    const active = [];
     for (const loop of m.loops) {
-      if (flying >= cap) break;
       const age = Math.max(0, now - loop.t);
       const src = m.sources.get(loop.src);
-      if (age > end || !src || m.off.has(loop.service) || arriving.has(loop.key)) continue;
+      if (age > end || !src || !shownSource(m, src) || m.off.has(loop.service) || arriving.has(loop.key)) continue;
+      active.push({ loop, src, age, dots: 0 });
+    }
+    // m.loops is newest first: one dot each while room is left, then the extras.
+    let room = Math.max(0, flyingCap(m) - flying);
+    for (const a of active) {
+      if (!room) break;
+      a.dots = 1;
+      room -= 1;
+    }
+    for (const a of active) {
+      if (!room) break;
+      const extra = Math.min(room, pathDots(a.loop.count) - a.dots);
+      if (extra > 0) {
+        a.dots += extra;
+        room -= extra;
+      }
+    }
+    for (const { loop, src, age, dots } of active) {
+      if (!dots) continue;
       const share = age / end;
       const trip = MAP_LOOP_FAST_MS + (MAP_LOOP_SLOW_MS - MAP_LOOP_FAST_MS) * share ** MAP_LOOP_EASE;
-      // Progress accumulates per loop, so a changing speed never moves a dot backwards.
+      // Progress accumulates per path, so a changing speed never moves a dot backwards.
       const lap = m.laps.has(loop.key) ? m.laps.get(loop.key) : stableHash(loop.key) / 10007;
-      const head = (lap + dt / trip) % 1;
-      m.laps.set(loop.key, head);
-      const fade = Math.min(1, head / MAP_LOOP_FADE, (1 - head) / MAP_LOOP_FADE);
+      const lead = (lap + dt / trip) % 1;
+      m.laps.set(loop.key, lead);
       const trail = MAP_LOOP_TRAIL[0] + (MAP_LOOP_TRAIL[1] - MAP_LOOP_TRAIL[0]) * share;
-      const r = radius + Math.min(1.5, Math.log2(loop.count) / 2);
-      drawDot(g, pathCurve(m, src, sensor), head, trail, r, loopAlpha(m, age) * fade);
-      flying += 1;
+      const curve = pathCurve(m, src, sensor);
+      g.fillStyle = g.strokeStyle = judgedColor(m, src);
+      for (let k = 0; k < dots; k++) {
+        const head = (lead + k / dots) % 1;
+        const fade = Math.min(1, head / MAP_LOOP_FADE, (1 - head) / MAP_LOOP_FADE);
+        drawDot(g, curve, head, trail, radius, loopAlpha(m, age) * fade);
+      }
+      flying += dots;
     }
     return flying;
   }
@@ -4654,27 +4882,36 @@
       g.font = "10px " + color(m, "--font-ui");
       g.fillText("Unlocated", 10, m.h - 24);
     }
-    const pathColor = color(m, "--text-muted");
-    g.strokeStyle = pathColor;
     g.lineWidth = 1;
     for (const s of m.paths) {
-      g.globalAlpha = ageAlpha(m, s) * 0.48;
+      g.globalAlpha = ageAlpha(m, s) * 0.56;
+      g.strokeStyle = judgedColor(m, s);
       drawPath(g, pathCurve(m, s, sensor));
     }
-    g.fillStyle = pathColor;
     g.lineCap = "round";
     const flying = m.paused || m.still ? 0 : drawMotion(m, g, sensor, ts, dt);
     g.lineCap = "butt";
     for (const s of m.sources.values()) {
+      if (!shownSource(m, s)) continue;
       const [x, y] = sourcePos(m, s);
-      const baseRadius = m.mode === "wall" ? 8 : m.mode === "preview" ? 3.5 : 5;
-      const r = baseRadius + Math.min(2, Math.log2(s.events + 1) / 2);
+      const r = m.mode === "wall" ? MAP_MARKER_RADIUS[2] : m.mode === "preview" ? MAP_MARKER_RADIUS[0] : MAP_MARKER_RADIUS[1];
       const judged = lookup(MAP_JUDGEMENT_VAR, s.judgement, null);
       g.globalAlpha = ageAlpha(m, s);
       g.fillStyle = g.strokeStyle = color(m, judged || "--unknown");
       traceMarker(g, s, x, y, r);
       if (judged) g.fill();
       else { g.lineWidth = 1.8; g.stroke(); }
+      if (s.frameworks.length) {
+        // A dashed ring, wider than the solid hover ring: a framework indicator match.
+        g.globalAlpha = Math.max(0.8, ageAlpha(m, s));
+        g.strokeStyle = color(m, "--signal");
+        g.lineWidth = m.mode === "preview" ? 1.2 : 1.6;
+        g.setLineDash(m.mode === "preview" ? [2, 2] : [3, 2.5]);
+        g.beginPath();
+        g.arc(x, y, r + (m.mode === "preview" ? 2.6 : m.mode === "wall" ? 5 : 4), 0, 2 * Math.PI);
+        g.stroke();
+        g.setLineDash([]);
+      }
       if (s.src === m.hover || s.src === m.selected) {
         g.globalAlpha = 1;
         g.strokeStyle = color(m, "--text");

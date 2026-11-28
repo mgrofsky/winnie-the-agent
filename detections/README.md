@@ -86,6 +86,8 @@ playbooks can use them (`behaviours_any`, `indicator_confidence_at_least`; see
 [docs/playbooks.md](../docs/playbooks.md#conditions)). They never change a record's
 judgement and never put a source in `blocklist-candidates.csv`. The shipped entries and
 rules, with an example record, are in [docs/web-deception.md](../docs/web-deception.md).
+The console's Records screen filters by framework, technique, behaviour and indicator
+from its Signals row ([docs/operations.md](../docs/operations.md#records)).
 
 ## Promoting a draft
 

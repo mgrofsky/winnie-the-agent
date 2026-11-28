@@ -367,7 +367,9 @@ def test_map_motion_is_time_based_bounded_and_stable():
     assert "Math.random" not in view
     motion = _function(text, "drawMotion")
     assert "stableHash(loop.key)" in motion and "dt / trip" in motion
-    assert "const cap = flyingCap(m)" in motion and "flying >= cap" in motion
+    # Dots share the cap: every path gets one before any gets more, up to MAP_PATH_DOTS.
+    assert "Math.max(0, flyingCap(m) - flying)" in motion and "pathDots(a.loop.count)" in motion
+    assert "Math.min(MAP_PATH_DOTS" in _function(text, "pathDots")
     assert "MAP_FLYING_PREVIEW : MAP_FLYING" in _function(text, "flyingCap")
     assert "slice(-flyingCap(m))" in _function(text, "ingest")
     # Elapsed time drives motion, capped so a hidden tab does not jump the dots.
