@@ -401,6 +401,41 @@ def map_sources_label(page) -> str:
     return page.locator("canvas.map-canvas").get_attribute("aria-label")
 
 
+def test_map_day_week_and_month_windows(signed_in, lab):
+    page, seen = signed_in
+    asked = []
+    now = datetime.datetime.now(datetime.timezone.utc)
+
+    def answer(route):
+        url = route.request.url
+        asked.append(url)
+        days = 30 if "window=30d" in url else 7 if "window=7d" in url else 1 if "window=1d" in url else 0
+        data = map_answer(240 * days or 3, ["198.51.100.7", "198.51.100.8"])
+        # Sources of a long window with no recent event: each still loops from its last event.
+        for i, source in enumerate(data["sources"]):
+            source["last"] = (now - datetime.timedelta(hours=5 * days + i)).isoformat()
+        data["since"] = (now - datetime.timedelta(days=days or 1)).isoformat()
+        data["oldest"] = (now - datetime.timedelta(days=3)).isoformat()
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(data))
+
+    page.route("**/api/map?*", answer)
+    page.goto(f"{lab.base_url}/#/map")
+    tiles = page.locator(".map-counters .tile")
+    for name, key, text, rate, value in (("Day", "1d", "day", "Per hour", "10.0"),
+                                         ("Week", "7d", "week", "Per day", "240.0"),
+                                         ("Month", "30d", "month", "Per day", "240.0")):
+        page.get_by_role("button", name=name, exact=True).click()
+        expect(tiles.first).to_contain_text("Events in the last " + text)
+        expect(tiles.nth(1)).to_contain_text(rate)
+        expect(tiles.nth(1)).to_contain_text(value)
+        assert any("window=" + key in url for url in asked)
+        wait_until_flying(page)
+    # The record starts three days back: inside the week and the month, and said so.
+    expect(page.get_by_text("Events on record start")).to_contain_text("inside the last month")
+    expect(page.get_by_text("Bright < 3d")).to_be_visible()
+    assert seen.problems() == []
+
+
 def test_map_drops_sources_whose_events_left_the_window(signed_in, lab):
     page, seen = signed_in
     answers = [map_answer(2, ["198.51.100.7", "198.51.100.8"]),
