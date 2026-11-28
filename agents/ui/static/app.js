@@ -3804,6 +3804,7 @@
   const MAP_LOOP_TRAIL = [0.18, 0.05];    // trail length as a share of the trip, newest to oldest
   const MAP_LOOP_FADE = 0.08;             // share of a trip spent fading in and fading out
   const MAP_DOT_RADIUS = [1.6, 2.5, 3.4];   // moving dot radius: Overview, Map, display mode
+  const MAP_MARKER_RADIUS = [2.8, 3.6, 6];  // source marker radius before its size step: Overview, Map, display mode
   const MAP_FLYING_PREVIEW = 16;          // dots in flight on the Overview map (MAP_FLYING elsewhere)
   const MAP_EVENTS = 300;                 // events kept for looping, as many as one answer holds
 
@@ -4849,7 +4850,7 @@
     for (const s of m.sources.values()) {
       if (!shownSource(m, s)) continue;
       const [x, y] = sourcePos(m, s);
-      const baseRadius = m.mode === "wall" ? 8 : m.mode === "preview" ? 3.5 : 5;
+      const baseRadius = m.mode === "wall" ? MAP_MARKER_RADIUS[2] : m.mode === "preview" ? MAP_MARKER_RADIUS[0] : MAP_MARKER_RADIUS[1];
       const r = baseRadius + Math.min(2, Math.log2(s.events + 1) / 2);
       const judged = lookup(MAP_JUDGEMENT_VAR, s.judgement, null);
       g.globalAlpha = ageAlpha(m, s);
@@ -4864,7 +4865,7 @@
         g.lineWidth = m.mode === "preview" ? 1.2 : 1.6;
         g.setLineDash(m.mode === "preview" ? [2, 2] : [3, 2.5]);
         g.beginPath();
-        g.arc(x, y, r + (m.mode === "preview" ? 3.5 : 6), 0, 2 * Math.PI);
+        g.arc(x, y, r + (m.mode === "preview" ? 2.6 : m.mode === "wall" ? 5 : 4), 0, 2 * Math.PI);
         g.stroke();
         g.setLineDash([]);
       }
