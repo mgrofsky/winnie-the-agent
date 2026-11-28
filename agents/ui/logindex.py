@@ -163,20 +163,22 @@ class LogTail:
         self.start_offset = 0
         self.rebuilds += 1
 
-    def refresh(self, force: bool = False) -> None:
-        """Read new complete lines (rate-limited unless ``force``)."""
+    def refresh(self, force: bool = False) -> bool:
+        """Read new complete lines (rate-limited unless ``force``). True when this call
+        read the log, False when the rate limit skipped it."""
         if self.path is None:
-            return
+            return False
         with self._lock:
             now = self.clock()
             if not force and now - self._checked < self.min_interval:
-                return
+                return False
             self._checked = now
             try:
                 self._refresh_locked()
             except OSError as exc:
                 log.warning("event log index: cannot read the log (%s)",
                             exc.strerror or type(exc).__name__)
+            return True
 
     def _refresh_locked(self) -> None:
         try:

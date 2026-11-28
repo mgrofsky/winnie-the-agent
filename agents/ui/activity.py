@@ -39,10 +39,13 @@ import re
 import secrets
 import time
 from pathlib import Path
-from typing import Callable, Optional
+from typing import TYPE_CHECKING, Callable, Optional
 
 from agents import sessions
 from agents.ui.logindex import MAX_BYTES_PER_REFRESH, MAX_LINE_BYTES, LogTail
+
+if TYPE_CHECKING:
+    from agents.ui.rollup import HourlyRollup
 
 DEFAULT_MAX_ENTRIES = 200_000
 # The most ``[ui] activity_entries`` accepts. Measured worst case (every entry with its own
@@ -301,13 +304,19 @@ def summary(kind: str, user: Optional[str], success: Optional[bool], details: di
 # ---- the index -----------------------------------------------------------------------------
 
 class EventIndex(LogTail):
-    """One small entry per event-log line, newest last. Thread-safe."""
+    """One small entry per event-log line, newest last. Thread-safe.
+
+    With ``history`` (an ``rollup.HourlyRollup``), every line read is also counted in its
+    hour, the rollup is cleared with the index, and each refresh that finds the index
+    caught up reads one more slice of older log into it, under the same lock."""
 
     def __init__(self, path: Optional[os.PathLike | str], max_entries: int = DEFAULT_MAX_ENTRIES,
                  min_interval: float = 2.0, max_bytes_per_refresh: int = MAX_BYTES_PER_REFRESH,
                  clock: Callable[[], float] = time.monotonic,
-                 tail_bytes: Optional[int] = DEFAULT_TAIL_BYTES) -> None:
+                 tail_bytes: Optional[int] = DEFAULT_TAIL_BYTES,
+                 history: Optional["HourlyRollup"] = None) -> None:
         super().__init__(path, min_interval, max_bytes_per_refresh, clock, tail_bytes)
+        self.history = history
         self.max_entries = max(1, int(max_entries))
         self._entries: list[tuple] = []
         self._strings: dict[str, str] = {}
@@ -323,6 +332,21 @@ class EventIndex(LogTail):
         self._strings = {}
         self.dropped = 0
         self.generation += 1
+        if self.history is not None:
+            self.history.reset()
+
+    def _refresh_locked(self) -> None:
+        h = self.history
+        if h is None:
+            super()._refresh_locked()
+            return
+        h.tick()
+        super()._refresh_locked()
+        if h.frontier is None:
+            h.start(self.start_offset)
+        h.pack()
+        if self.caught_up and not h.done:
+            h.backfill(self.path)
 
     def _intern(self, value: Optional[str]) -> Optional[str]:
         if value is None:
@@ -336,8 +360,11 @@ class EventIndex(LogTail):
             return
         ts, src, service, kind, session, user, success = classify(rec)
         it = self._intern
-        self._entries.append((start, end - start, ts, it(src), it(service), it(kind),
+        src, service = it(src), it(service)
+        self._entries.append((start, end - start, ts, src, service, it(kind),
                               it(session), it(user), success))
+        if self.history is not None:
+            self.history.add(ts, src, service)
         over = len(self._entries) - self.max_entries
         if over > 0:
             # Dropped in batches so a steady stream does not shift the list every line.
@@ -347,6 +374,24 @@ class EventIndex(LogTail):
         self.generation += 1
 
     # -- queries --
+
+    def history_counts(self, first_hour: int):
+        """(``rollup.Counts`` from ``first_hour`` to now, complete-since time, loading) of
+        the rollup, read under the lock; None without one."""
+        if self.history is None:
+            return None
+        with self._lock:
+            h = self.history
+            return h.counts(first_hour), h.complete_since(), h.loading()
+
+    def history_coverage(self) -> Optional[tuple[float, bool, Optional[float]]]:
+        """(complete-since time, loading, first event of the log or None) of the rollup,
+        or None without one."""
+        if self.history is None:
+            return None
+        with self._lock:
+            h = self.history
+            return h.complete_since(), h.loading(), h.first_event()
 
     def snapshot(self) -> tuple[list[tuple], dict]:
         """The entries (a list that is only appended to or replaced, never edited in place
