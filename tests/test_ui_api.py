@@ -899,3 +899,13 @@ def test_facets_over_five_thousand_records_stay_cheap(tmp_path):
         assert per_request < 0.5, (query, per_request)
         bodies.append(body)
     assert bodies[1]["total"] == bodies[0]["facets"]["frameworks"][0]["records"] == 715
+
+
+def test_record_serves_sites_only_when_it_has_some(api, tree):
+    from agents.triage import write_record
+
+    assert "sites" not in ok(api, f"/api/records/{tree.ids['redis']}")["record"]
+    rec = ui_fixture._record("campaign-http-198.51.100.93-s", "campaign", "http",
+                             "198.51.100.93", tree.now, "SUSPICIOUS", sites=["larkspur"])
+    write_record(rec, tree.reports)
+    assert ok(api, f"/api/records/{rec.id}")["record"]["sites"] == ["larkspur"]

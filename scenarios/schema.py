@@ -711,6 +711,9 @@ class SiteLogin(Strict):
                                  self.body):
                     raise ValueError(f"login {self.path}: the body has no input named "
                                      f"{name!r}")
+            if self.after == "fail" and "{site:error}" not in self.body:
+                raise ValueError(f"login {self.path}: a body for after = \"fail\" needs "
+                                 "{site:error} where the failure message goes")
         return self
 
 

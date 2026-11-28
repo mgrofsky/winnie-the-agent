@@ -108,8 +108,11 @@ def test_sites_fill_unset_identity_from_the_scenario_and_lower_case_hosts():
                                   '<input name="username"><input name="password">'}},
      "another origin"),
     ({**SITE_B, "login": {"path": "/login", "title": "t",
-                          "body": '<form><input name="user"><input name="password"></form>'}},
+                          "body": '<form>{site:error}<input name="user"><input name="password"></form>'}},
      "no input named 'username'"),
+    ({**SITE_B, "login": {"path": "/login", "title": "t",
+                          "body": '<form><input name="username"><input name="password"></form>'}},
+     "needs {site:error}"),
 ])
 def test_invalid_sites_are_refused_with_a_clear_message(site, message):
     assert message in error_of(site)

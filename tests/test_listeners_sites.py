@@ -423,3 +423,59 @@ def test_a_site_without_a_realm_keeps_the_scenarios_realm():
 ])
 def test_uri_host(value, host):
     assert sip.uri_host(value) == host
+
+
+async def test_another_sites_path_under_the_api_prefix_is_a_404_even_signed_in():
+    class Llm:
+        calls = 0
+
+        def complete_json(self, system, user, schema):
+            Llm.calls += 1
+            return {"status": 200, "content_type": "application/json", "body": "{}"}
+
+    def api_page(sites):
+        sites[1]["pages"].append({"path": "/admin/api/ivr.json",
+                                  "content_type": "application/json", "body": "{}"})
+        return sites
+
+    scen = loaded(sites=api_page)
+    scen.scenario.services.http.llm_unknown_api_routes = True
+    ctx, servers, port = await start(scen, json_llm=Llm())
+    try:
+        own = await get(port, "/admin/api/ivr.json", host=BRAMBLE)
+        other = await get(port, "/admin/api/ivr.json", host=LARK,
+                          headers=[("Authorization", "Bearer abcdefgh12345678")])
+        plain = await get(port, "/admin/api/ivr.json", host="web01")
+    finally:
+        await stop(servers)
+    assert own[0] == 200
+    assert other[0] == plain[0] == 404 and Llm.calls == 0
+
+
+@pytest.mark.parametrize("ctype, body, sent", [
+    ("text/html", "<p>{site:org_name}</p>", "text/html; charset=utf-8"),
+    ("text/plain", "{site:org_name}", "text/plain; charset=utf-8"),
+    ("application/json", '{"o": "{site:org_name}"}', "application/json; charset=utf-8"),
+    ("application/xml", "<o>{site:org_name}</o>", "application/xml; charset=utf-8"),
+    ("text/xml", "<o>{site:org_name}</o>", "text/xml; charset=utf-8"),
+    ("application/voicexml+xml", '<vxml version="2.1"><form/></vxml>',
+     "application/voicexml+xml; charset=utf-8"),
+    ("text/css", "body{color:#123}", "text/css; charset=utf-8"),
+    ("application/javascript", 'var o = "{site:org_name}";',
+     "application/javascript; charset=utf-8"),
+])
+async def test_each_allowed_content_type_is_served_as_itself(ctype, body, sent):
+    def one_page(sites):
+        sites[1]["org_name"] = "Bramble & Co"
+        sites[1]["pages"] = [{"path": "/doc", "content_type": ctype, "body": body}]
+        return sites
+
+    ctx, servers, port = await start(loaded(sites=one_page))
+    try:
+        status, headers, got = await get(port, "/doc", host=BRAMBLE)
+    finally:
+        await stop(servers)
+    assert status == 200 and headers["content-type"] == sent
+    if "{site:" in body:
+        expected = "Bramble &amp; Co" if "html" in ctype or "xml" in ctype else "Bramble & Co"
+        assert expected.encode() in got

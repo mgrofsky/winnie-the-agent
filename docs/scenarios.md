@@ -326,7 +326,7 @@ sites answers every name the same way.
   header, the login page title and branding, the API's `WWW-Authenticate` realm, generated
   assets and the model's prompt for unknown paths (whose answers are cached per site).
 - A login `body` is HTML with a `form` that posts to the login path and inputs named by
-  `fields`. It may not reference another origin (no absolute or protocol-relative URL in an
+  `fields`, and with `after = "fail"` a `{site:error}` where the failure message goes. It may not reference another origin (no absolute or protocol-relative URL in an
   attribute, `url()` or `@import`). Without a `body` a plain form is generated. Login pages
   are sent with a `Content-Security-Policy` that allows only the page's own origin.
 - A login submit is logged as an `auth_attempt` with `method` `site_form`, `success` false,

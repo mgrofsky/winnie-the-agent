@@ -1309,8 +1309,9 @@ class Api:
         stored = r.src_geo is not None
         r = self._shown(r)
         # Without a stored answer the record is served exactly as before.
-        dumped = r.model_dump(mode="json", exclude={"src_shodan"} if r.src_shodan is None
-                              else None)
+        exclude = ({"src_shodan"} if r.src_shodan is None else set()) | \
+            (set() if r.sites else {"sites"})
+        dumped = r.model_dump(mode="json", exclude=exclude or None)
         if dumped.get("request_sequence"):
             # Request text can carry a planted value in the path or query: masked, like the
             # transcript and Activity views.

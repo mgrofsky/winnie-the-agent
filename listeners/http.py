@@ -756,6 +756,10 @@ class Exchange:
             self.log["route"] = "root"
             target = self.first_page() if self.schemes else cfg.login_path
             return 302, b"", "text/html", [("Location", target)]
+        if path in cfg.site_paths:
+            # Another site's page or login: this host's own 404, never the model's.
+            self.log["route"] = "not_found"
+            return self.error(404)
         if self.is_api_path():
             self.log["route"] = "api_unknown"
             if not self.schemes:
@@ -785,10 +789,6 @@ class Exchange:
         return status, error_page(status, self.cfg.server, host, port), ctype, []
 
     async def unknown_path(self, method: str) -> tuple[int, bytes, str, list]:
-        if self.req.path in self.cfg.site_paths:
-            # Another site's page or login: this host's own 404, never the model's.
-            self.log["route"] = "not_found"
-            return self.error(404)
         canned = self.canned(method)
         if canned is not None:
             self.log["route"] = "canned"
