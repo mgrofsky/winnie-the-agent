@@ -33,7 +33,8 @@ are packed into arrays and share one copy of each string. Measured on a syntheti
 of a busy sensor, a few hundred sources an hour on two services each: under 20 MiB. The
 worst case, every kept hour full at ``HOUR_SOURCES`` sources and ``HOUR_PAIRS`` pairs, each
 source string unique and at its cap, is in ``WORST_CASE_MIB``
-(``tests/test_ui_rollup.py`` checks it).
+(``tests/test_ui_rollup.py`` checks it). The cached sums a window answer uses keep
+``SUM_SOURCES`` sources each (``SUMS_WORST_CASE_MIB`` for all of them).
 """
 
 from __future__ import annotations
@@ -57,6 +58,9 @@ HOUR_PAIRS = 1_600
 # Every kept hour full (``HOUR_SOURCES`` unique sources at ``activity.SRC_CAP``, each on two
 # services, ``HOUR_PAIRS`` pairs): measured by ``tests/test_ui_rollup.py``.
 WORST_CASE_MIB = 90
+# Every cached sum full (one per block of hours and one for a window's closed hours), on top
+# of the hours: measured about 20 MiB.
+SUMS_WORST_CASE_MIB = 25
 HOUR_SERVICES = 64
 SLACK_SECONDS = 300
 # About 40 ms of reading and counting on a current machine, so a request that triggers a
@@ -64,6 +68,9 @@ SLACK_SECONDS = 300
 BACKFILL_BYTES = 8 * 1024 * 1024
 # Hours summed into one cached block for the window sums.
 BLOCK_HOURS = 24
+# Sources a cached sum keeps (a block of hours, or the closed hours of a window): the busiest
+# stay, and the events of the rest are counted as unattributed, so totals hold.
+SUM_SOURCES = 5_000
 INTERN_CAP = 200_000
 
 
@@ -123,6 +130,14 @@ class Counts:
         self.services: dict[str, int] = {}
         self.total = 0
         self.unattributed = 0
+
+    def trim(self, cap: int) -> None:
+        """Keep the ``cap`` busiest sources; the events of the rest become unattributed."""
+        if len(self.sources) <= cap:
+            return
+        ranked = sorted(self.sources.items(), key=lambda kv: (-kv[1][0], kv[0]))
+        self.unattributed += sum(a[0] for _, a in ranked[cap:])
+        self.sources = dict(ranked[:cap])
 
     def copy(self) -> "Counts":
         out = Counts()
@@ -369,6 +384,7 @@ class HourlyRollup:
                 hour = self._hours.get(h)
                 if hour is not None:
                     c.add_hour(hour, h * HOUR)
+            c.trim(SUM_SOURCES)
             self._blocks[b] = c
         return c
 
@@ -387,11 +403,14 @@ class HourlyRollup:
                 if h % BLOCK_HOURS == 0 and h + BLOCK_HOURS <= cur:
                     closed.merge(self._block(h // BLOCK_HOURS))
                     h += BLOCK_HOURS
-                    continue
-                hour = self._hours.get(h)
-                if hour is not None:
-                    closed.add_hour(hour, h * HOUR)
-                h += 1
+                else:
+                    hour = self._hours.get(h)
+                    if hour is not None:
+                        closed.add_hour(hour, h * HOUR)
+                    h += 1
+                if len(closed.sources) > 2 * SUM_SOURCES:
+                    closed.trim(SUM_SOURCES)
+            closed.trim(SUM_SOURCES)
             self._closed = (key, closed)
         out = closed.copy()
         hour = self._hours.get(cur)

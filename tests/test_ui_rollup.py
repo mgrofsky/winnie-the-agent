@@ -321,6 +321,33 @@ def test_worst_case_size_matches_the_documented_figure():
     assert rollup.WORST_CASE_MIB * 0.8 < full < rollup.WORST_CASE_MIB * 1.1, full
 
 
+def test_cached_sums_keep_a_bounded_number_of_sources():
+    r = HourlyRollup(now=lambda: NOW)
+    cur = int(NOW // HOUR)
+    hours = 3 * rollup.BLOCK_HOURS
+    for h in range(cur - hours, cur):
+        r.add(h * HOUR + 5, "198.51.100.7", "ssh")
+        r.add(h * HOUR + 6, "198.51.100.7", "ssh")
+        for i in range(rollup.HOUR_SOURCES - 1):
+            r.add(h * HOUR + i % HOUR, f"{h:x}.{i:x}".ljust(46, "-"), "ssh")
+    r.pack()
+    c = r.counts(cur - hours)
+    # Every source changes each hour but one: the busiest are kept, the total holds.
+    assert len(c.sources) == rollup.SUM_SOURCES and c.sources["198.51.100.7"][0] == 2 * hours
+    assert sum(a[0] for a in c.sources.values()) + c.unattributed == c.total
+    assert c.total == hours * (rollup.HOUR_SOURCES + 1) and c.unattributed > 0
+    kept = [r._closed[1]] + list(r._blocks.values())
+    assert kept and all(len(k.sources) <= rollup.SUM_SOURCES for k in kept)
+    # One full sum, sized as held (its source strings are the hours' own): the documented
+    # figure covers every block and the window.
+    full = kept[0]
+    size = sys.getsizeof(full.sources) + sum(
+        sys.getsizeof(a) + sys.getsizeof(a[0]) + sys.getsizeof(a[1])
+        for a in full.sources.values())
+    blocks = rollup.KEEP_HOURS // rollup.BLOCK_HOURS + 2
+    assert size * blocks / 2**20 < rollup.SUMS_WORST_CASE_MIB * 1.4
+
+
 def test_the_pair_cap_leaves_the_rest_to_the_hour_total(tmp_path):
     log = tmp_path / "log"
     t = NOW - 600

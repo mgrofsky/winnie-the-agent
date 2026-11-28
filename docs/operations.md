@@ -1611,7 +1611,8 @@ when its counts are complete. When the log itself starts inside the window, the
 screen gives that start time. The rate tile reads per minute up to an hour, per hour for
 a day, and per day for a week or a month, over the time the counts cover. The hourly
 counts hold at most 800 sources and 1,600 source and service pairs an hour (events past
-that still count in the totals) and take up to about 90 MiB of console memory; a busy
+that still count in the totals) and take up to about 115 MiB of console memory (the sums an answer uses keep the 5,000
+busiest sources of each day and of the window; the rest count in the totals); a busy
 sensor with a few hundred sources an hour uses under 20 MiB.
 A source marker shows its latest triage judgement. Coral triangles are malicious, amber
 diamonds suspicious, and mint circles benign. A neutral square means the source is
