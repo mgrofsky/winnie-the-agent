@@ -1525,6 +1525,8 @@ class Api:
             item[name + "_truncated"] = isinstance(value, str) and len(value) > TEXT_CAP
         if "password" in d:
             item["password"] = d["password"]
+        if d.get("site"):
+            item["site"] = d["site"]
         return item
 
     def activity(self, query: dict[str, str]) -> tuple[int, object]:
