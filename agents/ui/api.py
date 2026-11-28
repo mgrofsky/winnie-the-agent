@@ -136,7 +136,10 @@ WINDOWS = {"24h": datetime.timedelta(hours=24), "7d": datetime.timedelta(days=7)
 # The map screen (``Api.map``): its windows, the events and sources one answer carries, and
 # how far past the window start the backward scan reads (lines are not strictly in time
 # order across services).
-MAP_WINDOWS = {"5m": 300, "15m": 900, "1h": 3600}
+MAP_WINDOWS = {"5m": 300, "15m": 900, "1h": 3600, "1d": 86_400, "7d": 604_800,
+               "30d": 2_592_000}
+# ``totals.per_minute`` covers at most this many of the window's newest minutes.
+MAP_MINUTES = 60
 MAP_ITEMS = 300
 MAP_SOURCES = 200
 MAP_LOOKUPS = 2_000
@@ -1451,11 +1454,13 @@ class Api:
     def map(self, query: dict[str, str]) -> tuple[int, object]:
         """The live map: recent events with where each came from, the sensor, and counts.
 
-        Without a cursor: the newest ``MAP_ITEMS`` events of the window (``5m``, ``15m`` or
-        ``1h``), oldest first. With ``after`` and ``log_id`` (as ``activity`` hands them out):
+        Without a cursor: the newest ``MAP_ITEMS`` events of the window (``5m``, ``15m``,
+        ``1h``, ``1d``, ``7d`` or ``30d``), oldest first. With ``after`` and ``log_id`` (as ``activity`` hands them out):
         only the window's events past that offset, the newest ``MAP_ITEMS`` of them, with
         ``skipped`` counting the rest. ``sources`` and ``totals`` always cover the whole
-        window. A source is placed only when masking leaves its address as it is."""
+        window, as far back as the event index reaches: ``since`` is the window's start and
+        ``oldest`` the first indexed event's time. A source is placed only when masking
+        leaves its address as it is."""
         win = query.get("window") or "15m"
         if win not in MAP_WINDOWS:
             raise _BadQuery
@@ -1507,7 +1512,9 @@ class Api:
                 f.close()
         newest = entries[-1][activity.OFF] if entries else None
         return 200, {"items": items, "skipped": len(fresh) - len(shown), "newest": newest,
-                     "log_id": log_id, "window": win,
+                     "log_id": log_id, "window": win, "since": _iso_ts(since),
+                     "oldest": _iso_ts(next((e[activity.TS] for e in entries
+                                             if e[activity.TS] is not None), None)),
                      "located": bool(getattr(self.geo, "enabled", self.geo is not None)),
                      "sources": self._map_sources(window, mask, where, judged),
                      "totals": self._map_totals(window, mask, where, since, now),
@@ -1592,7 +1599,7 @@ class Api:
     def _map_totals(self, window: list, mask, where, since: float, now: float) -> dict:
         services, countries = activity.TopCounter(), activity.TopCounter()
         minutes: dict[int, int] = {}
-        start = int(since // 60)
+        start = max(int(since // 60), int(now // 60) - MAP_MINUTES + 1)
         for e in window:
             services.add(e[activity.SERVICE])
             country = where(e[activity.SRC])[2]

@@ -1578,7 +1578,11 @@ before: it gathers commands from many connections and has no single sequence to 
 
 ### Map
 
-The Map screen (key `8`) shows the last 5 minutes, 15 minutes or hour of the event log.
+The Map screen (key `8`) shows the last 5 minutes, 15 minutes, hour, day, week or month
+of the event log. Day, Week and Month reach as far back as the console's event index
+(`[ui] activity_entries`); when the record starts inside the window, the screen gives its
+start time. The rate tile reads per minute up to an hour, per hour for a day, and per day
+for a week or a month.
 A source marker shows its latest triage judgement. Coral triangles are malicious, amber
 diamonds suspicious, and mint circles benign. A neutral marker means the source is
 untriaged. Brightness shows how recently the sensor heard from that source. Older markers

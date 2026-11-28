@@ -70,6 +70,26 @@ def test_each_window_holds_only_its_own_events(tree, win, seconds):
                for i in body["items"])
 
 
+@pytest.mark.parametrize("win,days", [("1d", 1), ("7d", 7), ("30d", 30)])
+def test_day_week_and_month_windows(tree, win, days):
+    span = datetime.timedelta(days=days)
+    old = map_lines(tree.now - span - datetime.timedelta(minutes=10), 5, seed=1)
+    inside = map_lines(tree.now - span + datetime.timedelta(minutes=10), 5, seed=2)
+    api = make(tree, old + inside)
+    base = get(api, window="1h")["totals"]["events"]
+    body = get(api, window=win)
+    assert body["window"] == win and body["since"] == (tree.now - span).isoformat()[:19] + "+00:00"
+    times = [i["time"] for i in body["items"]]
+    assert times == sorted(times) and all(t >= body["since"][:19] for t in times)
+    # The five events just inside the window count; the five just outside it do not.
+    older = [t for t in times if t < (tree.now - span + datetime.timedelta(minutes=11)).isoformat()[:19]]
+    assert len(older) == 5 and body["totals"]["events"] >= base + 5
+    assert sum(s["events"] for s in body["sources"]) == body["totals"]["events"]
+    # The per-minute counts stay one hour long, and the index's first event is named.
+    assert len(body["totals"]["per_minute"]) == api_mod.MAP_MINUTES
+    assert body["oldest"] == get(api, window="5m")["oldest"] is not None
+
+
 def test_delta_by_cursor_returns_only_newer_events(tree):
     api = make(tree)
     first = get(api)
@@ -89,7 +109,7 @@ def test_a_cursor_from_another_log_is_refused(tree):
     assert status == 409
 
 
-@pytest.mark.parametrize("query", [{"window": "1d"}, {"window": "<b>"}, {"after": "x"},
+@pytest.mark.parametrize("query", [{"window": "2d"}, {"window": "<b>"}, {"after": "x"},
                                    {"after": "-1"}])
 def test_bad_queries_are_400(tree, query):
     status, body = make(tree).get("/api/map", query)

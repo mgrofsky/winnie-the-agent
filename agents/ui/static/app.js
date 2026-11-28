@@ -3669,10 +3669,17 @@
   const REGION_NAMES = typeof Intl.DisplayNames === "function" ? new Intl.DisplayNames(undefined, { type: "region" }) : null;
   const MAP_TOP = 84;
   const MAP_BOTTOM = -58;
-  const MAP_WINDOWS = [["5m", "5 min"], ["15m", "15 min"], ["1h", "1 hour"]];
-  const MAP_WINDOW_TEXT = { "5m": "5 minutes", "15m": "15 minutes", "1h": "hour" };
-  const MAP_WINDOW_MS = { "5m": 300000, "15m": 900000, "1h": 3600000 };
-  const MAP_AGE_MINUTES = { "5m": [1, 3], "15m": [2, 5], "1h": [10, 30] };
+  const MAP_WINDOWS = [["5m", "5 min"], ["15m", "15 min"], ["1h", "1 hour"], ["1d", "Day"], ["7d", "Week"],
+    ["30d", "Month"]];
+  const MAP_WINDOW_TEXT = { "5m": "5 minutes", "15m": "15 minutes", "1h": "hour", "1d": "day", "7d": "week",
+    "30d": "month" };
+  const MAP_WINDOW_MS = { "5m": 300000, "15m": 900000, "1h": 3600000, "1d": 86400000, "7d": 604800000,
+    "30d": 2592000000 };
+  const MAP_AGE_MINUTES = { "5m": [1, 3], "15m": [2, 5], "1h": [10, 30], "1d": [60, 360], "7d": [1440, 4320],
+    "30d": [4320, 14400] };
+  // The rate tile of the investigation view: its label and the length it divides the window by.
+  const MAP_RATE = { "5m": ["Per minute", 60000], "15m": ["Per minute", 60000], "1h": ["Per minute", 60000],
+    "1d": ["Per hour", 3600000], "7d": ["Per day", 86400000], "30d": ["Per day", 86400000] };
   const MAP_JUDGEMENT_VAR = { BENIGN: "--benign", SUSPICIOUS: "--suspicious", MALICIOUS: "--malicious" };
   // Motion: a new event makes one distinct trip, and every event in the window then loops from
   // its source to the sensor until it leaves the window. One dot stands for each source and
@@ -4135,6 +4142,11 @@
     if (d.located === false) {
       setKids(m.note, el("p", { cls: "muted", text: "Location data unavailable. Sources appear in the unlocated lane." }));
     }
+    const opens = parseTime(d.since), recorded = parseTime(d.oldest);
+    if (opens && recorded && recorded > opens && m.mode !== "preview") {
+      m.note.append(el("p", "muted", "Events on record start ", timeNode(d.oldest),
+        ", inside the last " + MAP_WINDOW_TEXT[m.win] + "."));
+    }
     m.totals = totals;
     const total = Number(totals.events) || 0;
     const located = [...m.sources.values()].filter((s) => s.lat !== null).length;
@@ -4180,6 +4192,14 @@
         group.t = Math.max(group.t, e.t);
       }
     }
+    // A source of the window whose events are older than the newest ones kept still loops,
+    // at the age of its last event.
+    const looping = new Set([...groups.values()].map((group) => group.src));
+    for (const s of m.sources.values()) {
+      if (!s.last || !s.service || looping.has(s.src)) continue;
+      const key = loopKey(s.src, s.service);
+      groups.set(key, { key, src: s.src, service: s.service, t: s.last.getTime(), count: s.events });
+    }
     m.loops = [...groups.values()].sort((a, b) => b.t - a.t);
     for (const key of m.laps.keys()) {
       if (!groups.has(key)) m.laps.delete(key);
@@ -4190,13 +4210,18 @@
       .slice(0, m.mode === "preview" ? 6 : 20);
   }
 
+  function ageText(minutes) {
+    return minutes < 60 ? minutes + "m" : minutes < 1440 ? minutes / 60 + "h" : minutes / 1440 + "d";
+  }
+
   function drawReadingKey(m) {
     const [first, second] = MAP_AGE_MINUTES[m.win];
     setKids(m.key, el("span", { cls: "map-key-malicious", text: "▲ Malicious" }),
       el("span", { cls: "map-key-suspicious", text: "◆ Suspicious" }),
       el("span", { cls: "map-key-benign", text: "● Benign" }),
       el("span", { cls: "map-key-unknown", text: "□ Untriaged" }),
-      el("span", { cls: "muted", text: "Age · Bright < " + first + "m · Medium < " + second + "m · Faded thereafter" }));
+      el("span", { cls: "muted", text: "Age · Bright < " + ageText(first) + " · Medium < " + ageText(second) +
+        " · Faded thereafter" }));
   }
 
   function drawServices(m) {
@@ -4230,7 +4255,8 @@
     const metrics = [tile("Events in the last " + MAP_WINDOW_TEXT[m.win], num(total)),
       tile("Sources shown", num(m.sources.size)), tile("Services shown", num(nServices))];
     if (m.mode === "full") {
-      metrics.splice(1, 0, tile("Per minute", (total / (MAP_WINDOW_MS[m.win] / 60000)).toFixed(1)));
+      const [rate, unit] = MAP_RATE[m.win];
+      metrics.splice(1, 0, tile(rate, (total / (MAP_WINDOW_MS[m.win] / unit)).toFixed(1)));
       m.flyingNode = el("div", { cls: "tile-value", text: "0" });
       metrics.push(el("div", "tile", el("div", { cls: "tile-label", text: "In flight" }), m.flyingNode));
     }
