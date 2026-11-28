@@ -110,7 +110,7 @@ from agents.triage import (
     with_geo,
 )
 from agents.tuner import history as tuner_history
-from agents.ui import activity, logindex
+from agents.ui import activity, logindex, rollup
 from agents.ui.activity import EventIndex
 from agents.ui.logindex import DEFAULT_MAX_SESSIONS, RangeTooLarge, SessionIndex
 from scenarios.loader import load_overlay
@@ -146,7 +146,10 @@ MAP_MINUTES = 60
 MAP_ITEMS = 300
 MAP_SOURCES = 200
 MAP_LOOKUPS = 2_000
-MAP_SLACK_SECONDS = 300
+MAP_SLACK_SECONDS = rollup.SLACK_SECONDS
+# Windows whose sources and totals come from the hourly rollup (``rollup.HourlyRollup``)
+# rather than the event index alone.
+MAP_LONG = {"1d", "7d", "30d"}
 MAP_LABEL_MAX = 64
 # Where the sensor is drawn without ``[ui] map_home``: open sea in the South Atlantic.
 MAP_HOME_DEFAULT = (-10.0, -25.0)
@@ -897,7 +900,9 @@ class Api:
         self.index = SessionIndex(p.log, max_sessions=self.limits.index_sessions,
                                   min_interval=self.cache_seconds, clock=self.clock)
         self.events = EventIndex(p.log, max_entries=self.limits.activity_entries,
-                                 min_interval=self.cache_seconds, clock=self.clock)
+                                 min_interval=self.cache_seconds, clock=self.clock,
+                                 history=rollup.HourlyRollup(
+                                     now=lambda: self.now().timestamp()))
         self._facets_lock = threading.Lock()
         self._facets: tuple[object, dict] = (None, {})
         self._alarm_lock = threading.Lock()
@@ -1600,10 +1605,20 @@ class Api:
         Without a cursor: the newest ``MAP_ITEMS`` events of the window (``5m``, ``15m``,
         ``1h``, ``1d``, ``7d`` or ``30d``), oldest first. With ``after`` and ``log_id`` (as ``activity`` hands them out):
         only the window's events past that offset, the newest ``MAP_ITEMS`` of them, with
-        ``skipped`` counting the rest. ``sources`` and ``totals`` always cover the whole
-        window, as far back as the event index reaches: ``since`` is the window's start and
-        ``oldest`` the first indexed event's time. A source is placed only when masking
-        leaves its address as it is."""
+        ``skipped`` counting the rest. ``since`` is the window's start.
+
+        ``sources`` and ``totals`` cover the window as far back as the log is counted, and
+        ``history.covered_since`` says from when: the counts hold every event from then to
+        now. Up to an hour they come from the event index. Day, week and month add up the
+        hourly rollup's whole hours; the window's first, partial hour is counted from the
+        event index when the index reaches back to the window's start, and otherwise left
+        out, with ``covered_since`` at the next whole hour. When the record starts inside
+        the window (the log's first event, or for the short windows the index's first),
+        ``covered_since`` is that time and ``history.record_start`` is true.
+        ``history.loading`` is true while the rollup is still reading older log and the
+        counts start after the window does.
+        ``totals.per_minute`` and the items always come from the index. A source is placed
+        only when masking leaves its address as it is."""
         win = query.get("window") or "15m"
         if win not in MAP_WINDOWS:
             raise _BadQuery
@@ -1655,13 +1670,15 @@ class Api:
             if f is not None:
                 f.close()
         newest = entries[-1][activity.OFF] if entries else None
+        counts, covered, record, loading = self._map_counts(win, window, entries, info, since,
+                                                            now)
         return 200, {"items": items, "skipped": len(fresh) - len(shown), "newest": newest,
                      "log_id": log_id, "window": win, "since": _iso_ts(since),
-                     "oldest": _iso_ts(next((e[activity.TS] for e in entries
-                                             if e[activity.TS] is not None), None)),
+                     "history": {"covered_since": _iso_ts(covered), "record_start": record,
+                                 "loading": loading},
                      "located": bool(getattr(self.geo, "enabled", self.geo is not None)),
-                     "sources": self._map_sources(window, mask, where, judged, frameworks),
-                     "totals": self._map_totals(window, mask, where, since, now),
+                     "sources": self._map_sources(counts, mask, where, judged, frameworks),
+                     "totals": self._map_totals(counts, window, mask, where, since, now),
                      "sensor": {"name": self.sensor, "label": self.map_label or self.sensor,
                                 "point": list(self.map_home or MAP_HOME_DEFAULT),
                                 "placed": self.map_home is not None}}
@@ -1731,42 +1748,87 @@ class Api:
             item["summary"] = activity.summary(e[activity.KIND], user, e[activity.OK], d)
         return item
 
-    def _map_sources(self, window: list, mask, where, judged: dict,
+    def _map_counts(self, win: str, window: list, entries: list, info: dict, since: float,
+                    now: float) -> tuple:
+        """(``rollup.Counts`` of the window, the time from which they hold every event,
+        whether that time is where the record starts, whether the rollup is still loading
+        older log) under the rule in ``map``."""
+        # The index holds every event from its first one on (plus the slack for lines out
+        # of order) or, when it starts at the start of the log, every event.
+        first = next((e[activity.TS] for e in entries if e[activity.TS] is not None), None)
+        if not info["older_outside"]:
+            indexed = -math.inf
+        else:
+            indexed = first + MAP_SLACK_SECONDS if first is not None else now
+        history = self.events.history_coverage() if win in MAP_LONG else None
+        if history is None:
+            # Up to an hour: every event the index holds in the window, from its first.
+            counts = rollup.Counts()
+            for e in window:
+                counts.add_event(e[activity.TS], e[activity.SRC], e[activity.SERVICE])
+            covered = since if first is None else max(since, first)
+            return counts, min(now, covered), covered > since, False
+        complete, _, log_first = history
+        complete = min(complete, now)
+        hour = rollup.HOUR
+        first_whole = math.ceil(since / hour)
+        if indexed <= since:
+            first_hour, covered = first_whole, since
+        else:
+            first_hour = max(first_whole, math.ceil(complete / hour)) \
+                if complete > -math.inf else first_whole
+            covered = first_hour * hour
+        counts, _, loading = self.events.history_counts(first_hour)
+        if indexed <= since:
+            edge = first_whole * hour
+            for e in window:
+                if e[activity.TS] < edge:
+                    counts.add_event(e[activity.TS], e[activity.SRC], e[activity.SERVICE])
+        # A log that starts inside the window: the counts reach back to its first event.
+        if log_first is None and not info["older_outside"]:
+            log_first = first
+        record = log_first is not None and log_first > covered
+        if record:
+            covered = log_first
+        covered = min(now, covered)
+        return counts, covered, record, loading and covered > since
+
+    def _map_sources(self, counts: "rollup.Counts", mask, where, judged: dict,
                      frameworks: dict) -> list[dict]:
-        counts = activity.TopCounter()
-        last: dict[str, tuple] = {}
-        for e in window:
-            if e[activity.SRC] is not None:
-                counts.add(e[activity.SRC])
-                last[e[activity.SRC]] = e
+        top = sorted(counts.sources.items(), key=lambda kv: (-kv[1][0], kv[0]))[:MAP_SOURCES]
         out = []
-        for src, n in counts.top(MAP_SOURCES):
+        for src, (n, last, service) in top:
             point, place, country = where(src)
-            e = last.get(src)
             item = {"src": mask(src), "events": n, "point": point, "place": place,
-                    "country": country,
-                    "service": mask(e[activity.SERVICE]) if e is not None else None,
-                    "last": _iso_ts(e[activity.TS]) if e is not None else None}
+                    "country": country, "service": mask(service), "last": _iso_ts(last)}
             if src in judged:
                 item["judgement"] = judged[src]
             _framed(item, src, frameworks, mask)
             out.append(item)
         return out
 
-    def _map_totals(self, window: list, mask, where, since: float, now: float) -> dict:
-        services, countries = activity.TopCounter(), activity.TopCounter()
+    def _map_totals(self, counts: "rollup.Counts", window: list, mask, where, since: float,
+                    now: float) -> dict:
+        """Events, services and countries of ``counts`` (a source's country looked up
+        busiest first, so ``MAP_LOOKUPS`` covers the most events), and the newest
+        ``MAP_MINUTES`` minutes of the window from the index."""
+        countries: dict[str, int] = {}
+        if counts.unattributed:
+            countries["unknown"] = counts.unattributed
+        for src, (n, _, _) in sorted(counts.sources.items(), key=lambda kv: -kv[1][0]):
+            country = where(src)[2] or "unknown"
+            countries[country] = countries.get(country, 0) + n
         minutes: dict[int, int] = {}
         start = max(int(since // 60), int(now // 60) - MAP_MINUTES + 1)
         for e in window:
-            services.add(e[activity.SERVICE])
-            country = where(e[activity.SRC])[2]
-            countries.add(country or "unknown")
             m = int(e[activity.TS] // 60)
             if m >= start:
                 minutes[m] = minutes.get(m, 0) + 1
-        return {"events": len(window),
-                "services": {mask(k): n for k, n in services.top(activity.TOP_SERVICES)},
-                "countries": dict(countries.top(activity.TOP_SOURCES)),
+        services = sorted(counts.services.items(), key=lambda kv: (-kv[1], kv[0]))
+        top_countries = sorted(countries.items(), key=lambda kv: (-kv[1], kv[0]))
+        return {"events": counts.total,
+                "services": {mask(k): n for k, n in services[:activity.TOP_SERVICES]},
+                "countries": dict(top_countries[:activity.TOP_SOURCES]),
                 "per_minute": [{"minute": _iso_ts(m * 60), "events": minutes.get(m, 0)}
                                for m in range(start, int(now // 60) + 1)]}
 

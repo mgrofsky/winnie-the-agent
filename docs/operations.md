@@ -1600,10 +1600,19 @@ before: it gathers commands from many connections and has no single sequence to 
 ### Map
 
 The Map screen (key `8`) shows the last 5 minutes, 15 minutes, hour, day, week or month
-of the event log. Day, Week and Month reach as far back as the console's event index
-(`[ui] activity_entries`); when the record starts inside the window, the screen gives its
-start time. The rate tile reads per minute up to an hour, per hour for a day, and per day
-for a week or a month.
+of the event log. The shorter windows come from the console's event index
+(`[ui] activity_entries`). Day, Week and Month count sources and events from hourly
+counts the console keeps for the last 30 days of the current log file: whole hours, plus
+the window's first partial hour when the event index reaches back that far. After a
+console restart these counts rebuild in the background, reading up to 8 MiB of older log
+each time the event index refreshes (every few seconds while Overview, Activity or Map is
+open); until they reach the window's start, the screen says history is loading and from
+when its counts are complete. When the log itself starts inside the window, the
+screen gives that start time. The rate tile reads per minute up to an hour, per hour for
+a day, and per day for a week or a month, over the time the counts cover. The hourly
+counts hold at most 800 sources and 1,600 source and service pairs an hour (events past
+that still count in the totals) and take up to about 90 MiB of console memory; a busy
+sensor with a few hundred sources an hour uses under 20 MiB.
 A source marker shows its latest triage judgement. Coral triangles are malicious, amber
 diamonds suspicious, and mint circles benign. A neutral square means the source is
 untriaged. Markers are all one size. The line from a source to the sensor and the dots on

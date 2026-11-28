@@ -5,6 +5,7 @@ port, judgements from triage records, the sensor's place, and the counts."""
 import dataclasses
 import datetime
 import json
+import math
 
 import pytest
 
@@ -85,9 +86,11 @@ def test_day_week_and_month_windows(tree, win, days):
     older = [t for t in times if t < (tree.now - span + datetime.timedelta(minutes=11)).isoformat()[:19]]
     assert len(older) == 5 and body["totals"]["events"] >= base + 5
     assert sum(s["events"] for s in body["sources"]) == body["totals"]["events"]
-    # The per-minute counts stay one hour long, and the index's first event is named.
+    # The per-minute counts stay one hour long. The index holds the whole log, so the
+    # counts cover the whole window, the first partial hour included.
     assert len(body["totals"]["per_minute"]) == api_mod.MAP_MINUTES
-    assert body["oldest"] == get(api, window="5m")["oldest"] is not None
+    assert body["history"] == {"covered_since": body["since"], "record_start": False,
+                               "loading": False}
 
 
 def test_delta_by_cursor_returns_only_newer_events(tree):
@@ -297,3 +300,179 @@ def test_a_source_whose_newest_record_matched_a_framework_carries_it(tree):
     _framework_record(tree, "198.51.100.7", 0, framework="")
     sources = {s["src"]: s for s in get(api)["sources"]}
     assert "frameworks" not in sources["198.51.100.7"]
+
+
+# ---- day, week and month from the hourly rollup --------------------------------------------
+
+def month_lines(tree, days: int = 31, per_hour: int = 3) -> list[dict]:
+    """Map lines through every hour of the last ``days`` days, in time order, none after
+    the tree's ``now``."""
+    start = tree.now - datetime.timedelta(days=days)
+    out = []
+    for h in range(days * 24):
+        out += map_lines(start + datetime.timedelta(hours=h), per_hour,
+                         step=3600 / per_hour, seed=h)
+    return out
+
+
+def long_api(tree, lines, tail_share: int = 10, **kw):
+    """An Api whose event index starts at the last ``1/tail_share`` of the log and whose
+    rollup walks back in twentieths of it. ``lines`` replace the fixture's log, whose own
+    lines are newer than these and would be out of order by days."""
+    write_log(tree.log, lines, mode="w")
+    kw.setdefault("geo", FakeGeo())
+    api = Api(tree.api_paths(), cache_seconds=0, now=lambda: tree.now, **kw)
+    size = tree.log.stat().st_size
+    api.events.tail_bytes = size // tail_share
+    api.events.history.slice_bytes = size // 20
+    return api
+
+
+def log_counts(tree, since: float):
+    """Events and events per source in the whole log from ``since`` to now."""
+    from collections import Counter
+
+    from agents.ui.activity import classify
+    from agents.ui.logindex import iter_lines
+
+    total, per_src, now = 0, Counter(), tree.now.timestamp()
+    for _, _, rec in iter_lines(tree.log):
+        if not rec:
+            continue
+        ts, src = classify(rec)[:2]
+        if ts is not None and since <= ts <= now:
+            total += 1
+            if src:
+                per_src[src] += 1
+    return total, per_src
+
+
+def loaded(api, win):
+    for _ in range(200):
+        body = get(api, window=win)
+        if not body["history"]["loading"]:
+            return body
+    raise AssertionError("history never finished loading")
+
+
+def ts(text: str) -> float:
+    return datetime.datetime.fromisoformat(text).timestamp()
+
+
+@pytest.mark.parametrize("win", ["7d", "30d"])
+def test_week_and_month_count_events_older_than_the_index_holds(tree, win):
+    api = long_api(tree, month_lines(tree))
+    first = get(api, window=win)
+    since = ts(first["since"])
+    # The index holds about three days: the rest is still loading.
+    assert first["history"]["loading"] is True
+    covered = ts(first["history"]["covered_since"])
+    assert since < covered < tree.now.timestamp() and covered % 3600 == 0
+    assert first["totals"]["events"] == log_counts(tree, covered)[0]
+    index_events = len(api.events.snapshot()[0])
+    body = loaded(api, win)
+    # Whole hours from the first one inside the window; the partial hour before it is not
+    # in the index, so it is left out and the counts say so.
+    whole = math.ceil(since / 3600) * 3600
+    assert body["history"] == {"covered_since": api_mod._iso_ts(whole), "record_start": False,
+                               "loading": False}
+    total, per_src = log_counts(tree, whole)
+    assert body["totals"]["events"] == total > index_events
+    assert {s["src"]: s["events"] for s in body["sources"]} == dict(per_src)
+    assert sum(body["totals"]["countries"].values()) <= total   # the ten busiest
+    assert sum(body["totals"]["services"].values()) == total
+
+
+def test_a_day_inside_the_index_counts_its_first_partial_hour(tree):
+    api = long_api(tree, month_lines(tree))
+    body = get(api, window="1d")
+    since = ts(body["since"])
+    # The index reaches back past the day's start, so the count is exact to the event.
+    assert body["history"] == {"covered_since": body["since"], "record_start": False,
+                               "loading": False}
+    total, per_src = log_counts(tree, since)
+    assert body["totals"]["events"] == total
+    assert {s["src"]: s["events"] for s in body["sources"]} == dict(per_src)
+
+
+def test_a_month_with_the_whole_log_indexed_is_exact(tree):
+    api = long_api(tree, month_lines(tree, days=31, per_hour=1), tail_share=1)
+    api.events.tail_bytes = None
+    body = get(api, window="30d")
+    assert body["history"] == {"covered_since": body["since"], "record_start": False,
+                               "loading": False}
+    assert body["totals"]["events"] == log_counts(tree, ts(body["since"]))[0]
+
+
+def test_rollup_sources_are_masked_placed_and_judged_as_index_sources(tree):
+    places = dict(MAP_PLACES)
+    places[HONEYTOKEN_VALUE] = ("DE", "Germany", "Berlin", (52.5, 13.4))
+    old = tree.now - datetime.timedelta(days=12)
+    lines = month_lines(tree, per_hour=1)
+    lines.insert(len(lines) // 3, {
+        "timestamp": old.isoformat(), "src_ip": HONEYTOKEN_VALUE, "dst_port": 23,
+        "sensor_protocol": "telnet", "event": "connection", "message": "connection",
+        "task_name": "telnet-1"})
+    api = long_api(tree, lines, geo=FakeGeo(places))
+    body = loaded(api, "30d")
+    assert HONEYTOKEN_VALUE not in json.dumps(body)
+    masked = [s for s in body["sources"] if s["src"] not in MAP_PLACES
+              and s["src"] != "192.0.2.99"]
+    assert len(masked) == 1 and masked[0]["point"] is None and masked[0]["country"] is None
+    assert masked[0]["events"] == 1 and masked[0]["last"] == api_mod._iso_ts(old.timestamp())
+    by_src = {s["src"]: s for s in body["sources"]}
+    cc, country, city, point = MAP_PLACES["198.51.100.21"]
+    assert by_src["198.51.100.21"]["point"] == list(point)
+    assert by_src["198.51.100.21"]["judgement"] == "MALICIOUS"
+
+
+def test_short_windows_name_where_the_index_starts(tree):
+    # The index holds under an hour: the hour's counts start at its first event.
+    api = long_api(tree, month_lines(tree, days=2, per_hour=30), tail_share=64)
+    body = get(api, window="1h")
+    first = next(e[2] for e in api.events.snapshot()[0] if e[2] is not None)
+    assert first > ts(body["since"])
+    assert body["history"] == {"covered_since": api_mod._iso_ts(first), "record_start": True,
+                               "loading": False}
+    assert body["totals"]["events"] == log_counts(tree, first)[0]
+
+
+def test_a_month_over_lines_without_times_answers_with_nothing_counted(tree):
+    lines = [{"src_ip": "198.51.100.7", "sensor_protocol": "telnet", "event": "connection",
+              "pad": "x" * 200} for _ in range(400)]
+    api = long_api(tree, lines)
+    body = get(api, window="30d")
+    assert body["totals"]["events"] == 0 and body["sources"] == []
+    assert body["history"]["covered_since"] is not None
+
+
+@pytest.mark.parametrize("tail_share", [10, 1])
+def test_a_log_younger_than_the_window_counts_from_its_first_event(tree, tail_share):
+    # The log starts 36 hours back: the week's counts, and its rate, run from there.
+    lines = month_lines(tree, days=2, per_hour=6)[12 * 6:]
+    api = long_api(tree, lines, tail_share=tail_share)
+    if tail_share == 1:
+        api.events.tail_bytes = None
+    body = loaded(api, "7d")
+    start = ts(lines[0]["timestamp"])
+    assert body["history"] == {"covered_since": api_mod._iso_ts(start), "record_start": True,
+                               "loading": False}
+    assert body["totals"]["events"] == len(lines) == log_counts(tree, start)[0]
+
+
+def test_an_hour_over_a_ten_minute_old_log_counts_from_its_first_event(tree):
+    lines = map_lines(tree.now - datetime.timedelta(minutes=10), 20, step=25)
+    api = long_api(tree, lines, tail_share=1)
+    api.events.tail_bytes = None
+    body = get(api, window="1h")
+    assert body["history"] == {"covered_since": api_mod._iso_ts(ts(lines[0]["timestamp"])),
+                               "record_start": True, "loading": False}
+
+
+def test_a_month_past_its_loading_names_no_record_start(tree):
+    # A log longer than the window: the counts start at the first whole hour, which is not
+    # where the record starts, so the screen has no start to name.
+    api = long_api(tree, month_lines(tree, days=33, per_hour=1))
+    body = loaded(api, "30d")
+    assert body["history"]["record_start"] is False and body["history"]["loading"] is False
+    assert ts(body["history"]["covered_since"]) - ts(body["since"]) < 3600

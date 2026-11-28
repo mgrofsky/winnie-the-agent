@@ -414,16 +414,21 @@ def test_map_day_week_and_month_windows(signed_in, lab):
         # Sources of a long window with no recent event: each still loops from its last event.
         for i, source in enumerate(data["sources"]):
             source["last"] = (now - datetime.timedelta(hours=5 * days + i)).isoformat()
-        data["since"] = (now - datetime.timedelta(days=days or 1)).isoformat()
-        data["oldest"] = (now - datetime.timedelta(days=3)).isoformat()
+        since = now - datetime.timedelta(days=days or 1)
+        data["since"] = since.isoformat()
+        # The record starts three days back: the whole day, part of the week and the month.
+        start = now - datetime.timedelta(days=3)
+        data["history"] = {"covered_since": max(since, start).isoformat(),
+                           "record_start": start > since, "loading": False}
         route.fulfill(status=200, content_type="application/json", body=json.dumps(data))
 
     page.route("**/api/map?*", answer)
     page.goto(f"{lab.base_url}/#/map")
     tiles = page.locator(".map-counters .tile")
+    # The rate divides by the three days counted, not the whole week or month.
     for name, key, text, rate, value in (("Day", "1d", "day", "Per hour", "10.0"),
-                                         ("Week", "7d", "week", "Per day", "240.0"),
-                                         ("Month", "30d", "month", "Per day", "240.0")):
+                                         ("Week", "7d", "week", "Per day", "560.0"),
+                                         ("Month", "30d", "month", "Per day", "2400.0")):
         page.get_by_role("button", name=name, exact=True).click()
         expect(tiles.first).to_contain_text("Events in the last " + text)
         expect(tiles.nth(1)).to_contain_text(rate)
@@ -433,6 +438,41 @@ def test_map_day_week_and_month_windows(signed_in, lab):
     # The record starts three days back: inside the week and the month, and said so.
     expect(page.get_by_text("Events on record start")).to_contain_text("inside the last month")
     expect(page.get_by_text("Bright < 3d")).to_be_visible()
+    assert seen.problems() == []
+
+
+def test_map_rate_divides_by_the_time_counted_while_history_loads(signed_in, lab):
+    page, seen = signed_in
+    now = datetime.datetime.now(datetime.timezone.utc)
+    state = {"loading": True, "record_start": False}
+
+    def answer(route):
+        # A week window whose counts reach back only 36 hours: 1,800 events there.
+        data = map_answer(1_800, ["198.51.100.7", "198.51.100.8"])
+        data["window"] = "7d"
+        data["since"] = (now - datetime.timedelta(days=7)).isoformat()
+        data["history"] = {"covered_since": (now - datetime.timedelta(hours=36)).isoformat(),
+                           "record_start": state["record_start"], "loading": state["loading"]}
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(data))
+
+    page.route("**/api/map?*", answer)
+    page.goto(f"{lab.base_url}/#/map")
+    page.get_by_role("button", name="Week", exact=True).click()
+    tiles = page.locator(".map-counters .tile")
+    expect(tiles.nth(1)).to_contain_text("Per day")
+    # 1,800 events in a day and a half: 1,200 a day, not 1,800 over seven days (257.1).
+    expect(tiles.nth(1)).to_contain_text("1200.0")
+    expect(page.get_by_text("History is loading. Counts are complete since")).to_be_visible()
+    expect(page.get_by_text("Events on record start")).to_have_count(0)
+    # Loaded, the counts start where the record does: the note names it.
+    state.update(loading=False, record_start=True)
+    expect(page.get_by_text("Events on record start")).to_contain_text("inside the last week",
+                                                                       timeout=15_000)
+    expect(page.get_by_text("History is loading")).to_have_count(0)
+    expect(tiles.nth(1)).to_contain_text("1200.0")
+    # Counts that start at an hour's edge, not the record's start, name no start.
+    state.update(record_start=False)
+    expect(page.get_by_text("Events on record start")).to_have_count(0, timeout=15_000)
     assert seen.problems() == []
 
 

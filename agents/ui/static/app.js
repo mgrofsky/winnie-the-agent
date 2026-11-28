@@ -4272,10 +4272,19 @@
     if (d.located === false) {
       setKids(m.note, el("p", { cls: "muted", text: "Location data unavailable. Sources appear in the unlocated lane." }));
     }
-    const opens = parseTime(d.since), recorded = parseTime(d.oldest);
-    if (opens && recorded && recorded > opens && m.mode !== "preview") {
-      m.note.append(el("p", "muted", "Events on record start ", timeNode(d.oldest),
-        ", inside the last " + MAP_WINDOW_TEXT[m.win] + "."));
+    // The counts hold every event from history.covered_since to the end of the window; the
+    // rate divides by that span.
+    const history = obj(d.history), opens = parseTime(d.since), covered = parseTime(history.covered_since);
+    const windowMs = MAP_WINDOW_MS[m.win];
+    m.span = opens && covered ? windowMs - Math.max(0, covered.getTime() - opens.getTime()) : windowMs;
+    if (covered && m.mode !== "preview") {
+      if (history.loading === true) {
+        m.note.append(el("p", "muted", "History is loading. Counts are complete since ",
+          timeNode(history.covered_since), "."));
+      } else if (history.record_start === true && opens && covered > opens) {
+        m.note.append(el("p", "muted", "Events on record start ", timeNode(history.covered_since),
+          ", inside the last " + MAP_WINDOW_TEXT[m.win] + "."));
+      }
     }
     m.totals = totals;
     const total = Number(totals.events) || 0;
@@ -4435,7 +4444,8 @@
       tile("Services shown", num(nServices))];
     if (m.mode === "full") {
       const [rate, unit] = MAP_RATE[m.win];
-      metrics.splice(1, 0, tile(rate, (total / (MAP_WINDOW_MS[m.win] / unit)).toFixed(1)));
+      const span = Math.max(60000, Number.isFinite(m.span) ? m.span : MAP_WINDOW_MS[m.win]);
+      metrics.splice(1, 0, tile(rate, (total / (span / unit)).toFixed(1)));
       m.flyingNode = el("div", { cls: "tile-value", text: "0" });
       metrics.push(el("div", "tile", el("div", { cls: "tile-label", text: "In flight" }), m.flyingNode));
     }
