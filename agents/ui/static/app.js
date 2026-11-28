@@ -4353,6 +4353,11 @@
   // The framework names on the map now; the toggle and the reading key follow them. With
   // none left the toggle hides and turns off, so the map is never left empty by it.
   function syncFrameworks(m) {
+    // A source that gained or lost a match gets its feed rows drawn again.
+    const marked = [...m.sources.values()].filter((s) => s.frameworks.length)
+      .map((s) => s.src + " " + s.frameworks.join(",")).sort().join("|");
+    if (m.fwMarked !== undefined && marked !== m.fwMarked && m.list) drawFeed(m);
+    m.fwMarked = marked;
     const names = [...new Set([...m.sources.values()].flatMap((s) => s.frameworks))].sort();
     const key = names.join(",");
     if (m.frameworks !== null && key === m.frameworks.join(",")) return;
@@ -4468,10 +4473,12 @@
     return REGION_NAMES?.of(code) || code;
   }
 
-  // The frameworks of an event's source: from the event, or from its source on the map.
+  // The frameworks of an event's source: from its source on the map, which every poll
+  // refreshes, or from the event while the source is not listed.
   function feedFrameworks(m, it) {
-    const own = arr(it.frameworks).filter((f) => typeof f === "string" && FRAMEWORK_RE.test(f));
-    return own.length ? own.slice(0, 3) : m.sources.get(str(it.src))?.frameworks || [];
+    const source = m.sources.get(str(it.src));
+    if (source) return source.frameworks;
+    return arr(it.frameworks).filter((f) => typeof f === "string" && FRAMEWORK_RE.test(f)).slice(0, 3);
   }
 
   function mapFeedRow(m, it) {

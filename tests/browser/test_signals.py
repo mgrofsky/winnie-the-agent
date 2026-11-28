@@ -4,6 +4,7 @@ text."""
 
 from __future__ import annotations
 
+import json
 import re
 
 import pytest
@@ -177,6 +178,31 @@ def test_the_map_marks_framework_sources_and_can_show_only_them(signed_in, lab):
     details.get_by_role("link", name=re.compile("Records with ARTEX indicators")).click()
     expect(page.get_by_role("heading", level=1)).to_have_text("Records")
     assert "framework=ARTEX" in page.url
+    assert seen.problems() == []
+
+
+def test_a_feed_row_follows_its_source_when_the_match_goes(signed_in, lab):
+    page, seen = signed_in
+    first = framework_map(lab)
+    first["sources"][2].update(frameworks=["ARTEX"], last=lab.tree.now.isoformat())
+    later = json.loads(json.dumps(first))
+    later["items"] = []
+    del later["sources"][0]["frameworks"]             # a newer record no longer matches
+
+    def answer(route):
+        route.fulfill(json=later if "after=" in route.request.url else first)
+
+    page.route("**/api/map?*", answer)
+    open_section(page, lab.base_url, "#/map")
+    feed = page.get_by_role("list", name="Events, newest first")
+    row = feed.locator("li").filter(has_text="198.51.100.7")
+    expect(row.locator(".badge.fw")).to_have_count(1)
+    # The next poll: the row's badge goes, and the toggle (still there for another source)
+    # hides the row with its marker.
+    expect(row.locator(".badge.fw")).to_have_count(0, timeout=12000)
+    page.get_by_role("button", name="ARTEX only").click()
+    expect(feed.locator("li")).to_have_count(1)
+    expect(feed).to_contain_text("198.51.100.20")
     assert seen.problems() == []
 
 
