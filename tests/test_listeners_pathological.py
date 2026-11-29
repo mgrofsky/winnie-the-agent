@@ -443,6 +443,50 @@ async def test_http_deception_scenario_survives_pathological_input(tmp_path):
         <= {"bearer"}
 
 
+# ---- HTTP Connection header: the close flag ---------------------------------------------
+
+async def test_http_connection_header_survives_pathological_values(tmp_path):
+    ctx, servers, port = await _start("http", tmp_path)
+
+    def with_conn(*values: bytes) -> bytes:
+        return b"GET / HTTP/1.1\r\nHost: x\r\n" + b"".join(
+            b"Connection: " + v + b"\r\n" for v in values) + b"\r\n"
+
+    payloads = [
+        with_conn(b"keep-alive, " * 1300),                     # thousands of tokens, no close
+        with_conn(b"," * 15_000 + b"close"),                   # the token at the far end
+        with_conn(b"a," * 7_000 + b" CLOSE "),
+        with_conn(b"clo\x00se, keep-alive\x07, \x1bclose\x7f"),  # control bytes: no token
+        with_conn(*[b"keep-alive"] * 48 + [b"close"]),         # repeated headers, the last asks
+        with_conn(*[b"x" * 300] * 49),
+        with_conn(b"\xff" * 15_000),
+    ] + repeats(",; \t\r", 70_000)
+    try:
+        result = await hammer(port, payloads, probe_request=with_conn(b"close"))
+    finally:
+        for s in servers:
+            s.close()
+    assert result.worst_payload_seconds < PAYLOAD_BOUND, result
+    assert result.worst_probe_seconds < PROBE_BOUND, result
+    flags = [e["data"].get("conn_close") for e in ctx.writer.events if e["event"] == "command"]
+    assert set(flags) <= {True, None} and True in flags
+
+
+def test_http_close_token_check_is_exact_and_bounded():
+    from listeners.http import Request, asks_close
+
+    def request(*values: str) -> Request:
+        return Request("GET", "/", "HTTP/1.1", "/", "", [("Connection", v) for v in values])
+
+    started = time.monotonic()
+    assert not asks_close(request("keep-alive," * 1450))
+    assert asks_close(request("," * 15_000 + "close"))
+    assert time.monotonic() - started < 0.5
+    assert not asks_close(request("clo\x00se", "closed", "x-close", "close-ish"))
+    assert asks_close(request("keep-alive", "upgrade", "Close"))
+    assert not asks_close(request())
+
+
 # ---- sites: hostile Host headers and SIP request domains ---------------------------------
 
 async def test_http_sites_survive_hostile_host_values(tmp_path):

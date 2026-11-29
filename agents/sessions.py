@@ -93,14 +93,26 @@ class HttpRequest:
     object_id_count: Optional[int] = None
     marker: str = ""
     marker_src: bool = False
+    dst_port: Optional[int] = None      # the sensor port the request arrived on
+    conn_close: bool = False            # the client asked to close the connection
+    site: str = ""                      # the scenario site the host name chose
 
     @property
     def target(self) -> str:
         return f"{self.path}?{self.query}" if self.query else self.path
 
 
-def http_request(ts: datetime.datetime, conn: str, client, data: dict) -> HttpRequest:
-    """The request an HTTP ``command`` event describes, each field type-checked and capped."""
+def valid_port(value) -> Optional[int]:
+    """A TCP or UDP port number (1..65535) from the event, or None."""
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 65535:
+        return None
+    return value
+
+
+def http_request(ts: datetime.datetime, conn: str, client, data: dict,
+                 dst_port=None) -> HttpRequest:
+    """The request an HTTP ``command`` event describes, each field type-checked and capped.
+    ``dst_port`` is the event's top-level destination port."""
     return HttpRequest(
         ts=ts, conn=conn, method=_text(data.get("method"), 16), path=_text(data.get("path"), 500),
         query=_text(data.get("query"), 500), status=_count(data.get("status")),
@@ -110,7 +122,9 @@ def http_request(ts: datetime.datetime, conn: str, client, data: dict) -> HttpRe
         discovered_age=_count(data.get("discovered_age")), flow=_text(data.get("flow"), 32),
         flow_step=_text(data.get("flow_step"), 32),
         object_id_count=_count(data.get("object_id_count")),
-        marker=_text(data.get("marker"), 64), marker_src=data.get("marker_src") is True)
+        marker=_text(data.get("marker"), 64), marker_src=data.get("marker_src") is True,
+        dst_port=valid_port(dst_port), conn_close=data.get("conn_close") is True,
+        site=_text(data.get("site"), 64))
 
 
 def _ts(value) -> Optional[datetime.datetime]:
@@ -557,7 +571,8 @@ def parse_log(path: os.PathLike | str, window_minutes: int = 60,
             if len(camp.commands) < MAX_COMMANDS_KEPT:
                 camp.commands.append(text)
             if protocol == "http" and len(camp.requests) < MAX_REQUESTS_KEPT:
-                camp.requests.append(http_request(ts, task, client, data))
+                camp.requests.append(http_request(ts, task, client, data,
+                                                 rec.get("dst_port")))
             if task in conn_success and len(camp.post_login) < MAX_POST_LOGIN_KEPT:
                 camp.post_login.append(text)
 

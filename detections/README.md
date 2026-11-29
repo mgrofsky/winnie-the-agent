@@ -81,10 +81,14 @@ kind's thresholds:
 | `object_enumeration` | `min_ids` | that many distinct object ids were asked of one item route |
 | `recovery_probing` | `min_steps`, `min_flows` | that many username, recovery, reset or activation flow requests across that many flow kinds |
 | `marker_reuse` | `min_hits`, `other_source_only` | a per-source marker served to a source came back in a request (with `other_source_only`, from a different source) |
+| `single_probe` | `min_targets`, `max_per_target`, `follow_seconds` | at least `min_targets` targets (destination port, host name, site) each received a single GET that asked to close its connection (`conn_close`) and was the only request on it, and no target received more than `max_per_target`; a probe answered 3xx whose next request to the same host and port, within `follow_seconds`, asks for another path is followed, and neither request counts |
 
-`recon.toml` ships one rule of each kind, labelled "agentic reconnaissance". Indicator and
-behaviour matches appear on the triage record, in the digest and in the console, and
-playbooks can use them (`behaviours_any`, `indicator_confidence_at_least`; see
+`recon.toml` ships one rule of each kind. The first five are labelled "agentic
+reconnaissance"; `single-get-probes` (`single_probe`, low confidence, `min_targets = 3`,
+`max_per_target = 3`, `follow_seconds = 30`) is labelled "probe shape". A match of the
+first five also asks the model for a narrative; a `single-get-probes` match does not.
+Indicator and behaviour matches appear on the triage record, in the digest and in the
+console, and playbooks can use them (`behaviours_any`, `indicator_confidence_at_least`; see
 [docs/playbooks.md](../docs/playbooks.md#conditions)). They never change a record's
 judgement and never put a source in `blocklist-candidates.csv`. The shipped entries and
 rules, with an example record, are in [docs/web-deception.md](../docs/web-deception.md).

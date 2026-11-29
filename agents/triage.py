@@ -1403,7 +1403,8 @@ def triage_session(s: Session, llm: Optional[JsonLLM],
 
 def needs_llm(c: Campaign, tokens: list[str], behaviours: Iterable = ()) -> bool:
     """Whether the campaign is worth a model call: a login with commands after it, a
-    high-signal event, a planted token, or a matched behaviour rule."""
+    high-signal event, a planted token, or a matched behaviour rule. Callers pass only the
+    matches whose kind asks for a narrative (``RuleSet.narrative``)."""
     if c.unverified_source:
         return False
     return bool((c.successes and c.post_login) or c.high_signal or tokens or list(behaviours))
@@ -1774,7 +1775,8 @@ def run_triage(log_path: os.PathLike | str, reports_dir: os.PathLike | str, llm:
         tokens = sorted(set(c.honeytokens) | set(_honeytokens_in(
             list(c.passwords) + list(c.usernames) + c.commands, ht_values)))
         matched, found = campaign_findings(c, indicators, rules)
-        worthy = needs_llm(c, tokens, found)
+        asking = rules.narrative(found) if rules is not None and found else []
+        worthy = needs_llm(c, tokens, asking)
         stored = campaign_analysis(store, c) if store is not None and worthy else None
         if worthy and llm is not None and not model_ok and not (stored and stored.out):
             deferred.append(c.campaign_id)  # wait for the model rather than lose the look
@@ -1782,7 +1784,7 @@ def run_triage(log_path: os.PathLike | str, reports_dir: os.PathLike | str, llm:
         allow = model_ok and calls < max_llm_calls
         try:
             record, used = triage_campaign(c, llm if allow else None, ht_values, allow_llm=allow,
-                                           behaviours=found, store=store, found=stored)
+                                           behaviours=asking, store=store, found=stored)
         except LLMUnavailable as exc:
             model_ok, stop_reason = False, str(exc)[:100]
             calls += 1

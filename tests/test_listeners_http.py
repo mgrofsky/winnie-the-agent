@@ -1116,7 +1116,7 @@ async def test_evidence_keys_survive_the_event_key_cap(monkeypatch):
     data = events(ctx, "command")[-1]["data"]
     assert len(data) == 32 and "referer" not in data and "body" not in data
     must = {"method", "path", "query", "status", "host", "route", "lure_id", "discovered_via",
-            "discovered_age", "marker", "marker_src", "object_id_count"} | ALWAYS
+            "discovered_age", "marker", "marker_src", "object_id_count", "conn_close"} | ALWAYS
     assert must <= set(data), must - set(data)
 
 
@@ -1133,10 +1133,10 @@ async def test_shipped_pack_worst_case_request_keeps_every_key():
     finally:
         await stop(servers)
     data = events(ctx, "command")[-1]["data"]
-    assert len(data) < 32
+    assert len(data) == 23
     assert {"referer", "x_forwarded_for", "content_type", "origin", "body", "body_bytes",
             "absolute_uri", "path_traversal", "auth_scheme", "auth_raw", "api_key_header",
-            "stale_cookie", "route"} | ALWAYS <= set(data)
+            "stale_cookie", "route", "conn_close"} | ALWAYS <= set(data)
 
 
 @pytest.mark.parametrize("name", ["api_platform", "bank", "contact_center", "healthcare", "saas",
@@ -1159,6 +1159,30 @@ async def test_shipped_packs_gain_only_the_always_present_keys(name):
     for i, e in enumerate(commands, 1):
         assert not EVIDENCE & set(e["data"]), (e["data"]["path"], EVIDENCE & set(e["data"]))
         assert ALWAYS <= set(e["data"]) and e["data"]["seq"] == i and e["data"]["req"] == 1
+
+
+@pytest.mark.parametrize("head,flag", [
+    ("GET /a HTTP/1.1\r\nHost: web01\r\nConnection: close", True),
+    ("GET /a HTTP/1.1\r\nHost: web01\r\nconnection: Keep-Alive, Close", True),
+    ("GET /a HTTP/1.1\r\nHost: web01\r\nConnection: keep-alive", None),
+    ("GET /a HTTP/1.0\r\nHost: web01", None),
+    ("GET /a HTTP/1.1\r\nHost: web01", None),
+])
+async def test_conn_close_is_logged_only_for_an_explicit_close_token(head, flag):
+    ctx, servers, port = await start_server()
+    try:
+        r, w = await asyncio.open_connection("127.0.0.1", port)
+        w.write((head + "\r\n\r\n").encode())
+        await w.drain()
+        await asyncio.wait_for(r.readuntil(b"\r\n\r\n"), 5)
+        w.close()
+        await settle()
+    finally:
+        await stop(servers)
+    data = events(ctx, "command")[0]["data"]
+    assert data.get("conn_close") is flag and data["req"] == 1
+    if flag:
+        assert list(data).index("conn_close") == list(data).index("req") + 1
 
 
 async def test_req_counts_requests_on_one_connection_and_seq_across_them():

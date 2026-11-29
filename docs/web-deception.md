@@ -25,7 +25,8 @@ The parts:
 - **Safe flows**: username checks, password recovery, password reset and account
   activation, answered with fixed local replies.
 - **Per-request evidence**: `seq` (the source's request number), the lure, discovery,
-  marker, flow and object-ID count on each HTTP `command` event.
+  marker, flow and object-ID count on each HTTP `command` event, and `conn_close` when the
+  client asked to close the connection.
 - **Request sequence in triage**: the first 100 requests of each HTTP campaign, in order,
   with the `seq` and time to find each raw line.
 - **Indicator lists**: user agents, paths, queries and addresses, each with its sources and
@@ -229,8 +230,8 @@ with four of its 23 `request_sequence` entries:
   from (`sources`, `reported`, `notes`) stays in the indicator file, and the console shows
   it beside the match.
 - `behaviours` names each rule that matched, its count and the requests it spans. Four of
-  the five shipped rules matched; `adaptive-retries` needs more errors in a minute than this
-  visitor produced.
+  the six shipped rules matched; `adaptive-retries` needs more errors in a minute than this
+  visitor produced, and `single-get-probes` needs several ports or host names.
 - `judgement` is `BENIGN` and `high_signal` is empty: the matches sit beside the rule-based
   judgement and never change it. This record was written without a model (`llm_used` is
   false), so its headline and narrative are the rule-based ones; with a model configured, a
@@ -335,6 +336,7 @@ thresholds. The shipped `recon.toml` has one rule of each kind:
 | `object-enumeration` | `object_enumeration` | distinct object IDs asked of one item route | `min_ids = 10` | medium |
 | `recovery-probing` | `recovery_probing` | flow requests across flow kinds | `min_steps = 3`, `min_flows = 2` | medium |
 | `marker-reuse` | `marker_reuse` | requests that presented a per-source marker back (`other_source_only = true` counts only markers issued to another source) | `min_hits = 1` | high |
+| `single-get-probes` | `single_probe` | single GETs, each the first and only request on a connection that asked to close (`conn_close`), to enough targets (destination port, host name, site), with no target receiving more than `max_per_target`; a probe answered 3xx and followed by a request for another path on the same host and port within `follow_seconds` does not count, nor does its follow-up | `min_targets = 3`, `max_per_target = 3`, `follow_seconds = 30` | low |
 
 To change a threshold, edit the rule, or copy the file into a directory of your own and
 point `[behaviours] path` at it. `enabled = false` on a rule turns that rule off;
@@ -342,7 +344,11 @@ point `[behaviours] path` at it. `enabled = false` on a rule turns that rule off
 campaign, and the listener counts at most 200 IDs per route, so thresholds above those never
 match.
 
-The shipped labels say "agentic reconnaissance". On a record that also matched an
+Scanners, uptime monitors and other clients share the `single-get-probes` shape, so it is
+labelled "probe shape" and a match of it alone does not ask the model for a narrative; the
+other five do.
+
+The other shipped labels say "agentic reconnaissance". On a record that also matched an
 indicator naming a framework, a behaviour is described as like it ("ARTEX-like"), never as
 attributed to it. The model sees the request sequence, not the labels.
 

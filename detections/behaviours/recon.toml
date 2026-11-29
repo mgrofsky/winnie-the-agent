@@ -1,7 +1,8 @@
 # Behaviour rules over a source's HTTP request sequence. Thresholds are set here; edit them
-# or point [behaviours] path at your own files. A match is shown on the triage record, asks
-# the model for a narrative, and can be used in a playbook condition. It never changes the
-# record's judgement or reaches the blocklist.
+# or point [behaviours] path at your own files. A match is shown on the triage record and
+# can be used in a playbook condition. It never changes the record's judgement or reaches
+# the blocklist. A match of the first five rules also asks the model for a narrative; a
+# single-get-probes match does not.
 
 [[rules]]
 id = "discovered-routes-used"
@@ -47,3 +48,13 @@ label = "agentic reconnaissance: presented a value it was served"
 confidence = "high"
 description = "A per-source marker from a served asset or response came back in a later request."
 min_hits = 1
+
+[[rules]]
+id = "single-get-probes"
+kind = "single_probe"
+label = "probe shape: single GETs, one per connection, asking to close, to several ports or host names (shared by other clients)"
+confidence = "low"
+description = "Unfollowed single GETs that asked to close the connection, each the only request on its connection, to three or more ports or host names with at most three per target. Scanners and monitoring clients share this shape."
+min_targets = 3
+max_per_target = 3
+follow_seconds = 30

@@ -13,17 +13,24 @@ A rule file (``detections/behaviours/*.toml``) holds ``[[rules]]`` entries. Each
 - ``recovery_probing``: at least ``min_steps`` flow requests across ``min_flows`` flow kinds.
 - ``marker_reuse``: at least ``min_hits`` requests that presented a per-source marker back
   (with ``other_source_only``, only markers issued to another source count).
+- ``single_probe``: at least ``min_targets`` targets (destination port, host name, site)
+  that each received an unfollowed probe-shaped request, none more than
+  ``max_per_target`` of them. A probe-shaped request is a GET that asked to close the
+  connection, was the first request on it and the only one. A probe answered 3xx is
+  followed when the next request to the same host and port, within ``follow_seconds``,
+  asks for another path; neither of the two counts.
 
 Every count is a single pass over at most ``MAX_REQUESTS_KEPT`` requests. A match is
 reported on the record (``behaviours``) and nowhere else: it never changes the record's
-judgement, high-signal counts, blocklist reasons or exports.
+judgement, high-signal counts, blocklist reasons or exports. A match of a kind in
+``NARRATIVE_KINDS`` also asks the model for a narrative; the other kinds do not.
 """
 
 from __future__ import annotations
 
 import logging
 import tomllib
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Annotated, Iterable, Literal, Optional, Union
 
@@ -83,8 +90,19 @@ class MarkerReuse(_Rule):
     other_source_only: bool = False
 
 
+class SingleProbe(_Rule):
+    kind: Literal["single_probe"]
+    min_targets: int = Field(default=3, ge=2, le=1000)
+    max_per_target: int = Field(default=3, ge=1, le=1000)
+    follow_seconds: int = Field(default=30, ge=1, le=3600)
+
+
 Rule = Annotated[Union[DiscoveryThenUse, AdaptiveRetries, ObjectEnumeration, RecoveryProbing,
-                       MarkerReuse], Field(discriminator="kind")]
+                       MarkerReuse, SingleProbe], Field(discriminator="kind")]
+
+# Kinds whose match asks the model for a narrative of the campaign.
+NARRATIVE_KINDS = frozenset({"discovery_then_use", "adaptive_retries", "object_enumeration",
+                             "recovery_probing", "marker_reuse"})
 
 
 class RuleFile(Strict):
@@ -171,9 +189,45 @@ def _marker_reuse(rule: MarkerReuse, reqs: list):
     return (len(hits), hits) if len(hits) >= rule.min_hits else None
 
 
+def _host_name(host: str) -> str:
+    """The host name a request asked for, lower-cased, without a trailing port."""
+    name = host.strip().lower()
+    head, sep, tail = name.rpartition(":")
+    if sep and tail.isdigit() and (not head.startswith("[") or head.endswith("]")):
+        return head
+    return name
+
+
+def _single_probe(rule: SingleProbe, reqs: list):
+    ordered = sorted(reqs, key=lambda r: r.ts)         # stable: log order within a second
+    per_conn = Counter(r.conn for r in ordered)
+    places = [(r.dst_port, _host_name(r.host)) for r in ordered]
+    # following[i]: index of the next request to the same port and host name, or None.
+    following: list[Optional[int]] = [None] * len(ordered)
+    latest: dict = {}
+    for i in range(len(ordered) - 1, -1, -1):
+        following[i] = latest.get(places[i])
+        latest[places[i]] = i
+    shaped = [r.dst_port is not None and r.method == "GET" and r.conn_close and r.req == 1
+              and per_conn[r.conn] == 1 for r in ordered]
+    followed: set[int] = set()
+    for i, r in enumerate(ordered):
+        j = following[i]
+        if not shaped[i] or j is None or r.status is None or not 300 <= r.status < 400:
+            continue
+        nxt = ordered[j]
+        if nxt.path != r.path and (nxt.ts - r.ts).total_seconds() <= rule.follow_seconds:
+            followed.update((i, j))
+    hits = [r for i, r in enumerate(ordered) if shaped[i] and i not in followed]
+    targets = Counter((r.dst_port, _host_name(r.host), r.site) for r in hits)
+    if len(targets) >= rule.min_targets and max(targets.values()) <= rule.max_per_target:
+        return len(targets), hits
+    return None
+
+
 _EVAL = {"discovery_then_use": _discovery_then_use, "adaptive_retries": _adaptive_retries,
          "object_enumeration": _object_enumeration, "recovery_probing": _recovery_probing,
-         "marker_reuse": _marker_reuse}
+         "marker_reuse": _marker_reuse, "single_probe": _single_probe}
 
 
 def _seq_span(hits: list) -> tuple[Optional[int], Optional[int]]:
@@ -187,6 +241,11 @@ class RuleSet:
     def __init__(self, rules: Iterable = (), errors: Iterable[str] = ()):
         self.rules = list(rules)
         self.errors = list(errors)
+
+    def narrative(self, matches: Iterable[BehaviourMatch]) -> list[BehaviourMatch]:
+        """The matches whose rule kind asks the model for a narrative (``NARRATIVE_KINDS``)."""
+        kinds = {rule.id: rule.kind for rule in self.rules}
+        return [m for m in matches if kinds.get(m.id) in NARRATIVE_KINDS]
 
     def evaluate(self, requests: Iterable) -> list[BehaviourMatch]:
         reqs = list(requests)

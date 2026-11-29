@@ -697,6 +697,77 @@ def test_without_a_behaviour_the_model_is_not_asked(tmp_path):
     assert out["llm_calls"] == 0 and llm.calls == []
 
 
+PROBE_IP = "203.0.113.70"
+
+
+def _probe_events(ip=PROBE_IP):
+    """Single GETs, each alone on a connection that asks to close, to three ports."""
+    return [trap_event("http", "command", ip, f"http-p{i}", i / 60, dst_port=port,
+                       client="probe/1.0",
+                       data={"method": "GET", "path": "/", "status": 200, "host": "web01",
+                             "seq": i + 1, "req": 1, "conn_close": True})
+            for i, port in enumerate((80, 8080, 8443))]
+
+
+@pytest.mark.usefixtures("public_test_net")
+def test_single_get_probes_are_recorded_and_change_nothing_else(tmp_path):
+    from agents.detect import blocklist_rows, record_reasons
+
+    (tmp_path / "plain").mkdir()
+    (tmp_path / "found").mkdir()
+    _, plain_dir = _run(tmp_path / "plain", _probe_events(), None)
+    _, found_dir = _run(tmp_path / "found", _probe_events(), None, **_sets())
+    plain, found = load_records(plain_dir)[0], load_records(found_dir)[0]
+    assert [(b.id, b.count, b.confidence) for b in found.behaviours] == [
+        ("single-get-probes", 3, "low")]
+    strip = {"indicator_matches", "behaviours"}
+    assert found.model_dump(exclude=strip) == plain.model_dump(exclude=strip)
+    assert found.judgement.value == "BENIGN" and found.high_signal == {}
+    assert record_reasons(found) == record_reasons(plain)
+    assert blocklist_rows([found], now=LATER) == []
+
+
+def test_single_get_probes_alone_do_not_ask_the_model(tmp_path):
+    from agents.llm import LLMUnavailable
+
+    llm = FakeJsonLLM(GOOD_TRIAGE)
+    (tmp_path / "up").mkdir()
+    out, reports = _run(tmp_path / "up", _probe_events(), llm, **_sets())
+    assert out["llm_calls"] == 0 and llm.calls == [] and len(out["written"]) == 1
+    r = load_records(reports)[0]
+    assert not r.llm_used and [b.id for b in r.behaviours] == ["single-get-probes"]
+    # With the model down the campaign is written, not deferred to wait for it.
+    (tmp_path / "down").mkdir()
+    down = FakeJsonLLM(LLMUnavailable("overloaded"))
+    out, _ = _run(tmp_path / "down", _probe_events(), down, **_sets())
+    assert out["deferred"] == [] and len(out["written"]) == 1 and down.calls == []
+
+
+def test_single_get_probes_beside_a_narrative_rule_still_ask_the_model(tmp_path):
+    llm = FakeJsonLLM({**GOOD_TRIAGE, "narrative": "Probed ports and walked items."})
+    events = _recon_events(ip=PROBE_IP) + _probe_events()
+    out, reports = _run(tmp_path, events, llm, **_sets())
+    assert out["llm_calls"] == 1
+    r = load_records(reports)[0]
+    assert {"single-get-probes", "object-enumeration"} <= {b.id for b in r.behaviours}
+    assert r.llm_used and r.judgement.value == "BENIGN"
+
+
+def test_old_http_lines_without_port_or_close_flag_still_parse(tmp_path):
+    from agents.sessions import parse_log
+
+    events = _probe_events()
+    for e in events:
+        e.pop("dst_port")
+        e["data"].pop("conn_close")
+    events[0]["dst_port"] = "-"
+    log = write_log(tmp_path / "log.jsonl", events)
+    reqs = next(iter(parse_log(log).campaigns.values())).requests
+    assert [(r.dst_port, r.conn_close) for r in reqs] == [(None, False)] * 3
+    out, reports = _run(tmp_path, events, None, **_sets())
+    assert load_records(reports)[0].behaviours == []
+
+
 def test_a_failing_rule_set_does_not_stop_triage(tmp_path):
     class Broken:
         def evaluate(self, requests):
