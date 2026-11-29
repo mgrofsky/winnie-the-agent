@@ -326,6 +326,10 @@ def test_request_sequence_and_findings_are_text_with_the_raw_activity_link():
     # Source URLs are shown as text, never as links.
     assert "link(" not in findings and "href" not in findings
     assert '"-like"' in findings and "never used for the judgement or the blocklist" in findings
+    # A chain match lists its stages, each a line of plain text.
+    assert 'text: stageText(st)' in findings
+    stage = _function(text, "stageText")
+    assert "clockUtc(" in stage and '" UTC"' in stage and "el(" not in stage
 
 
 def test_map_keeps_attacker_text_out_of_attributes_and_reloads_on_a_new_log():

@@ -344,6 +344,12 @@ point `[behaviours] path` at it. `enabled = false` on a rule turns that rule off
 campaign, and the listener counts at most 200 IDs per route, so thresholds above those never
 match.
 
+`chain.toml` adds `cross-service-chain` (`service_chain`), which is not limited to HTTP: it
+matches one source that, inside ten minutes, shows three of a port sweep, path
+enumeration, injection or traversal probing, and authentication attempts on any service.
+Its thresholds and the evidence it keeps are in
+[detections/README.md](../detections/README.md#behaviour-rules).
+
 Scanners, uptime monitors and other clients share the `single-get-probes` shape, so it is
 labelled "probe shape" and a match of it alone does not ask the model for a narrative; the
 other five do.

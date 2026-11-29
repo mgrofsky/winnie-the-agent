@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Iterable, Optional
 
 from agents.budget import ip_key
+from agents.chain import Ledger
 
 MAX_FIELD = 512
 MAX_COMMAND = 4096
@@ -432,9 +433,11 @@ def _sensor_limit(parsed: "ParsedLog", task: str, ts: datetime.datetime, protoco
 
 
 def parse_log(path: os.PathLike | str, window_minutes: int = 60,
-              start_offset: int = 0, end_offset: Optional[int] = None) -> ParsedLog:
+              start_offset: int = 0, end_offset: Optional[int] = None,
+              ledger: Optional[Ledger] = None) -> ParsedLog:
     """Parse complete lines from ``start_offset``; with ``end_offset``, only lines that
-    start before it (the console replays one session's byte range this way)."""
+    start before it (the console replays one session's byte range this way). With
+    ``ledger``, each line's cross-service stage evidence is added to it (``agents.chain``)."""
     sessions: dict[str, Session] = {}
     campaigns: dict[str, Campaign] = {}
     ssh_auth: dict[str, list[tuple[datetime.datetime, AuthAttempt]]] = {}
@@ -467,6 +470,8 @@ def parse_log(path: os.PathLike | str, window_minutes: int = 60,
             message = rec.get("message")
             if not task.startswith("session-"):
                 continue
+            if ledger is not None:
+                ledger.observe(rec, ts, protocol, ip, verified=True)
             s = sessions.get(task)
             if s is None:
                 s = Session(session_id=task, src_ip=ip, src_port=_cap(rec.get("src_port"), 8),
@@ -518,6 +523,8 @@ def parse_log(path: os.PathLike | str, window_minutes: int = 60,
         transport = "udp" if rec.get("transport") == "udp" else "tcp"
         verifies = transport == "tcp" or data.get("nonce_verified") is True \
             or data.get("source_verified") is True
+        if ledger is not None:
+            ledger.observe(rec, ts, protocol, ip, verified=verifies)
         camp = _campaign_for(campaigns, protocol, ip, ts, window_minutes,
                              None if verifies else unverified_counts)
         _touch(camp, ts)

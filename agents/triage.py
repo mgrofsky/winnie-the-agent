@@ -27,7 +27,7 @@ from typing import Annotated, Callable, Iterable, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-from agents import analyses
+from agents import analyses, chain
 from agents.analyses import AnalysisStore, Keyed
 from agents.behaviours import BehaviourMatch, RuleSet
 from agents.indicators import IndicatorMatch, IndicatorSet
@@ -1580,10 +1580,12 @@ def with_findings(record: TriageRecord, indicators: list[IndicatorMatch],
 
 
 def campaign_findings(c: Campaign, indicators: Optional[IndicatorSet],
-                      rules: Optional[RuleSet]) -> tuple[list[IndicatorMatch],
-                                                        list[BehaviourMatch]]:
+                      rules: Optional[RuleSet], ledger: Optional[chain.Ledger] = None
+                      ) -> tuple[list[IndicatorMatch], list[BehaviourMatch]]:
     """The indicator matches (full client counter, every kept request, each address) and
-    behaviour matches of a campaign. Never raises: a failure is logged and matches nothing."""
+    behaviour matches of a campaign: rules over its requests and, with ``ledger``, rules
+    over its source's evidence across services in a window overlapping the campaign's
+    first and last event. Never raises: a failure is logged and matches nothing."""
     matched: list[IndicatorMatch] = []
     found: list[BehaviourMatch] = []
     if c.unverified_source:
@@ -1593,9 +1595,31 @@ def campaign_findings(c: Campaign, indicators: Optional[IndicatorSet],
             matched = indicators.match(c.clients, c.requests, c.addresses)
         if rules is not None:
             found = rules.evaluate(c.requests)
+            if ledger is not None:
+                found += rules.evaluate_chain(ledger, c.src_ip, c.first_seen, c.last_seen)
     except Exception as exc:  # noqa: BLE001 - a rule bug must not stop triage
         log.error("findings for %s failed: %s", c.campaign_id, type(exc).__name__)
     return matched, found
+
+
+def _hhmm(iso: str) -> str:
+    """``HH:MM`` UTC of an ISO time, or the text as given when it is not one."""
+    try:
+        return datetime.datetime.fromisoformat(iso).astimezone(
+            datetime.timezone.utc).strftime("%H:%M")
+    except ValueError:
+        return iso[:40]
+
+
+def _stage_text(stages: list) -> str:
+    """One plain phrase for a chain match's stages, as in "3 stages: sweep 12:01-12:03 (ssh,
+    http), enumeration 12:04 (http), authentication 12:06-12:07 (ssh) UTC"."""
+    parts = []
+    for s in stages:
+        first, last = _hhmm(s.first), _hhmm(s.last)
+        when = first if first == last else f"{first}-{last}"
+        parts.append(f"{s.name} {when} ({', '.join(s.services) or 'unknown'})")
+    return f"{_plural(len(stages), 'stage')}: {', '.join(parts)} UTC"
 
 
 def findings_lines(r: TriageRecord) -> list[str]:
@@ -1605,7 +1629,8 @@ def findings_lines(r: TriageRecord) -> list[str]:
     frameworks = sorted({m.framework for m in r.indicator_matches if m.framework})
     like = ", ".join(f"{f}-like" for f in frameworks)
     out = [f"{b.label}{f' ({like})' if like else ''}: {b.confidence} confidence, "
-           f"count {b.count}" for b in r.behaviours]
+           f"{_stage_text(b.stages) if b.stages else f'count {b.count}'}"
+           for b in r.behaviours]
     out += [f"indicator {m.label}: {m.confidence} confidence, {_plural(m.count, 'hit')}"
             for m in r.indicator_matches]
     return out
@@ -1659,6 +1684,10 @@ def _attribute(record: TriageRecord, sources: dict[str, str]) -> TriageRecord:
     return record.model_copy(update={"honeytoken_sources": planted[:20]}) if planted else record
 
 
+LEDGER_FILE = "chain_ledger.json"
+CAMPAIGN_GRACE_MINUTES = 10       # pending()'s default wait past a campaign's window
+
+
 def run_triage(log_path: os.PathLike | str, reports_dir: os.PathLike | str, llm: Optional[JsonLLM],
                max_llm_calls: int = 20, dry_run: bool = False, window_minutes: int = 60,
                now: Optional[datetime.datetime] = None,
@@ -1669,7 +1698,9 @@ def run_triage(log_path: os.PathLike | str, reports_dir: os.PathLike | str, llm:
                shodan: Optional[ShodanLookupFn] = None,
                indicators: Optional[IndicatorSet] = None,
                rules: Optional[RuleSet] = None,
-               analyses_store: Optional[AnalysisStore] = None) -> dict:
+               analyses_store: Optional[AnalysisStore] = None,
+               on_record: Optional[Callable[[TriageRecord], None]] = None,
+               ledger: Optional[chain.Ledger] = None) -> dict:
     """Triage what finished since the last run.
 
     The cursor is saved after every item, so a crash or provider outage loses nothing.
@@ -1685,13 +1716,28 @@ def run_triage(log_path: os.PathLike | str, reports_dir: os.PathLike | str, llm:
     model, a session or campaign whose command sequence has a stored analysis gets it with
     no model call, even when the call cap is reached or the model is unavailable; those
     records count toward neither cap. The store is saved at the end (not on a dry run).
+
+    With a ``service_chain`` rule, every line read adds its source's stage evidence to the
+    ledger in the state directory (``chain_ledger.json``, ``agents.chain``), which is saved
+    before the cursor moves (not on a dry run); campaigns then wait at least the rule's
+    window past their hour, so the ledger holds the evidence after their last event when
+    they are evaluated. A ``ledger`` passed in is used in place of the stored one (the
+    read-only report passes an empty one without caps). ``on_record`` is called with each
+    record (also on a dry run).
     """
     reports_dir = Path(reports_dir)
     state = Path(state_dir) if state_dir else reports_dir / "state"
     cursor = Cursor(state / "triage_cursor.json")
+    chain_rules = rules.chain_rules() if isinstance(rules, RuleSet) else []
+    ledger_path = state / LEDGER_FILE
+    if not chain_rules:
+        ledger = None
+    elif ledger is None:
+        ledger = chain.load(ledger_path)
+    grace = max([CAMPAIGN_GRACE_MINUTES] + [-(-r.window_seconds // 60) for r in chain_rules])
     before = Cursor.sample(log_path)              # the file this run is about to read
     parsed = parse_log(log_path, window_minutes=window_minutes,
-                       start_offset=cursor.start_offset(log_path))
+                       start_offset=cursor.start_offset(log_path), ledger=ledger)
     if parsed.start_offset == 0:
         # A reread of the same file: skip only what shows evidence of having been handled
         # (a saved record, the aggregate record an unverified campaign was folded into, or a
@@ -1708,7 +1754,7 @@ def run_triage(log_path: os.PathLike | str, reports_dir: os.PathLike | str, llm:
             return (reports_dir / sub / f"{_safe_filename(rid)}.json").is_file()
 
         cursor.adopt_handled(parsed, before, recorded)
-    sessions, campaigns = pending(parsed, cursor, now=now)
+    sessions, campaigns = pending(parsed, cursor, now=now, campaign_grace_minutes=grace)
     # Built once per run: one lookup per position of each input, whatever the token count.
     ht_values = TokenIndex(load_honeytoken_values(reports_dir / "honeytokens.json"))
     ht_sources = load_honeytoken_sources(reports_dir / "honeytokens.json")
@@ -1759,6 +1805,8 @@ def run_triage(log_path: os.PathLike | str, reports_dir: os.PathLike | str, llm:
                 cursor.mark(s.session_id, s.last_offset, failed=True)
                 save()
             continue
+        if on_record is not None:
+            on_record(record)
         if not dry_run:
             write_record(with_shodan(with_geo(_attribute(record, ht_sources), geo), shodan),
                          reports_dir)
@@ -1774,7 +1822,7 @@ def run_triage(log_path: os.PathLike | str, reports_dir: os.PathLike | str, llm:
             continue
         tokens = sorted(set(c.honeytokens) | set(_honeytokens_in(
             list(c.passwords) + list(c.usernames) + c.commands, ht_values)))
-        matched, found = campaign_findings(c, indicators, rules)
+        matched, found = campaign_findings(c, indicators, rules, ledger)
         asking = rules.narrative(found) if rules is not None and found else []
         worthy = needs_llm(c, tokens, asking)
         stored = campaign_analysis(store, c) if store is not None and worthy else None
@@ -1796,6 +1844,8 @@ def run_triage(log_path: os.PathLike | str, reports_dir: os.PathLike | str, llm:
         calls += int(used)
         reused += int(record.analysis_reused)
         record = with_findings(record, matched, found)
+        if on_record is not None:
+            on_record(record)
         if not dry_run:
             write_record(with_shodan(with_geo(_attribute(record, ht_sources), geo), shodan),
                          reports_dir)
@@ -1808,6 +1858,10 @@ def run_triage(log_path: os.PathLike | str, reports_dir: os.PathLike | str, llm:
     pending_bytes = 0
     if not dry_run:
         record_sensor_limits(reports_dir, parsed.sensor_limits)
+        if ledger is not None:
+            # Before the cursor moves: evidence of lines the next run will not read again.
+            ledger.prune()
+            chain.save(ledger, ledger_path)
         cursor.advance(parsed, log_path, before)
         cursor.save()
         # Lines from the cursor on still hold unfinished or deferred items; rotating the log
@@ -1822,6 +1876,35 @@ def run_triage(log_path: os.PathLike | str, reports_dir: os.PathLike | str, llm:
             "malformed_lines": parsed.malformed, "model_stopped": stop_reason,
             "bytes_read": parsed.end_offset - parsed.start_offset, "records_removed": removed,
             "pending_bytes": pending_bytes}
+
+
+def behaviour_report(log_path: os.PathLike | str, rules: Optional[RuleSet],
+                     now: Optional[datetime.datetime] = None,
+                     window_minutes: int = 60) -> dict:
+    """The behaviour rules evaluated over a whole log, read only: a triage dry run with no
+    model, no record cap, and a fresh cursor and ledger in a temporary directory that is
+    removed afterwards. Per enabled rule: matched records, matched sources and record ids."""
+    found: dict[str, dict] = {r.id: {"label": r.label, "ids": [], "sources": set()}
+                              for r in (rules.rules if rules is not None else []) if r.enabled}
+    evaluated = [0]
+
+    def seen(record: TriageRecord) -> None:
+        evaluated[0] += 1
+        for b in record.behaviours:
+            entry = found.setdefault(b.id, {"label": b.label, "ids": [], "sources": set()})
+            entry["ids"].append(record.id)
+            entry["sources"].add(record.src_ip)
+
+    with tempfile.TemporaryDirectory(prefix="behaviours-") as tmp:
+        out = run_triage(log_path, Path(tmp) / "reports", None, dry_run=True, now=now,
+                         window_minutes=window_minutes, state_dir=Path(tmp) / "state",
+                         max_records_per_run=1 << 62, retention_days=0, rules=rules,
+                         on_record=seen, ledger=chain.Ledger(bounded=False))
+    return {"records_evaluated": evaluated[0], "malformed_lines": out["malformed_lines"],
+            "bytes_read": out["bytes_read"],
+            "rules": {rid: {"label": e["label"], "records": len(e["ids"]),
+                            "sources": len(e["sources"]), "record_ids": sorted(e["ids"])}
+                      for rid, e in found.items()}}
 
 
 # ---- digest -------------------------------------------------------------------------------

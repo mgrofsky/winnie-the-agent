@@ -1146,3 +1146,43 @@ def test_ui_refuses_to_start_on_a_bad_map_home(tmp_path, monkeypatch, value):
     result = cli.run(["ui", *args])
     assert "map_home" in result["ui"]["error"] and value not in result["ui"]["error"]
     assert "routes" not in seen
+
+
+def test_behaviours_reports_rule_matches_over_a_log_and_writes_nothing(tmp_path, monkeypatch,
+                                                                       capsys):
+    from agent_fakes import ts
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-used")
+    ip = "203.0.113.90"
+    old = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=2)
+           ).replace(minute=5, second=0, microsecond=0)
+    events = [trap_event(p, "connection", ip, f"{p}-c", 0, dst_port=port)
+              for p, port in (("ftp", 21), ("telnet", 23), ("mysql", 3306))]
+    events += [trap_event("http", "command", ip, f"http-{i}", 1 + i / 60, dst_port=80,
+                          data={"method": "GET", "path": f"/p{i}", "status": 404})
+               for i in range(10)]
+    events += [trap_event("redis", "auth_attempt", ip, f"r{i}", 3, dst_port=6379,
+                          username="default", password=f"p{i}") for i in range(3)]
+    events += [trap_event("http", "command", "198.51.100.91", f"q{i}", 4, dst_port=port,
+                          data={"method": "GET", "path": "/", "status": 200, "req": 1,
+                                "conn_close": True, "host": "web01"})
+               for i, port in enumerate((80, 8080, 8443))]
+    base = datetime.datetime.fromisoformat(ts(0))
+    for e in events:
+        e["timestamp"] = (old + (datetime.datetime.fromisoformat(e["timestamp"]) - base)
+                          ).isoformat()
+    log = write_log(tmp_path / "log.jsonl", events)
+    cfg = tmp_path / "config.ini"
+    cfg.write_text("[honeypot]\nlog_file = log.jsonl\n")
+    state, reports = tmp_path / "state", tmp_path / "reports"
+    assert cli.main(["behaviours", "--log", str(log), "--config", str(cfg), "--state-dir",
+                     str(state), "--reports-dir", str(reports)]) == 0
+    report = json.loads(capsys.readouterr().out)
+    chain = report["rules"]["cross-service-chain"]
+    assert (chain["records"], chain["sources"]) == (5, 1)
+    assert all("203_0_113_90" in rid for rid in chain["record_ids"])
+    probe = report["rules"]["single-get-probes"]
+    assert (probe["records"], probe["sources"]) == (1, 1)
+    assert report["rules"]["marker-reuse"]["records"] == 0
+    assert report["records_evaluated"] == 6 and report["malformed_lines"] == 0
+    assert not state.exists() and not reports.exists()

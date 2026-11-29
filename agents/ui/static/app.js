@@ -2066,6 +2066,19 @@
     return out;
   }
 
+  // One stage of a chain match in plain words: "sweep: 11:57:02 to 12:04:31 UTC, count 5,
+  // on ssh, ftp, http".
+  function stageText(st) {
+    const first = parseTime(st.first);
+    const last = parseTime(st.last);
+    const when = first && last
+      ? (clockUtc(first) === clockUtc(last) ? clockUtc(first) : clockUtc(first) + " to " + clockUtc(last)) + " UTC"
+      : "time unknown";
+    const services = arr(st.services).map(str).filter(Boolean);
+    return str(st.name) + ": " + when + ", count " + num(st.count) +
+      (services.length ? ", on " + services.join(", ") : "");
+  }
+
   // From a record to its raw events: a session's own view, or a campaign's source and
   // service over its time span.
   // A record's behaviour and indicator matches from the server's "findings" object, each
@@ -2084,9 +2097,14 @@
       s.body.append(el("ul", "nl-list", behaviours.map((b) => {
         const span = typeof b.first_seq === "number" && typeof b.last_seq === "number"
           ? ", requests #" + num(b.first_seq) + " to #" + num(b.last_seq) : "";
+        const stages = arr(b.stages).map(obj);
         return el("li", null, el("strong", { text: str(b.label) }),
           like.length ? el("span", { text: " (" + like.map((x) => x + "-like").join(", ") + ")" }) : null,
-          el("span", { cls: "muted", text: " · " + str(b.confidence) + " confidence · count " + num(b.count) + span }));
+          el("span", { cls: "muted", text: " · " + str(b.confidence) + " confidence · " +
+            (stages.length ? num(stages.length) + " stage" + (stages.length === 1 ? "" : "s")
+              : "count " + num(b.count)) + span }),
+          stages.length ? el("ul", "nl-list", stages.map((st) => el("li", { cls: "faint wrap",
+            text: stageText(st) }))) : null);
       })));
     }
     if (indicators.length) {

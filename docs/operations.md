@@ -235,6 +235,7 @@ Everything runs without any model configured:
 | Event log | `frontend`: `/data/ssh_log.log` | no |
 | Quarantine | `frontend` | no, but capped per file, per source and in total |
 | Learned replies (attacker command text and model replies) | `frontend`: `/data/learned_replies.json` | capped at `[llm] learned_max_entries`; `python -m agents learned --clear` empties it |
+| Cross-service evidence for the `service_chain` rule (per source and minute: ports, path, probe and attempt hashes) | `agentdata`: `/agents/state/chain_ledger.json` | yes: six hours, at most 6,000 sources and 12,000 source-minutes; an unreadable or oversized file starts empty |
 | Stored triage analyses (attacker command templates and model answers) | `agentdata`: `/agents/state/triage_analyses.json` | capped at `[agents] analysis_reuse_max_entries` (5,000); entries expire after `analysis_reuse_days` (30); `python -m agents analyses --clear` empties it |
 | Triage session and campaign records | `agentdata`: `/agents/reports/sessions/`, `/agents/reports/campaigns/` | yes, after `[agents] record_retention_days` (90) |
 | Digests | `agentdata`: `/agents/reports/daily/` | no |
@@ -1250,7 +1251,19 @@ lab exec agents python -m agents ship --dry-run --log /data/ssh_log.log "${args[
 ```
 
 `lab` is the function from [Lab deployment](#lab-deployment) and `args` is an array, so the
-snippets run unchanged in bash and zsh. On another stack, replace `lab` with your own
+snippets run unchanged in bash and zsh.
+
+To see what the behaviour rules match over a log, run `behaviours`:
+
+```bash
+lab exec agents python -m agents behaviours --log /data/ssh_log.log "${args[@]}"
+```
+
+It prints, per enabled rule, the number of matched records and sources and the matched
+record ids. It reads the rules from `[behaviours]`, makes no model call, writes no
+records, and keeps its cursor and evidence in a temporary directory it removes, so the
+state directory is left as it was. Sessions still open and campaigns whose hour has not
+yet ended are not evaluated. On another stack, replace `lab` with your own
 `docker compose` command line.
 
 ## Operator console

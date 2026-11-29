@@ -839,7 +839,6 @@ def test_facets_count_records_per_entry_most_first(api, signals):
     assert label == ui_fixture.SCRIPT          # served as text, the console sets it as text
 
 
-
 def test_a_no_framework_indicator_is_a_signal_facet_and_filter(api, tree, signals):
     from agents.indicators import IndicatorMatch
     seen = (tree.now - datetime.timedelta(minutes=5)).isoformat(timespec="seconds")
@@ -859,6 +858,56 @@ def test_a_no_framework_indicator_is_a_signal_facet_and_filter(api, tree, signal
     body = ok(api, "/api/records", signal="scanner-ua-sqlmap")
     assert [i["id"] for i in body["items"]] == [record.id] and body["total"] == 1
     assert body["items"][0]["signals"]["frameworks"] == []
+
+
+@pytest.fixture
+def new_rule_records(tree):
+    """A campaign matched by the cross-service chain (with its stages) and one matched by
+    the single-GET probe rule, labelled as the shipped rules label them."""
+    from agents.behaviours import BehaviourMatch, ChainStage, load_rules
+
+    labels = {r.id: r.label for r in load_rules().rules}
+    at = tree.now - datetime.timedelta(minutes=5)
+    stamp = at.isoformat(timespec="seconds")
+    chain_match = BehaviourMatch(
+        id="cross-service-chain", label=labels["cross-service-chain"], confidence="medium",
+        count=3, stages=[
+            ChainStage(name="sweep", first=stamp, last=stamp, count=4, services=["ssh", "http"]),
+            ChainStage(name="enumeration", first=stamp, last=stamp, count=12, services=["http"]),
+            ChainStage(name="authentication", first=stamp, last=stamp, count=3,
+                       services=["ssh"])])
+    probe_match = BehaviourMatch(id="single-get-probes", label=labels["single-get-probes"],
+                                 confidence="low", count=3, first_seq=1, last_seq=3)
+    records = {
+        "chain": ui_fixture._record("campaign-http-203_0_113_80-chain", "campaign", "http",
+                                    "203.0.113.80", at, "BENIGN", behaviours=[chain_match]),
+        "probe": ui_fixture._record("campaign-http-203_0_113_81-probe", "campaign", "http",
+                                    "203.0.113.81", at, "BENIGN", behaviours=[probe_match]),
+    }
+    for r in records.values():
+        triage.write_record(r, tree.reports)
+    return {name: r.id for name, r in records.items()}, labels
+
+
+def test_new_rules_appear_in_the_signals_facet_and_filter(api, new_rule_records):
+    ids, labels = new_rule_records
+    facets = {f["id"]: f for f in ok(api, "/api/records")["facets"]["signals"]}
+    for rule_id, name in (("cross-service-chain", "chain"), ("single-get-probes", "probe")):
+        assert (facets[rule_id]["type"], facets[rule_id]["records"]) == ("behaviour", 1)
+        assert facets[rule_id]["label"] == labels[rule_id]
+        body = ok(api, "/api/records", signal=rule_id, per=200)
+        assert [i["id"] for i in body["items"]] == [ids[name]] and body["total"] == 1
+
+
+def test_a_chain_match_shows_its_stages_on_the_record_page(api, new_rule_records):
+    ids, _ = new_rule_records
+    f = ok(api, f"/api/records/{ids['chain']}")["findings"]
+    [b] = f["behaviours"]
+    assert [s["name"] for s in b["stages"]] == ["sweep", "enumeration", "authentication"]
+    assert b["stages"][0]["services"] == ["ssh", "http"]
+    [line] = f["lines"]
+    assert "3 stages: sweep" in line and "enumeration" in line and "(ssh)" in line
+
 
 def test_facets_follow_the_other_filters_but_not_their_own(api, signals):
     facets = ok(api, "/api/records", framework="ARTEX")["facets"]
