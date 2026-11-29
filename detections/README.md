@@ -142,8 +142,8 @@ left out whole and logged.
 `detections/behaviours/*.toml` hold rules over a campaign's HTTP request sequence, and one
 kind over a source's activity across every service; `[behaviours] enabled` and `path`
 turn them off or point at other files. Each `[[rules]]`
-entry has `id`, `kind`, `label`, `confidence`, `description`, optional `enabled`, and the
-kind's thresholds:
+entry has `id`, `kind`, `label`, `confidence`, `description`, optional `enabled`,
+`sources` and `notes`, and the kind's thresholds:
 
 | Kind | Thresholds | Matches when |
 |---|---|---|
@@ -153,6 +153,7 @@ kind's thresholds:
 | `recovery_probing` | `min_steps`, `min_flows` | that many username, recovery, reset or activation flow requests across that many flow kinds |
 | `marker_reuse` | `min_hits`, `other_source_only` | a per-source marker served to a source came back in a request (with `other_source_only`, from a different source) |
 | `single_probe` | `min_targets`, `max_per_target`, `follow_seconds` | at least `min_targets` targets (destination port, host name, site) each received a single GET that asked to close its connection (`conn_close`) and was the only request on it, and no target received more than `max_per_target`; a probe answered 3xx whose next request to the same host and port, within `follow_seconds`, asks for another path is followed, and neither request counts |
+| `path_set` | `paths`, `distinctive`, `min_paths`, `min_distinctive`, `window_seconds` | inside some window of `window_seconds` (1 to 3600), at least `min_paths` distinct paths of `paths` were requested, at least `min_distinctive` of them from `distinctive` (a subset of `paths`); paths match exactly and case-sensitively, one trailing slash is ignored on either side, and the query is not part of the path; at most 1,000 paths and 200 distinctive, each printable ASCII starting with `/`, at most 200 characters, without `?` or `#` |
 | `service_chain` | `window_seconds`, `min_stages`, `sweep_min_ports`, `enum_min_paths`, `probe_min_requests`, `auth_min_attempts` | one source (an IPv4 address or an IPv6 /64) shows at least `min_stages` of four stages inside some window of `window_seconds` (whole minutes, 60 to 3600) that overlaps the record: `sweep` (that many destination ports, any service), `enumeration` (that many distinct HTTP paths), `probing` (that many HTTP requests with an injection or traversal marker in the path, query or logged body), `authentication` (that many attempts on any service, SSH included) |
 
 `recon.toml` ships one rule of each kind. The first five are labelled "agentic
@@ -173,6 +174,17 @@ goes on the source's campaign records whose time overlaps the window, with each 
 times, count and services, and does not ask the model for a narrative. Campaigns are
 triaged at least `window_seconds` after their hour ends (ten minutes by default), so the
 evidence after their last event is in.
+
+`artex.toml` ships `artex-api-wordlist` (`path_set`, medium confidence, `min_paths = 40`,
+`min_distinctive = 5`, `window_seconds = 600`): the 126 path strings of the ARTEX
+api-recon wordlist, sorted, and the 10 of them that appear in none of SecLists'
+Discovery/Web-Content API lists, `common.txt` or `quickhits.txt` (as a whole path or as the
+part after `/api/v1/`), nuclei-templates or Nmap's `http-enum` fingerprints, and that name
+no common framework route. Its `sources` link the wordlist at a pinned commit and its
+`notes` say what the distinctive paths were compared against. The match is labelled with
+the wordlist's name, gives the record the `behaviour` identity and does not ask the model
+for a narrative. Any rule may carry `sources` (up to five https links) and `notes` (up to
+1,000 characters).
 
 Indicator and behaviour matches appear on the triage record, in the digest and in the
 console, and playbooks can use them (`behaviours_any`, `indicator_confidence_at_least`; see

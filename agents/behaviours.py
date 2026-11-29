@@ -27,6 +27,10 @@ A rule file (``detections/behaviours/*.toml``) holds ``[[rules]]`` entries. Each
   ``authentication`` (``auth_min_attempts`` attempts on any service). It reads the
   per-source evidence ledger (``agents.chain``), not the campaign's requests, and is
   evaluated with ``RuleSet.evaluate_chain``.
+- ``path_set``: inside some ``window_seconds``, at least ``min_paths`` distinct paths of
+  the rule's ``paths``, at least ``min_distinctive`` of them from its ``distinctive``
+  subset. Paths match exactly and case-sensitively; one trailing slash is ignored on both
+  sides (``/api/v1/edges/`` is ``/api/v1/edges``), and the query is never part of a path.
 
 Every count is a single pass over at most ``MAX_REQUESTS_KEPT`` requests. A match is
 reported on the record (``behaviours``) and nowhere else: it never changes the record's
@@ -38,12 +42,14 @@ from __future__ import annotations
 
 import datetime
 import logging
+import re
 import tomllib
 from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Annotated, Iterable, Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, \
+    model_validator
 
 from agents import REPO_ROOT
 from agents.chain import ITEMS_PER_SLOT, SERVICES, Ledger
@@ -55,6 +61,24 @@ DEFAULT_DIR = REPO_ROOT / "detections" / "behaviours"
 MAX_RULES = 100
 MAX_FILE_BYTES = 1 << 20
 LIMIT = 1_000_000
+MAX_SET_PATHS = 1000          # paths in one path_set rule
+MAX_DISTINCTIVE = 200         # of them in its distinctive subset
+PATH_MAX = 200                # characters in one rule path
+_RULE_PATH = re.compile(r"/[!-~]{0,%d}" % (PATH_MAX - 1))
+
+
+def set_path(path: str) -> str:
+    """A path as the path rules compare it: one trailing slash dropped, except on ``/``."""
+    return path[:-1] if len(path) > 1 and path.endswith("/") else path
+
+
+def _rule_path(value: str) -> str:
+    """A rule's path: printable ASCII starting with ``/``, no query or fragment, at most
+    ``PATH_MAX`` characters, normalised with ``set_path``."""
+    if not isinstance(value, str) or not _RULE_PATH.fullmatch(value) or "?" in value \
+            or "#" in value:
+        raise ValueError(f"path must be printable ASCII starting with /: {str(value)[:60]!r}")
+    return set_path(value)
 
 
 class Strict(BaseModel):
@@ -67,6 +91,18 @@ class _Rule(Strict):
     label: str = Field(min_length=1, max_length=120)
     confidence: Confidence
     description: str = Field(default="", max_length=500)
+    # Where the rule's facts come from (links pinned to a commit or tag) and plain notes.
+    sources: list[str] = Field(default_factory=list, max_length=5)
+    notes: str = Field(default="", max_length=1000)
+
+    @field_validator("sources")
+    @classmethod
+    def _sources(cls, v: list[str]) -> list[str]:
+        for url in v:
+            if not url.startswith("https://") or len(url) > 300 or any(
+                    c.isspace() or ord(c) < 32 for c in url):
+                raise ValueError(f"source must be an https URL: {url[:60]!r}")
+        return v
 
 
 class DiscoveryThenUse(_Rule):
@@ -122,8 +158,38 @@ class ServiceChain(_Rule):
                 "probing": self.probe_min_requests, "authentication": self.auth_min_attempts}
 
 
+class PathSet(_Rule):
+    kind: Literal["path_set"]
+    paths: list[str] = Field(min_length=1, max_length=MAX_SET_PATHS)
+    distinctive: list[str] = Field(default_factory=list, max_length=MAX_DISTINCTIVE)
+    min_paths: int = Field(ge=1, le=MAX_SET_PATHS)
+    min_distinctive: int = Field(default=0, ge=0, le=MAX_DISTINCTIVE)
+    window_seconds: int = Field(default=600, ge=1, le=3600)
+
+    @field_validator("paths", "distinctive")
+    @classmethod
+    def _paths(cls, v: list[str]) -> list[str]:
+        out = [_rule_path(p) for p in v]
+        if len(set(out)) != len(out):
+            raise ValueError("a path is listed twice")
+        return out
+
+    @model_validator(mode="after")
+    def _counts(self):
+        if not set(self.distinctive) <= set(self.paths):
+            raise ValueError("every distinctive path must also be in paths")
+        if self.min_paths > len(self.paths):
+            raise ValueError("min_paths is larger than paths")
+        if self.min_distinctive > len(self.distinctive):
+            raise ValueError("min_distinctive is larger than distinctive")
+        if self.min_distinctive > self.min_paths:
+            raise ValueError("min_distinctive is larger than min_paths")
+        return self
+
+
 Rule = Annotated[Union[DiscoveryThenUse, AdaptiveRetries, ObjectEnumeration, RecoveryProbing,
-                       MarkerReuse, SingleProbe, ServiceChain], Field(discriminator="kind")]
+                       MarkerReuse, SingleProbe, ServiceChain, PathSet],
+                 Field(discriminator="kind")]
 
 # Kinds whose match asks the model for a narrative of the campaign.
 NARRATIVE_KINDS = frozenset({"discovery_then_use", "adaptive_retries", "object_enumeration",
@@ -149,7 +215,8 @@ class ChainStage(Strict):
 
 
 RuleKind = Literal["discovery_then_use", "adaptive_retries", "object_enumeration",
-                   "recovery_probing", "marker_reuse", "single_probe", "service_chain"]
+                   "recovery_probing", "marker_reuse", "single_probe", "service_chain",
+                   "path_set"]
 
 
 class BehaviourMatch(Strict):
@@ -272,9 +339,37 @@ def _single_probe(rule: SingleProbe, reqs: list):
     return None
 
 
+def _path_set(rule: PathSet, reqs: list):
+    """The window of at most ``window_seconds`` with the most distinct set paths, when it
+    reaches both counts. One pass with two pointers over the requests in time order."""
+    paths = set(rule.paths)
+    distinctive = set(rule.distinctive)
+    ordered = sorted((r for r in reqs if set_path(r.path) in paths), key=lambda r: r.ts)
+    keys = [set_path(r.path) for r in ordered]
+    held: Counter = Counter()
+    rare = 0
+    best = None
+    start = 0
+    for end, key in enumerate(keys):
+        held[key] += 1
+        rare += held[key] == 1 and key in distinctive
+        while (ordered[end].ts - ordered[start].ts).total_seconds() > rule.window_seconds:
+            gone = keys[start]
+            held[gone] -= 1
+            if not held[gone]:
+                del held[gone]
+                rare -= gone in distinctive
+            start += 1
+        if len(held) >= rule.min_paths and rare >= rule.min_distinctive \
+                and (best is None or len(held) > best[0]):
+            best = (len(held), ordered[start:end + 1])
+    return best
+
+
 _EVAL = {"discovery_then_use": _discovery_then_use, "adaptive_retries": _adaptive_retries,
          "object_enumeration": _object_enumeration, "recovery_probing": _recovery_probing,
-         "marker_reuse": _marker_reuse, "single_probe": _single_probe}
+         "marker_reuse": _marker_reuse, "single_probe": _single_probe,
+         "path_set": _path_set}
 
 
 def _seq_span(hits: list) -> tuple[Optional[int], Optional[int]]:

@@ -326,8 +326,9 @@ it as a condition. It never changes a judgement and never puts a source on the b
 ## Behaviour rules
 
 Behaviour rules live in `detections/behaviours/*.toml`. Each `[[rules]]` entry has `id`,
-`kind`, `label`, `confidence`, `description`, an optional `enabled`, and the kind's
-thresholds. The shipped `recon.toml` has one rule of each kind:
+`kind`, `label`, `confidence`, `description`, an optional `enabled`, optional `sources`
+and `notes`, and the kind's thresholds. The shipped `recon.toml` has one rule of each of
+these kinds:
 
 | id | kind | matches when | shipped thresholds | confidence |
 |---|---|---|---|---|
@@ -350,11 +351,26 @@ enumeration, injection or traversal probing, and authentication attempts on any 
 Its thresholds and the evidence it keeps are in
 [detections/README.md](../detections/README.md#behaviour-rules).
 
+`artex.toml` holds the request data of one public tool, with each rule's `sources` linking
+the tool's file at a pinned commit:
+
+| id | kind | matches when | shipped thresholds | confidence |
+|---|---|---|---|---|
+| `artex-api-wordlist` | `path_set` | inside ten minutes, 40 or more distinct paths of the 126 in the ARTEX api-recon wordlist, 5 or more of them from its 10 uncommon certificate, enrolment, edge, peer and renewal-queue routes | `min_paths = 40`, `min_distinctive = 5`, `window_seconds = 600` | medium |
+
+The distinctive paths are ones that common scanner wordlists and templates do not request,
+so a large generic directory or API brute force, which shares the wordlist's generic paths
+(`/login`, `/swagger.json`, `/api/v1/users` and the like), stays below `min_distinctive`.
+Anyone can run a public wordlist, so the label names the wordlist, and the record's "what
+this is" class is `behaviour`, not `framework`. A wordlist run answered mostly 404 often
+matches `adaptive-retries` as well.
+
 Scanners, uptime monitors and other clients share the `single-get-probes` shape, so it is
 labelled "probe shape" and a match of it alone does not ask the model for a narrative; the
-other five do.
+other five rules in `recon.toml` do. `artex-api-wordlist` and `cross-service-chain` matches
+do not ask for one either.
 
-The other shipped labels say "agentic reconnaissance". On a record that also matched an
+The labels of the `recon.toml` rules say "agentic reconnaissance". On a record that also matched an
 indicator naming a framework, a behaviour is described as like it ("ARTEX-like"), never as
 attributed to it. The model sees the request sequence, not the labels.
 
