@@ -53,7 +53,7 @@ def _call(fn: Callable, timeout: float):
         try:
             box.append(fn())
         except Exception:  # noqa: BLE001 - any resolver failure is an empty answer
-            pass
+            return
 
     t = threading.Thread(target=run, name="rdns", daemon=True)
     t.start()
