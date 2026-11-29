@@ -43,7 +43,9 @@ def _norm(text: str) -> str:
 
 def _event(e: dict) -> dict:
     keep = {k: e.get(k) for k in ("event", "message", "username", "password", "success")}
-    keep["data"] = {k: v for k, v in (e.get("data") or {}).items() if k not in ("nonce",)}
+    # The recorded events hold no conn_close key; every request here asks to close.
+    keep["data"] = {k: v for k, v in (e.get("data") or {}).items()
+                    if k not in ("nonce", "conn_close")}
     return json.loads(_norm(json.dumps(keep, sort_keys=True)))
 
 

@@ -685,6 +685,7 @@ header and body fields, so the 32-key cap never drops them:
 |---|---|---|
 | `seq` | every request | This source's request number on this listener. |
 | `req` | every request | Request number on the connection; `task_name` is the connection ID. |
+| `conn_close` | a request whose `Connection` header carries the `close` token | `true`; absent otherwise, including HTTP/1.0 requests without the header. |
 | `resp_type` | every request | Response `Content-Type`; empty when none is sent (a redirect). |
 | `resp_bytes` | every request | Response body bytes sent (0 for HEAD). |
 | `lure_id` | an asset, a route with a `lure`, or the OpenAPI document when `openapi_advertises` is set | The lure ID answered. |

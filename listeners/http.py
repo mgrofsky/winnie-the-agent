@@ -176,6 +176,17 @@ class Request:
         return None
 
 
+def asks_close(req: Request) -> bool:
+    """Whether a ``Connection`` header of the request carries the ``close`` token (any case,
+    in a comma-separated list). Every ``Connection`` field counts; the header bytes are
+    already bounded by the parser. An HTTP/1.0 request without the token does not ask."""
+    for k, v in req.headers:
+        if k.lower() == "connection" and any(t.strip().lower() == "close"
+                                             for t in v.split(",")):
+            return True
+    return False
+
+
 class HttpError(Exception):
     def __init__(self, status: int, reason: str) -> None:
         super().__init__(reason)
@@ -1374,6 +1385,8 @@ async def handle(conn: Conn) -> None:
             if k in ex.log:
                 data[k] = ex.log[k]
         data["seq"], data["req"] = ex.seq, nreq
+        if asks_close(req):
+            data["conn_close"] = True
         for k in EVIDENCE_KEYS:
             if k in ex.ev:
                 data[k] = ex.ev[k]
