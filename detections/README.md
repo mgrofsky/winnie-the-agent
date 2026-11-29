@@ -92,7 +92,8 @@ file that does not validate is left out whole and logged. Shipped files:
 - `sip-tooling.toml`: the SIP user agents of SIPVicious (`friendly-scanner`), sippts
   (`pplsip`) and sipsak, class `tool`.
 - `ssh-clients.toml`: the SSH identification strings of Go `x/crypto/ssh` (also zgrab2's
-  default), libssh, libssh2, Paramiko, AsyncSSH, JSch and Nmap's host-key script, class
+  default), libssh (the current form and the hyphen form of 0.7.3 and older), libssh2,
+  Paramiko, AsyncSSH, JSch and Nmap's host-key script, class
   `tool`. Most are libraries used by ordinary software too: a match names the library.
 - `research-scanners.toml`: Censys's published user agent, driftnet.io's
   `internet-measurement.com` host names and the Internet Census Group's

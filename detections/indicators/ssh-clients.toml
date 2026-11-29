@@ -36,6 +36,21 @@ reported = "2026-11-28"
 notes = "libssh clients send SSH-2.0-libssh_<version>, set at build time. Shared by ordinary software built on the library as well as by guessing tools."
 
 [[indicators]]
+id = "ssh-client-libssh-old"
+type = "ssh_client"
+match = "prefix"
+value = "SSH-2.0-libssh-"
+label = "SSH client library: libssh (0.7.3 and older)"
+tool = "libssh"
+confidence = "low"
+sources = [
+    "https://github.com/libssh/libssh-mirror/blob/libssh-0.7.3/include/libssh/priv.h#L152",
+    "https://github.com/libssh/libssh-mirror/commit/4f7be0dbb21cb0dd68f4f2b0ad28e1b4fa474082",
+]
+reported = "2026-11-29"
+notes = "libssh up to 0.7.3 sends SSH-2.0-libssh-<version>, with a hyphen; 0.7.4 changed it to an underscore. A release this old in current traffic is usually a fixed string in a guessing tool."
+
+[[indicators]]
 id = "ssh-client-libssh2"
 type = "ssh_client"
 match = "prefix"
