@@ -1600,23 +1600,38 @@ GeoLookupFn = Callable[[str], Optional[GeoInfo]]
 def with_geo(record: TriageRecord, geo: Optional[GeoLookupFn]) -> TriageRecord:
     """``record`` with ``src_geo`` filled from ``geo`` when it has none and the lookup
     answers (the aggregated unverified record has no one address), or with its stored
-    ``src_geo`` given a network class when it was written without one. Never raises."""
+    ``src_geo`` given a network class when it was written without one. That class comes
+    from the stored AS number and owner (``geo.netclass``, as ``GeoLookup`` has it), with
+    the range files and type fields read by address; a plain lookup callable gives the
+    class of a lookup now. Never raises."""
     stored = record.src_geo
     if geo is None or record.src_ip == UNVERIFIED_SOURCE or \
             (stored is not None and (stored.netclass is not None or stored.note)):
         return record
+    if stored is not None:
+        net = _stored_netclass(record.src_ip, stored, geo)
+        if net is None:
+            return record
+        return record.model_copy(update={"src_geo": stored.model_copy(
+            update={"netclass": net})})
     try:
         found = geo(record.src_ip)
     except Exception:  # noqa: BLE001 - the lookup promises not to raise; belt and braces
         found = None
     if found is None or found.empty:
         return record
-    if stored is not None:
-        if found.netclass is None:
-            return record
-        return record.model_copy(update={"src_geo": stored.model_copy(
-            update={"netclass": found.netclass})})
     return record.model_copy(update={"src_geo": found})
+
+
+def _stored_netclass(ip: str, stored: GeoInfo, geo: GeoLookupFn) -> Optional[NetClass]:
+    try:
+        classify = getattr(geo, "netclass", None)
+        if callable(classify):
+            return classify(ip, stored.asn, stored.as_org or "")
+        found = geo(ip)
+        return found.netclass if found is not None else None
+    except Exception:  # noqa: BLE001 - the lookup promises not to raise; belt and braces
+        return None
 
 
 ShodanLookupFn = Callable[[str], Optional[ShodanInfo]]

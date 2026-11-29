@@ -46,7 +46,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Callable, Optional
 
-from agents.triage import GEO_NAME_MAX, GEO_ORG_MAX, GeoInfo, clean_text
+from agents.triage import GEO_NAME_MAX, GEO_ORG_MAX, GeoInfo, NetClass, clean_text
 
 if TYPE_CHECKING:
     from agents.netclass import NetClassifier
@@ -311,6 +311,7 @@ class GeoLookup:
         self._lock = threading.Lock()
         self._cache: OrderedDict[str, Optional[GeoInfo]] = OrderedDict()
         self._points: OrderedDict[str, Optional[tuple[float, float]]] = OrderedDict()
+        self._classes: OrderedDict[tuple, Optional[NetClass]] = OrderedDict()
         self._cache_size = max(1, cache_size)
         self._recheck = recheck_seconds
         self._clock = clock
@@ -372,6 +373,7 @@ class GeoLookup:
             self._generation += 1
             self._cache.clear()
             self._points.clear()
+            self._classes.clear()
 
     def generation(self) -> int:
         """A number that changes each time a lookup or network-class file is reloaded, so a
@@ -388,6 +390,7 @@ class GeoLookup:
                     db.reader = None
             self._cache.clear()
             self._points.clear()
+            self._classes.clear()
 
     # -- lookups --
 
@@ -450,10 +453,50 @@ class GeoLookup:
             log.debug("IP position lookup failed", exc_info=True)
             return None
 
+    def netclass(self, address: object, asn: Optional[int] = None,
+                 as_org: str = "") -> Optional[NetClass]:
+        """The network class of ``address`` with the AS number and owner a stored record
+        holds: the range files and type fields by address as ``lookup`` reads them, then the
+        AS number list and owner-name words with ``asn`` and ``as_org``. None when the
+        network class is off, the value is not an address or the address is not global.
+        Cached like ``lookup``; never raises."""
+        if self._net is None:
+            return None
+        try:
+            ip = parse_target(address)
+            if ip is None or non_global_label(ip) is not None:
+                return None
+            key = (str(ip), asn if isinstance(asn, int) else None, as_org or "")
+            with self._lock:
+                self._refresh()
+                if key in self._classes:
+                    self._classes.move_to_end(key)
+                    return self._classes[key]
+                _, records = self._read(ip)
+                found = self._net.classify(ip, key[1], key[2], records)
+                self._classes[key] = found
+                if len(self._classes) > self._cache_size:
+                    self._classes.popitem(last=False)
+                return found
+        except Exception:  # noqa: BLE001 - never raise into a caller
+            log.debug("network class lookup failed", exc_info=True)
+            return None
+
     def _find(self, ip) -> Optional[GeoInfo]:
         label = non_global_label(ip)
         if label is not None:
             return GeoInfo(note=label)
+        fields, records = self._read(ip)
+        if self._net is not None:
+            fields["netclass"] = self._net.classify(ip, fields.get("asn"),
+                                                    fields.get("as_org", ""), records)
+        info = GeoInfo(**{k: v for k, v in fields.items() if v not in ("", None)})
+        return None if info.empty else info
+
+    def _read(self, ip) -> tuple[dict, list[tuple[str, object]]]:
+        """The place fields of global address ``ip`` from the open files, and each file's
+        record for it (``(file name, record)``, the type file first) for the network class.
+        The caller holds the lock."""
         fields: dict = {}
         records: list[tuple[str, object]] = []
         for db in self._dbs:
@@ -476,10 +519,7 @@ class GeoLookup:
             # Type fields: the type file first, then the [geoip] files' own records.
             records.sort(key=lambda r: r[0] != os.path.basename(
                 self._net.settings.type_db or ""))
-            fields["netclass"] = self._net.classify(ip, fields.get("asn"),
-                                                    fields.get("as_org", ""), records)
-        info = GeoInfo(**{k: v for k, v in fields.items() if v not in ("", None)})
-        return None if info.empty else info
+        return fields, records
 
 
 def from_config(config, **kwargs) -> GeoLookup:

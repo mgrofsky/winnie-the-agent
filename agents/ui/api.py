@@ -1733,16 +1733,17 @@ class Api:
         identities = self._source_identities()
         if ident:
             fresh = [e for e in fresh if (identities.get(e[activity.SRC]) or ("",))[0] == ident]
+        counts, covered, record, loading = self._map_counts(win, window, entries, info, since,
+                                                            now)
+        looked, over = self._map_lookups(counts, window, mask)
         places: dict[str, tuple] = {}
 
         def where(src: Optional[str]) -> tuple:
             """(point, place, country code, network class) of a raw source, looked up once
-            per answer."""
+            per answer and only for the sources ``_map_lookups`` picked."""
             if src not in places:
-                if src is None or len(places) >= MAP_LOOKUPS or mask(src) != src:
-                    places[src] = (None, None, None, None)
-                else:
-                    places[src] = self._map_place(src)
+                places[src] = self._map_place(src) if src in looked \
+                    else (None, None, None, None)
             return places[src]
 
         def net_of(src: Optional[str]) -> str:
@@ -1769,24 +1770,23 @@ class Api:
             if f is not None:
                 f.close()
         newest = entries[-1][activity.OFF] if entries else None
-        counts, covered, record, loading = self._map_counts(win, window, entries, info, since,
-                                                            now)
         sources = self._map_sources(counts, mask, where, judged, frameworks, identities, ident,
                                     net)
         # Sources of the window per identity class (a source with no record has none).
         facet = Counter(identities[src][0] for src in counts.sources if src in identities)
-        # And per network class, busiest first so the lookup cap covers the most events.
-        nets = Counter(c for src, _ in sorted(counts.sources.items(), key=lambda kv: -kv[1][0])
-                       if (c := net_of(src)))
+        # And per network class, over the sources given a lookup.
+        nets = Counter(c for src in counts.sources if (c := net_of(src)))
         return 200, {"items": items, "skipped": len(fresh) - len(shown), "newest": newest,
                      "log_id": log_id, "window": win, "since": _iso_ts(since),
                      "history": {"covered_since": _iso_ts(covered), "record_start": record,
                                  "loading": loading},
                      "located": bool(getattr(self.geo, "enabled", self.geo is not None)),
                      "sources": sources,
-                     # False when the list may be cut at its cap, so a source it leaves
-                     # out may still belong to it.
-                     "sources_complete": len(sources) < MAP_SOURCES,
+                     # False when the list may be cut at its cap, or a class filter is on
+                     # and some sources had no lookup, so a source it leaves out may still
+                     # belong to it.
+                     "sources_complete": len(sources) < MAP_SOURCES
+                     and not (net and over),
                      "identity": ident or None,
                      "identities": [{"class": k, "sources": facet[k]}
                                     for k in identity.CLASSES if facet[k]],
@@ -1797,6 +1797,27 @@ class Api:
                      "sensor": {"name": self.sensor, "label": self.map_label or self.sensor,
                                 "point": list(self.map_home or MAP_HOME_DEFAULT),
                                 "placed": self.map_home is not None}}
+
+    @staticmethod
+    def _map_lookups(counts: "rollup.Counts", window: list, mask) -> tuple[set, bool]:
+        """The raw sources one map answer looks up, and whether more placeable sources were
+        left without one. A source is placeable when masking leaves it as it is. The pick is
+        the window's ``MAP_LOOKUPS`` busiest placeable sources by its counts (ties by
+        address), then those only the index holds, so it is the same for every cursor and
+        every event order."""
+        ranked = [src for src, _ in sorted(counts.sources.items(),
+                                           key=lambda kv: (-kv[1][0], kv[0]))]
+        extra = Counter(e[activity.SRC] for e in window
+                        if e[activity.SRC] is not None and e[activity.SRC] not in counts.sources)
+        ranked += [src for src, _ in sorted(extra.items(), key=lambda kv: (-kv[1], kv[0]))]
+        looked: set = set()
+        for src in ranked:
+            if src is None or mask(src) != src:
+                continue
+            if len(looked) >= MAP_LOOKUPS:
+                return looked, True
+            looked.add(src)
+        return looked, False
 
     def _map_place(self, src: str) -> tuple:
         point = getattr(self.geo, "point", None) if self.geo is not None else None
@@ -1942,9 +1963,9 @@ class Api:
 
     def _map_totals(self, counts: "rollup.Counts", window: list, mask, where, since: float,
                     now: float) -> dict:
-        """Events, services and countries of ``counts`` (a source's country looked up
-        busiest first, so ``MAP_LOOKUPS`` covers the most events), and the newest
-        ``MAP_MINUTES`` minutes of the window from the index."""
+        """Events, services and countries of ``counts`` (a source without a lookup counts
+        as ``unknown``), and the newest ``MAP_MINUTES`` minutes of the window from the
+        index."""
         countries: dict[str, int] = {}
         if counts.unattributed:
             countries["unknown"] = counts.unattributed

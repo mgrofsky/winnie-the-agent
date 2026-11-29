@@ -18,7 +18,7 @@ import os
 import pytest
 import ui_fixture
 
-from agents import identity, netclass
+from agents import enrich, identity, netclass
 from agents.enrich import GeoLookup, GeoSettings
 from agents.netclass import (
     NetClassifier,
@@ -470,6 +470,34 @@ def test_old_stored_place_gets_a_class_when_shown():
     shown = with_geo(rec, lambda ip: later)
     assert shown.src_geo.country_code == "DE" and shown.src_geo.netclass.klass == "cloud"
     assert with_geo(shown, lambda ip: None).src_geo.netclass.klass == "cloud"
+
+
+def test_old_stored_place_is_classed_by_its_stored_as_number(tmp_path, monkeypatch):
+    monkeypatch.setattr(enrich, "non_global_label", lambda ip: None)
+    # No AS database at all: the stored AS number still places the record.
+    clf = NetClassifier(NetSettings(path=_data(tmp_path)), log_status=False)
+    bare = GeoLookup(GeoSettings(), classifier=clf, log_status=False)
+    rec = _record(src_geo=GeoInfo(country_code="DE", asn=64500, as_org="Example Cloud"))
+    shown = with_geo(rec, bare).src_geo
+    assert shown.netclass.klass == "cloud" and shown.netclass.source == "asns.toml AS64500"
+    assert shown.asn == 64500 and shown.country_code == "DE"
+    # The AS database now puts the address in another AS: the class follows the stored one.
+    asn_db = tmp_path / "asn.mmdb"
+    asn_db.write_bytes(b"x")
+    files = {str(asn_db): {"198.51.100.7": {"autonomous_system_number": 64501,
+                                            "autonomous_system_organization": "Example"}}}
+    geo = GeoLookup(GeoSettings(asn_db=str(asn_db)), opener=lambda p: FakeReader(files[p]),
+                    classifier=clf, log_status=False)
+    assert geo("198.51.100.7").netclass.klass == "scanner"
+    shown = with_geo(rec, geo).src_geo
+    assert shown.netclass.klass == "cloud" and shown.asn == 64500
+    # The owner's name places a stored AS that is not on the list.
+    named = _record(src_geo=GeoInfo(asn=64999, as_org="Example Hosting"))
+    assert with_geo(named, geo).src_geo.netclass.basis == "name"
+    # A range file, read by address, still comes first.
+    ranges = _ranges(tmp_path, {"vpn.txt": "198.51.100.0/24\n"})
+    ranged = GeoLookup(GeoSettings(), classifier=_clf(tmp_path, ranges), log_status=False)
+    assert with_geo(rec, ranged).src_geo.netclass.klass == "vpn"
 
 
 def test_who_line_names_the_network_but_not_unknown():

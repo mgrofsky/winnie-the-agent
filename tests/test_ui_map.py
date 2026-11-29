@@ -137,6 +137,37 @@ def test_caps_and_skipped(tree, monkeypatch):
     assert get(api, after=delta["newest"])["items"] == []
 
 
+def test_a_class_filter_looks_up_the_busiest_sources_for_every_cursor(tree, monkeypatch):
+    from agents.triage import NetClass
+
+    monkeypatch.setattr(api_mod, "MAP_LOOKUPS", 3)
+    # Three quiet sources come first in time, then three busy ones.
+    quiet = ["203.0.113.13", "203.0.113.14", "203.0.113.15"]
+    busy = {"198.51.100.7": 6, "198.51.100.8": 5, "198.51.100.20": 4}
+    order = quiet + [src for src, n in busy.items() for _ in range(n)]
+    start = tree.now - datetime.timedelta(seconds=60)
+    lines = [{"timestamp": (start + datetime.timedelta(seconds=i)).isoformat(),
+              "src_ip": src, "dst_port": 23, "sensor_protocol": "telnet",
+              "event": "connection", "message": "connection", "task_name": f"telnet-{i}"}
+             for i, src in enumerate(order)]
+    hosting = NetClass(klass="hosting", provider="Example Hosting")
+    nets = {src: hosting for src in [*quiet, *busy]}
+    api = make(tree, lines, geo=FakeGeo(nets=nets))
+    first = get(api, net="hosting")
+    assert [s["src"] for s in first["sources"]] == list(busy)
+    assert first["sources_complete"] is False
+    assert {n["class"]: n["sources"] for n in first["networks"]} == {"hosting": 3}
+    # A cursor past the quiet sources' events: the same sources, counts and facet.
+    after = first["items"][0]["offset"]
+    later = get(api, net="hosting", after=after)
+    assert later["sources"] == first["sources"]
+    assert later["sources_complete"] is False
+    assert later["networks"] == first["networks"]
+    assert later["totals"]["countries"] == first["totals"]["countries"]
+    # Without the filter the list does not depend on lookups, so it is complete.
+    assert get(api)["sources_complete"] is True
+
+
 def test_sources_are_placed_and_judged(tree):
     body = get(make(tree))
     by_src = {s["src"]: s for s in body["sources"]}
