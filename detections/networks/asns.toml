@@ -254,6 +254,24 @@ checked = "2026-11-29"
 notes = "PeeringDB: Hostinger International, type Content."
 
 [[networks]]
+asn = 25369
+class = "hosting"
+provider = "Hydra Communications (Bandwidth)"
+confidence = "medium"
+sources = ["https://www.peeringdb.com/asn/25369", "https://www.bandwidth.co.uk/"]
+checked = "2026-11-29"
+notes = "PeeringDB: Hydra Communications Ltd (EU), type Content. Bandwidth Technologies sells IP transit, cloud and colocation in European data centres."
+
+[[networks]]
+asn = 58325
+class = "hosting"
+provider = "Hydra Communications (Bandwidth)"
+confidence = "medium"
+sources = ["https://www.peeringdb.com/asn/58325", "https://www.bandwidth.co.uk/"]
+checked = "2026-11-29"
+notes = "PeeringDB: Hydra Communications Ltd (ASIA), type Content. Bandwidth Technologies sells IP transit, cloud and colocation."
+
+[[networks]]
 asn = 8560
 class = "hosting"
 provider = "IONOS"
@@ -261,6 +279,15 @@ confidence = "high"
 sources = ["https://www.peeringdb.com/asn/8560", "https://www.ionos.com"]
 checked = "2026-11-29"
 notes = "PeeringDB: IONOS SE, type NSP."
+
+[[networks]]
+asn = 202425
+class = "hosting"
+provider = "IP Volume"
+confidence = "medium"
+sources = ["https://www.peeringdb.com/asn/202425", "https://www.ipvolume.net/"]
+checked = "2026-11-29"
+notes = "PeeringDB: IP Volume. Registry record: INT-NETWORK IP Volume inc. A network across several data centres in Amsterdam."
 
 [[networks]]
 asn = 16265
@@ -344,6 +371,24 @@ checked = "2026-11-29"
 notes = "PeeringDB: Scaleway, type Content."
 
 [[networks]]
+asn = 135377
+class = "hosting"
+provider = "UCloud"
+confidence = "high"
+sources = ["https://www.peeringdb.com/asn/135377", "https://www.ucloud.cn/"]
+checked = "2026-11-29"
+notes = "PeeringDB: UCloud Information Technology (HK) Limited. UCloud is a public cloud provider (virtual servers)."
+
+[[networks]]
+asn = 47890
+class = "hosting"
+provider = "UNMANAGED"
+confidence = "medium"
+sources = ["https://stat.ripe.net/AS47890"]
+checked = "2026-11-29"
+notes = "Registry record: UNMANAGED-DEDICATED-SERVERS UNMANAGED LTD."
+
+[[networks]]
 asn = 20473
 class = "hosting"
 provider = "Vultr"
@@ -351,6 +396,33 @@ confidence = "high"
 sources = ["https://www.peeringdb.com/asn/20473", "https://www.vultr.com/"]
 checked = "2026-11-29"
 notes = "PeeringDB: The Constant Company, type NSP."
+
+[[networks]]
+asn = 21859
+class = "hosting"
+provider = "Zenlayer"
+confidence = "high"
+sources = ["https://www.peeringdb.com/asn/21859", "https://www.zenlayer.com/"]
+checked = "2026-11-29"
+notes = "PeeringDB: Zenlayer Edge Cloud Network - AS21859, type Content. Zenlayer sells bare metal and virtual servers."
+
+[[networks]]
+asn = 29752
+class = "hosting"
+provider = "Zenlayer"
+confidence = "high"
+sources = ["https://www.peeringdb.com/asn/29752", "https://www.zenlayer.com/"]
+checked = "2026-11-29"
+notes = "PeeringDB: Zenlayer Edge Cloud Network - AS29752, type Content. Zenlayer sells bare metal and virtual servers."
+
+[[networks]]
+asn = 62610
+class = "hosting"
+provider = "Zenlayer"
+confidence = "high"
+sources = ["https://www.peeringdb.com/asn/62610", "https://www.zenlayer.com/"]
+checked = "2026-11-29"
+notes = "PeeringDB: Zenlayer Elastic Compute, type Content. Zenlayer sells bare metal and virtual servers."
 
 [[networks]]
 asn = 62371
@@ -434,6 +506,15 @@ checked = "2026-11-29"
 notes = "PeeringDB: Fastly, Inc., type Content."
 
 [[networks]]
+asn = 43515
+class = "cdn"
+provider = "Google (YouTube)"
+confidence = "medium"
+sources = ["https://www.peeringdb.com/asn/43515", "https://stat.ripe.net/AS43515"]
+checked = "2026-11-29"
+notes = "PeeringDB: Google LLC AS43515, type Content. Registry record: YOUTUBE Google Ireland Limited."
+
+[[networks]]
 asn = 398324
 class = "scanner"
 provider = "Censys"
@@ -459,6 +540,33 @@ confidence = "high"
 sources = ["https://docs.censys.com/docs/opt-out-of-data-collection", "https://stat.ripe.net/AS398722"]
 checked = "2026-11-29"
 notes = "Censys lists AS398722 as one of its scanning networks; the registry record names CENSYS-ARIN-03 - Censys, Inc.."
+
+[[networks]]
+asn = 211298
+class = "scanner"
+provider = "Driftnet"
+confidence = "high"
+sources = ["https://internet-measurement.com/", "https://stat.ripe.net/AS211298"]
+checked = "2026-11-29"
+notes = "driftnet.io lists its scanning ranges, among them every IPv4 prefix this AS announces; the registry record names DRIFTNET Driftnet Ltd."
+
+[[networks]]
+asn = 209334
+class = "scanner"
+provider = "Modat"
+confidence = "medium"
+sources = ["https://modat.io/scanning-opt-out/", "https://stat.ripe.net/AS209334"]
+checked = "2026-11-29"
+notes = "Modat publishes its scanning addresses, which include parts of each prefix this AS announces; the registry record names MODAT-01 Modat B.V.."
+
+[[networks]]
+asn = 213412
+class = "scanner"
+provider = "ONYPHE"
+confidence = "medium"
+sources = ["https://www.onyphe.com/about.html", "https://stat.ripe.net/AS213412"]
+checked = "2026-11-29"
+notes = "ONYPHE scans the internet and sets its whois records to its own organisation; the registry record names ONYPHE ONYPHE SAS."
 
 [[networks]]
 asn = 7018
@@ -488,6 +596,24 @@ checked = "2026-11-29"
 notes = "PeeringDB: Bharti Airtel Limited, type NSP. An access network: most of its addresses are home connections, some are business lines."
 
 [[networks]]
+asn = 7843
+class = "isp"
+provider = "Charter Spectrum"
+confidence = "medium"
+sources = ["https://www.peeringdb.com/asn/7843", "https://www.spectrum.com/"]
+checked = "2026-11-29"
+notes = "PeeringDB: Charter Communications (7843), type Cable/DSL/ISP. An access network: most of its addresses are home connections, some are business lines."
+
+[[networks]]
+asn = 10796
+class = "isp"
+provider = "Charter Spectrum"
+confidence = "medium"
+sources = ["https://www.peeringdb.com/asn/10796", "https://www.spectrum.com/"]
+checked = "2026-11-29"
+notes = "PeeringDB: Charter Communications (10796), type Cable/DSL/ISP. An access network: most of its addresses are home connections, some are business lines."
+
+[[networks]]
 asn = 11427
 class = "isp"
 provider = "Charter Spectrum"
@@ -515,6 +641,15 @@ checked = "2026-11-29"
 notes = "PeeringDB: Charter Communications, type Cable/DSL/ISP. An access network: most of its addresses are home connections, some are business lines."
 
 [[networks]]
+asn = 33363
+class = "isp"
+provider = "Charter Spectrum"
+confidence = "medium"
+sources = ["https://www.peeringdb.com/asn/33363", "https://www.spectrum.com/"]
+checked = "2026-11-29"
+notes = "PeeringDB: Charter Communications (33363), type Cable/DSL/ISP. An access network: most of its addresses are home connections, some are business lines."
+
+[[networks]]
 asn = 4134
 class = "isp"
 provider = "China Telecom"
@@ -533,6 +668,24 @@ checked = "2026-11-29"
 notes = "PeeringDB: China Unicom, type NSP. An access network: most of its addresses are home connections, some are business lines."
 
 [[networks]]
+asn = 17816
+class = "isp"
+provider = "China Unicom"
+confidence = "medium"
+sources = ["https://stat.ripe.net/AS17816"]
+checked = "2026-11-29"
+notes = "Registry record: CHINA169-GZ - China Unicom IP network China169 Guangdong province. An access network: most of its addresses are home connections, some are business lines."
+
+[[networks]]
+asn = 3462
+class = "isp"
+provider = "Chunghwa Telecom (HiNet)"
+confidence = "medium"
+sources = ["https://www.peeringdb.com/asn/3462", "https://www.cht.com.tw/"]
+checked = "2026-11-29"
+notes = "PeeringDB: HiNet, type Cable/DSL/ISP. An access network: most of its addresses are home connections, some are business lines."
+
+[[networks]]
 asn = 7922
 class = "isp"
 provider = "Comcast"
@@ -549,6 +702,15 @@ confidence = "medium"
 sources = ["https://www.peeringdb.com/asn/22773"]
 checked = "2026-11-29"
 notes = "PeeringDB: Cox Communications, type Cable/DSL/ISP. An access network: most of its addresses are home connections, some are business lines."
+
+[[networks]]
+asn = 9541
+class = "isp"
+provider = "Cybernet (Cyber Internet Services)"
+confidence = "medium"
+sources = ["https://www.peeringdb.com/asn/9541"]
+checked = "2026-11-29"
+notes = "PeeringDB: Cyber Internet Services (CYBERNET), type NSP. An access network: most of its addresses are home connections, some are business lines."
 
 [[networks]]
 asn = 3320
@@ -605,6 +767,51 @@ checked = "2026-11-29"
 notes = "PeeringDB: Rostelecom, type NSP. An access network: most of its addresses are home connections, some are business lines."
 
 [[networks]]
+asn = 23969
+class = "isp"
+provider = "TOT (NT Broadband)"
+confidence = "medium"
+sources = ["https://www.peeringdb.com/asn/23969"]
+checked = "2026-11-29"
+notes = "PeeringDB: NT Broadband ISP, type Cable/DSL/ISP. Registry record: TOT-NET - TOT Public Company Limited. An access network: most of its addresses are home connections, some are business lines."
+
+[[networks]]
+asn = 27747
+class = "isp"
+provider = "Telecentro"
+confidence = "medium"
+sources = ["https://www.peeringdb.com/asn/27747"]
+checked = "2026-11-29"
+notes = "PeeringDB: Telecentro, type Cable/DSL/ISP. An access network: most of its addresses are home connections, some are business lines."
+
+[[networks]]
+asn = 7303
+class = "isp"
+provider = "Telecom Argentina"
+confidence = "medium"
+sources = ["https://www.peeringdb.com/asn/7303"]
+checked = "2026-11-29"
+notes = "PeeringDB: TELECOM ARGENTINA, type Cable/DSL/ISP. An access network: most of its addresses are home connections, some are business lines."
+
+[[networks]]
+asn = 10481
+class = "isp"
+provider = "Telecom Argentina"
+confidence = "medium"
+sources = ["https://www.peeringdb.com/asn/10481", "https://stat.ripe.net/AS10481"]
+checked = "2026-11-29"
+notes = "PeeringDB: PRIMA (Cablevision, Fibertel), type Cable/DSL/ISP. Registry record: Telecom Argentina S.A.. An access network: most of its addresses are home connections, some are business lines."
+
+[[networks]]
+asn = 22927
+class = "isp"
+provider = "Telefonica Argentina (Movistar)"
+confidence = "medium"
+sources = ["https://www.peeringdb.com/asn/22927", "https://www.movistar.com.ar/"]
+checked = "2026-11-29"
+notes = "PeeringDB: Telefonica de Argentina (TASA), type Enterprise. Movistar Argentina sells home fibre and mobile lines. An access network: most of its addresses are home connections, some are business lines."
+
+[[networks]]
 asn = 3352
 class = "isp"
 provider = "Telefonica Spain"
@@ -612,6 +819,42 @@ confidence = "medium"
 sources = ["https://www.peeringdb.com/asn/3352"]
 checked = "2026-11-29"
 notes = "PeeringDB: Telefonica de España, type Cable/DSL/ISP. An access network: most of its addresses are home connections, some are business lines."
+
+[[networks]]
+asn = 8151
+class = "isp"
+provider = "Telmex (Uninet)"
+confidence = "medium"
+sources = ["https://www.peeringdb.com/asn/8151"]
+checked = "2026-11-29"
+notes = "PeeringDB: Uninet S.A. de C.V., type Network Services, Telmex's network. An access network: most of its addresses are home connections, some are business lines."
+
+[[networks]]
+asn = 9121
+class = "isp"
+provider = "Turk Telekom (TTNet)"
+confidence = "medium"
+sources = ["https://www.peeringdb.com/asn/9121", "https://www.turktelekom.com.tr/"]
+checked = "2026-11-29"
+notes = "PeeringDB: Turk Telekom, type NSP. Registry record: TTNet Turk Telekomunikasyon Anonim Sirketi. Turk Telekom sells home internet through TTNET. An access network: most of its addresses are home connections, some are business lines."
+
+[[networks]]
+asn = 8193
+class = "isp"
+provider = "Uzbektelekom"
+confidence = "medium"
+sources = ["https://stat.ripe.net/AS8193", "https://uztelecom.uz/en/"]
+checked = "2026-11-29"
+notes = "Registry record: BRM-AS Uzbektelekom Joint Stock Company. Uzbektelekom sells home internet and mobile lines. An access network: most of its addresses are home connections, some are business lines."
+
+[[networks]]
+asn = 34250
+class = "isp"
+provider = "Uzbektelekom"
+confidence = "medium"
+sources = ["https://stat.ripe.net/AS34250", "https://uztelecom.uz/en/"]
+checked = "2026-11-29"
+notes = "Registry record: UZTELECOM-AS Uzbektelekom Joint Stock Company. Uzbektelekom sells home internet and mobile lines. An access network: most of its addresses are home connections, some are business lines."
 
 [[networks]]
 asn = 701
