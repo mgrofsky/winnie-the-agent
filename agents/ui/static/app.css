@@ -1182,6 +1182,10 @@ tr.focused {
 }
 td .badge.fw { margin-inline-start: var(--s2); }
 .judged .badge.fw { margin-inline-start: 0; }
+/* What a record is: one short label beside the judgement, in the text colour. */
+.identity { color: var(--text-muted); font-size: 0.85em; white-space: nowrap; }
+.identity-line { font-weight: 600; }
+.chip-id[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
 
 .filters {
   display: flex;

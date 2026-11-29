@@ -148,10 +148,16 @@ class ChainStage(Strict):
     services: list[Service] = Field(default_factory=list, max_length=len(SERVICES))
 
 
+RuleKind = Literal["discovery_then_use", "adaptive_retries", "object_enumeration",
+                   "recovery_probing", "marker_reuse", "single_probe", "service_chain"]
+
+
 class BehaviourMatch(Strict):
-    """One rule a record matched: the count it reached and the requests it spans. A
-    ``service_chain`` match counts stages and lists them in ``stages``."""
+    """One rule a record matched: its kind, the count it reached and the requests it spans.
+    A ``service_chain`` match counts stages and lists them in ``stages``. ``kind`` is
+    absent on records written before it existed."""
     id: str = Field(pattern=ID_PATTERN)
+    kind: Optional[RuleKind] = None
     label: str = Field(max_length=120)
     confidence: Confidence
     count: int = Field(ge=1)
@@ -301,10 +307,15 @@ class RuleSet:
                 continue
             count, hits = found
             first, last = _seq_span(hits)
-            out.append(BehaviourMatch(id=rule.id, label=rule.label, confidence=rule.confidence,
-                                      count=max(1, count), first_seq=first, last_seq=last))
+            out.append(BehaviourMatch(id=rule.id, kind=rule.kind, label=rule.label,
+                                      confidence=rule.confidence, count=max(1, count),
+                                      first_seq=first, last_seq=last))
         return out
 
+
+    def kinds(self) -> dict[str, str]:
+        """Each loaded rule's kind by id (for records whose matches carry no kind)."""
+        return {r.id: r.kind for r in self.rules}
 
     def chain_rules(self) -> list[ServiceChain]:
         return [r for r in self.rules if r.enabled and r.kind == "service_chain"]
@@ -323,8 +334,9 @@ class RuleSet:
                 continue
             stages = [ChainStage(**{**s, "count": min(s["count"], STAGE_COUNT_MAX)})
                       for s in met]
-            out.append(BehaviourMatch(id=rule.id, label=rule.label, confidence=rule.confidence,
-                                      count=len(stages), stages=stages))
+            out.append(BehaviourMatch(id=rule.id, kind=rule.kind, label=rule.label,
+                                      confidence=rule.confidence, count=len(stages),
+                                      stages=stages))
         return out
 
 

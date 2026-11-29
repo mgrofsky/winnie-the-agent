@@ -98,7 +98,16 @@ file that does not validate is left out whole and logged. Shipped files:
   `internet-measurement.com` host names, class `research`.
 
 Every shipped entry cites the tool's source at a release tag or commit, or the operator's
-own page. Client strings are trivially changed, so client entries are low confidence. Add
+own page.
+
+Each record also gets one identity built from its matches, the first that applies in this
+order: `chain` (a `service_chain` behaviour), `probe` (a `single_probe` behaviour),
+`behaviour` (any other behaviour rule), `framework` (an indicator naming a framework),
+`tool` (an indicator of class `tool` with a `tool` name), `research` (an indicator of
+class `research`), else `unidentified`. The label comes from the match: the framework name
+with "-like", the entry's `tool`, or the rule label up to its first colon. A `tool` entry
+without a `tool` name, such as a reconnaissance path, stays in the findings and gives no
+identity. See [operations.md](../docs/operations.md#what-this-is). Client strings are trivially changed, so client entries are low confidence. Add
 your own entries, including addresses, in another file.
 
 ## Behaviour rules

@@ -68,7 +68,7 @@ from typing import Callable, Optional
 
 from pydantic import ValidationError
 
-from agents import analyses, triage
+from agents import analyses, identity, triage
 from agents.budget import ip_key
 from agents.indicators import CONFIDENCE_RANK, FRAMEWORK_PATTERN
 from agents.indicators import ID_PATTERN as SIGNAL_ID_PATTERN
@@ -591,9 +591,10 @@ class _Signals:
     signal_ids: frozenset[str]
     behaviours: int
     indicators: int
+    identity: tuple[str, str] = ("unidentified", "Unidentified")   # (class, label)
 
 
-def _signals_of(r: TriageRecord) -> _Signals:
+def _signals_of(r: TriageRecord, kinds: Optional[dict] = None) -> _Signals:
     frameworks: dict[str, str] = {}
     for m in r.indicator_matches:
         if m.framework and FRAMEWORK_RE.fullmatch(m.framework):
@@ -615,7 +616,21 @@ def _signals_of(r: TriageRecord) -> _Signals:
                     techniques=techniques,
                     covers=frozenset(ids | {i.split(".", 1)[0] for i in ids}),
                     signals=tuple(signals.values()), signal_ids=frozenset(signals),
-                    behaviours=len(r.behaviours), indicators=len(r.indicator_matches))
+                    behaviours=len(r.behaviours), indicators=len(r.indicator_matches),
+                    identity=_identity_of(r, kinds))
+
+
+def _identity_of(r: TriageRecord, kinds: Optional[dict] = None) -> tuple[str, str]:
+    """(class, label) of ``identity.of_record``; unidentified if it cannot be worked out."""
+    try:
+        found = identity.of_record(r, kinds)
+    except Exception:  # noqa: BLE001 - display only
+        return ("unidentified", "Unidentified")
+    return (found["class"], found["label"])
+
+
+def _identity_view(pair: tuple[str, str]) -> dict:
+    return {"class": pair[0], "label": pair[1]}
 
 
 def _signals_view(sig: _Signals) -> dict:
@@ -623,7 +638,8 @@ def _signals_view(sig: _Signals) -> dict:
     return {"frameworks": [{"name": n, "confidence": sig.frameworks[n]}
                            for n in sorted(sig.frameworks)],
             "techniques": [t[0] for t in sig.techniques[:SUMMARY_TECHNIQUES]],
-            "behaviours": sig.behaviours, "indicators": sig.indicators}
+            "behaviours": sig.behaviours, "indicators": sig.indicators,
+            "identity": _identity_view(sig.identity)}
 
 
 def _facets(groups: dict[str, list[_Signals]]) -> dict:
@@ -641,6 +657,7 @@ def _facets(groups: dict[str, list[_Signals]]) -> dict:
         for tid, name in sig.techniques:
             technique_names.setdefault(tid, name)
         techniques.update(sig.covers)
+    identities: Counter = Counter(sig.identity[0] for sig in groups["identity"])
     signals: Counter = Counter()
     signal_info: dict[str, tuple[str, str]] = {}
     for sig in groups["signal"]:
@@ -658,7 +675,9 @@ def _facets(groups: dict[str, list[_Signals]]) -> dict:
                            for k in top(techniques, technique_names, FACET_TECHNIQUES)],
             "signals": [{"id": k, "label": signal_info[k][0], "type": signal_info[k][1],
                          "records": signals[k]}
-                        for k in top(signals, signal_info, FACET_SIGNALS)]}
+                        for k in top(signals, signal_info, FACET_SIGNALS)],
+            "identities": [{"class": k, "records": identities[k]}
+                           for k in identity.CLASSES if identities[k]]}
 
 
 @dataclass
@@ -737,6 +756,26 @@ def _known_as(item: dict, known: Optional[dict]) -> dict:
     otherwise, so answers are as before with the feature off)."""
     if known is not None:
         item["shodan"] = known
+    return item
+
+
+def _rule_kinds(directory: Path) -> dict[str, str]:
+    """Each shipped or configured behaviour rule's kind by id, for records whose matches
+    were written before they carried their kind. Empty when the rules do not load."""
+    try:
+        from agents.behaviours import load_rules
+
+        return load_rules(directory).kinds() if directory.is_dir() else {}
+    except Exception:  # noqa: BLE001 - display only
+        return {}
+
+
+def _identified(item: dict, src: object, identities: dict, mask) -> dict:
+    """``item`` with ``"identity"`` (class and label of its source's newest record) added
+    when there is one and masking leaves the source as it is."""
+    pair = identities.get(src) if isinstance(src, str) else None
+    if pair is not None and mask(src) == src:
+        item["identity"] = _identity_view(pair)
     return item
 
 
@@ -907,7 +946,8 @@ class Api:
         self._facets: tuple[object, dict] = (None, {})
         self._alarm_lock = threading.Lock()
         self._alarm: tuple[float, object] = (float("-inf"), None)
-        self._judged: tuple[object, dict, dict] = (None, {}, {})
+        self._judged: tuple[object, dict, dict, dict] = (None, {}, {}, {})
+        self._rule_kinds = _rule_kinds(p.detections / "behaviours")
         self._routes: list[tuple[re.Pattern, Callable]] = [
             (re.compile(r"overview"), self.overview),
             (re.compile(r"records"), self.records),
@@ -993,7 +1033,8 @@ class Api:
         floor = datetime.datetime.min.replace(tzinfo=UTC)
         newest = sorted(records, key=lambda r: stamps[r.id] or floor, reverse=True)
         return _Records(newest=newest, ranked=rank(records), by_id={r.id: r for r in records},
-                        stamps=stamps, signals={r.id: _signals_of(r) for r in records})
+                        stamps=stamps,
+                        signals={r.id: _signals_of(r, self._rule_kinds) for r in records})
 
     def _load_queue(self) -> list[_Approval]:
         """Every approval file, as ``peek_queue`` lists them (a pure read; a file without a
@@ -1276,12 +1317,15 @@ class Api:
     def _signal_filter(items: list[TriageRecord], index: dict[str, _Signals],
                        query: dict[str, str]) -> tuple[list[TriageRecord], dict]:
         """``items`` narrowed by ``framework`` (exact, any case), ``technique`` (an id; a
-        technique also matches its sub-techniques) and ``signal`` (a behaviour or indicator
-        id), and the facets of what remains. Each facet group is counted over the records
+        technique also matches its sub-techniques), ``signal`` (a behaviour or indicator
+        id) and ``identity`` (a class of ``agents.identity``), and the facets of what remains. Each facet group is counted over the records
         that match every filter but its own, so an entry's count is the list it selects."""
         framework = (query.get("framework") or "").strip()
         technique = (query.get("technique") or "").strip().upper()
         signal = (query.get("signal") or "").strip()
+        ident = (query.get("identity") or "").strip()
+        if ident and ident not in identity.CLASSES:
+            raise _BadQuery
         if framework and not FRAMEWORK_RE.fullmatch(framework):
             raise _BadQuery
         if technique and not TECHNIQUE_ID_RE.fullmatch(technique):
@@ -1291,7 +1335,8 @@ class Api:
         want_fw = framework.casefold()
         tests = {"framework": (lambda s: want_fw in s.framework_keys) if framework else None,
                  "technique": (lambda s: technique in s.covers) if technique else None,
-                 "signal": (lambda s: signal in s.signal_ids) if signal else None}
+                 "signal": (lambda s: signal in s.signal_ids) if signal else None,
+                 "identity": (lambda s: s.identity[0] == ident) if ident else None}
         pairs = [(r, index[r.id]) for r in items]
 
         def keep(but: Optional[str]) -> list[tuple[TriageRecord, _Signals]]:
@@ -1324,6 +1369,7 @@ class Api:
                "transcript_available": False, "transcript_withheld": None}
         if r.src_geo is not None:
             out.update(geo=geo_view(r.src_geo), geo_stored=stored)
+        out["identity"] = _identity_view(_identity_of(r, self._rule_kinds))
         if r.indicator_matches or r.behaviours:
             out["findings"] = self._findings(r)
         if r.src_shodan is not None:
@@ -1360,7 +1406,8 @@ class Api:
             except Exception:  # noqa: BLE001 - display only
                 prov = None
             indicators.append({**m.model_dump(mode="json"), "provenance": prov})
-        return {"like": sorted({m.framework for m in r.indicator_matches if m.framework}),
+        return {"identity": _identity_view(_identity_of(r, self._rule_kinds)),
+                "like": sorted({m.framework for m in r.indicator_matches if m.framework}),
                 "behaviours": [b.model_dump(mode="json") for b in r.behaviours],
                 "indicators": indicators, "lines": findings_lines(r)}
 
@@ -1625,6 +1672,9 @@ class Api:
         win = query.get("window") or "15m"
         if win not in MAP_WINDOWS:
             raise _BadQuery
+        ident = (query.get("identity") or "").strip()
+        if ident and ident not in identity.CLASSES:
+            raise _BadQuery
         after = self._offset_param(query, "after")
         entries, info = self.events.snapshot()
         log_id = info["log_id"]
@@ -1644,9 +1694,12 @@ class Api:
                 break
         window.reverse()
         fresh = window if after is None else [e for e in window if e[activity.OFF] > after]
-        shown = fresh[-MAP_ITEMS:]
         mask = self._masker()
         judged, frameworks = self._by_source()
+        identities = self._source_identities()
+        if ident:
+            fresh = [e for e in fresh if (identities.get(e[activity.SRC]) or ("",))[0] == ident]
+        shown = fresh[-MAP_ITEMS:]
         places: dict[str, tuple] = {}
 
         def where(src: Optional[str]) -> tuple:
@@ -1667,20 +1720,27 @@ class Api:
                 if f is not None and budget > 0:
                     budget -= activity.read_cost(e)
                     rec = activity.read_line(f, e)
-                items.append(self._map_item(e, rec, mask, where(e[activity.SRC]), judged,
-                                            frameworks))
+                items.append(_identified(
+                    self._map_item(e, rec, mask, where(e[activity.SRC]), judged, frameworks),
+                    e[activity.SRC], identities, mask))
         finally:
             if f is not None:
                 f.close()
         newest = entries[-1][activity.OFF] if entries else None
         counts, covered, record, loading = self._map_counts(win, window, entries, info, since,
                                                             now)
+        sources = self._map_sources(counts, mask, where, judged, frameworks, identities, ident)
+        # Sources of the window per identity class (a source with no record has none).
+        facet = Counter(identities[src][0] for src in counts.sources if src in identities)
         return 200, {"items": items, "skipped": len(fresh) - len(shown), "newest": newest,
                      "log_id": log_id, "window": win, "since": _iso_ts(since),
                      "history": {"covered_since": _iso_ts(covered), "record_start": record,
                                  "loading": loading},
                      "located": bool(getattr(self.geo, "enabled", self.geo is not None)),
-                     "sources": self._map_sources(counts, mask, where, judged, frameworks),
+                     "sources": sources,
+                     "identity": ident or None,
+                     "identities": [{"class": k, "sources": facet[k]}
+                                    for k in identity.CLASSES if facet[k]],
                      "totals": self._map_totals(counts, window, mask, where, since, now),
                      "sensor": {"name": self.sensor, "label": self.map_label or self.sensor,
                                 "point": list(self.map_home or MAP_HOME_DEFAULT),
@@ -1709,7 +1769,7 @@ class Api:
         for each, and {source: framework names} of each source whose newest record matched
         an indicator naming a framework, built once per records load."""
         recs = self._records.get()
-        key, judged, frameworks = self._judged
+        key, judged, frameworks, _ = self._judged
         if key is recs:
             return judged, frameworks
         judged, newest = {}, {}
@@ -1720,8 +1780,14 @@ class Api:
                 newest.setdefault(src, r.id)
         frameworks = {src: names for src, rid in newest.items()
                       if (names := sorted(recs.signals[rid].frameworks))}
-        self._judged = (recs, judged, frameworks)
+        identities = {src: recs.signals[rid].identity for src, rid in newest.items()}
+        self._judged = (recs, judged, frameworks, identities)
         return judged, frameworks
+
+    def _source_identities(self) -> dict:
+        """{source: (class, label)} of the identity of each source's newest record."""
+        self._by_source()
+        return self._judged[3]
 
     def _judgements(self) -> dict:
         return self._by_source()[0]
@@ -1797,8 +1863,12 @@ class Api:
         return counts, covered, record, loading and covered > since
 
     def _map_sources(self, counts: "rollup.Counts", mask, where, judged: dict,
-                     frameworks: dict) -> list[dict]:
-        top = sorted(counts.sources.items(), key=lambda kv: (-kv[1][0], kv[0]))[:MAP_SOURCES]
+                     frameworks: dict, identities: Optional[dict] = None,
+                     ident: str = "") -> list[dict]:
+        ranked = sorted(counts.sources.items(), key=lambda kv: (-kv[1][0], kv[0]))
+        if ident:
+            ranked = [kv for kv in ranked if (identities.get(kv[0]) or ("",))[0] == ident]
+        top = ranked[:MAP_SOURCES]
         out = []
         for src, (n, last, service) in top:
             point, place, country = where(src)
@@ -1807,6 +1877,7 @@ class Api:
             if src in judged:
                 item["judgement"] = judged[src]
             _framed(item, src, frameworks, mask)
+            _identified(item, src, identities or {}, mask)
             out.append(item)
         return out
 

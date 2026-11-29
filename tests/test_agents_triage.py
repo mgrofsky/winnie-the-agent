@@ -948,3 +948,16 @@ def test_a_raising_lookup_is_never_a_triage_error(tmp_path):
     recs = [trap_event("ftp", "connection", "192.0.2.97", "f1")]
     out, reports = _run(tmp_path, recs, None, rdns=Boom({}))
     assert len(out["written"]) == 1 and load_records(reports)[0].src_geo is None
+
+
+def test_the_digest_says_what_a_record_with_findings_is(tmp_path):
+    from agents.triage import _md_layout
+    _, reports = _run(tmp_path, _recon_events(), None, **_sets())
+    rec = load_records(reports)[0]
+    rec = rec.model_copy(update={"structured": True, "headline": "h"})
+    lines = _md_layout(rec)
+    what = [x for x in lines if "What this is:" in x]
+    assert what == ["   - What this is: `Agentic reconnaissance`"]
+    assert lines.index(what[0]) < next(i for i, x in enumerate(lines) if "Finding:" in x)
+    bare = rec.model_copy(update={"behaviours": [], "indicator_matches": []})
+    assert not any("What this is:" in x for x in _md_layout(bare))

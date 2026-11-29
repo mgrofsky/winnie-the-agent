@@ -183,6 +183,7 @@ class Session:
     budget_events: list[str] = field(default_factory=list)
     # The client's SSH identification string ("SSH client version"), when logged.
     client: Optional[str] = None
+    events: int = 0                     # log lines of this connection
     first_offset: int = 0
     last_offset: int = 0
 
@@ -407,6 +408,7 @@ def _fold_login_only(parsed: "ParsedLog", s: Session,
     camp.transports.add("tcp")
     camp.source_verified = True
     camp.span(s.first_offset, s.last_offset)
+    camp.events += max(0, s.events - (2 if s.end else 1))   # _touch counted the rest
     if s.client:
         _bump(camp.clients, s.client)
     for _, a in auth:
@@ -482,6 +484,7 @@ def parse_log(path: os.PathLike | str, window_minutes: int = 60,
                             sensor_name=_cap(rec.get("sensor_name"), 64), first_offset=start)
                 sessions[task] = s
             s.last_offset = end
+            s.events += 1
             if s.src_ip in ("-", "") and ip not in ("-", ""):
                 s.src_ip = ip
             s.start = ts if s.start is None or ts < s.start else s.start

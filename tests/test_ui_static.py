@@ -408,3 +408,24 @@ def test_digest_markdown_is_text_nodes_with_checked_links_and_named_limits():
     draw = _function(text, "drawDigest")
     assert "!cut && DAY_RE.test(day)" in draw and '"digest-" + day + ".md"' in draw
     assert "createObjectURL(new Blob([text]" in _function(text, "saveText")
+
+
+def test_identity_is_text_checked_against_the_fixed_classes_and_reaches_the_map_queries():
+    text = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
+    node = _function(text, "identityNode")
+    assert "IDENTITY_CLASSES.includes(v.class)" in node and "text: str(v.label).slice(0, 60)" in node
+    filters = _function(text, "signalFilters")
+    assert "IDENTITY_CLASSES.includes(identity)" in filters
+    # One label per record in the Records row and one line at the top of the findings.
+    table = _function(text, "drawRecordTable")
+    assert table.count("identityNode(") == 1
+    findings = _function(text, "findingsSection")
+    assert findings.index("What this is: ") < findings.index("Pattern and list matches")
+    # The chips follow the facet, in the server's class order, with fixed names.
+    chips = _function(text, "drawSignals")
+    assert "fx.identities" in chips and "identityName(x.class)" in chips
+    # The map sends the class on both the load and the delta poll.
+    assert "mapQuery(m, { window: m.win })" in _function(text, "loadMap")
+    assert "mapQuery(m, { window: m.win, after: m.cursor, log_id: m.logId })" in \
+        _function(text, "pollMap")
+    assert "IDENTITY_CLASSES.includes(id.class)" in _function(text, "mapSource")

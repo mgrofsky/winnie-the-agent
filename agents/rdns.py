@@ -219,15 +219,18 @@ def _number(section, key: str, default: float, low: float, high: float) -> float
     return min(high, max(low, value))
 
 
-def from_config(cp, state_dir: Path, resolver=None) -> Optional[PtrLookup]:
-    """The ``[rdns]`` lookup, or None when ``enabled`` is off (the default)."""
+def from_config(cp, state_dir: Optional[Path], resolver=None,
+                force: bool = False) -> Optional[PtrLookup]:
+    """The ``[rdns]`` lookup, or None when ``enabled`` is off (the default) and ``force``
+    is not set. With no ``state_dir`` the cache is kept in memory only."""
     section = cp["rdns"] if "rdns" in cp else {}
-    if not _on(section.get("enabled", "false")):
+    if not force and not _on(section.get("enabled", "false")):
         return None
     timeout = _number(section, "timeout_seconds", DEFAULT_TIMEOUT, 0.1, MAX_TIMEOUT)
     lookups = int(_number(section, "max_lookups_per_run", DEFAULT_LOOKUPS, 0, MAX_LOOKUPS))
     hours = _number(section, "cache_hours", DEFAULT_CACHE_HOURS, 0, 24 * 30)
     entries = int(_number(section, "cache_entries", DEFAULT_CACHE_ENTRIES, 1,
                           MAX_CACHE_ENTRIES))
-    return PtrLookup(Path(state_dir) / CACHE_FILE, resolver or SystemResolver(timeout),
+    return PtrLookup(Path(state_dir) / CACHE_FILE if state_dir else None,
+                     resolver or SystemResolver(timeout),
                      max_lookups=lookups, ttl_seconds=hours * 3600, max_entries=entries)
