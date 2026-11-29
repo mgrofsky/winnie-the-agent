@@ -1738,6 +1738,9 @@ class Api:
                                  "loading": loading},
                      "located": bool(getattr(self.geo, "enabled", self.geo is not None)),
                      "sources": sources,
+                     # False when the list may be cut at its cap, so a source it leaves
+                     # out may still belong to it.
+                     "sources_complete": len(sources) < MAP_SOURCES,
                      "identity": ident or None,
                      "identities": [{"class": k, "sources": facet[k]}
                                     for k in identity.CLASSES if facet[k]],

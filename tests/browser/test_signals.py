@@ -284,6 +284,7 @@ def test_a_filtered_map_drops_a_source_whose_latest_record_changed_class(signed_
     first = framework_map(lab)
     for s in first["sources"]:
         s.update(identity={"class": "tool", "label": "curl"})
+    first["sources_complete"] = True                  # the list holds every tool source
     later = json.loads(json.dumps(first))
     later["items"] = []
     del later["sources"][0]                           # its newest record is no longer a tool

@@ -429,3 +429,8 @@ def test_identity_is_text_checked_against_the_fixed_classes_and_reaches_the_map_
     assert "mapQuery(m, { window: m.win, after: m.cursor, log_id: m.logId })" in \
         _function(text, "pollMap")
     assert "IDENTITY_CLASSES.includes(id.class)" in _function(text, "mapSource")
+
+
+def test_a_filtered_map_drops_absent_sources_only_from_a_complete_list():
+    text = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
+    assert "m.identity && d.sources_complete === true" in _function(text, "ingest")

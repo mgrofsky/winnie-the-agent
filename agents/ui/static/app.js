@@ -4345,9 +4345,10 @@
       m.flights = [];
       m.rows.clear();
       if (m.list) m.list.replaceChildren();
-    } else if (m.identity) {
-      // A filtered answer lists the sources whose latest record is still of the class. One
-      // it leaves out has changed class: its events, trips and feed rows go with it.
+    } else if (m.identity && d.sources_complete === true) {
+      // A filtered answer that lists every source of the class: one it leaves out has
+      // changed class, and its events, trips and feed rows go with it. A list cut at its
+      // cap says nothing about the sources it leaves out, so those are kept as below.
       const gone = new Set([...previous.keys()].filter((key) => !m.sources.has(key)));
       if (gone.size) {
         for (const [offset, e] of m.events) if (gone.has(e.src)) m.events.delete(offset);

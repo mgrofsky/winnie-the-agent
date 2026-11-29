@@ -502,6 +502,15 @@ def test_each_source_carries_its_newest_records_identity_and_the_map_filters_by_
     assert none["sources"] == [] and none["items"] == []
 
 
+def test_the_map_says_when_its_source_list_may_be_cut_at_the_cap(tree, monkeypatch):
+    lines = map_lines(tree.now - datetime.timedelta(seconds=40), 20,
+                      sources=["198.51.100.7", "198.51.100.20", "198.51.100.30"])
+    assert get(make(tree, lines))["sources_complete"] is True
+    monkeypatch.setattr(api_mod, "MAP_SOURCES", 2)
+    cut = get(make(tree, lines))
+    assert len(cut["sources"]) == 2 and cut["sources_complete"] is False
+
+
 @pytest.mark.parametrize("value", ["Framework", "nope", "<b>", "x" * 40])
 def test_a_bad_identity_is_400(tree, value):
     status, body = make(tree).get("/api/map", {"identity": value})
