@@ -931,6 +931,18 @@ def test_a_confirmed_host_name_is_stored_and_matched(tmp_path):
     assert rec.indicator_matches[0].cls == "research" and ptr.saved == 1
 
 
+def test_an_ipv6_campaign_is_looked_up_by_one_of_its_addresses(tmp_path):
+    from agents.indicators import load_indicators
+    ptr = _Ptr({"2001:db8:1:2::10": "a.internet-measurement.com"})
+    recs = [trap_event("ftp", "connection", ip, f"f{i}", minutes=i)
+            for i, ip in enumerate(("2001:db8:1:2::20", "2001:db8:1:2::10"))]
+    _, reports = _run(tmp_path, recs, None, indicators=load_indicators(), rdns=ptr)
+    [rec] = load_records(reports)
+    assert rec.src_ip == "2001:db8:1:2::/64" and ptr.asked == ["2001:db8:1:2::10"]
+    assert rec.src_geo.rdns == "a.internet-measurement.com"
+    assert [m.id for m in rec.indicator_matches] == ["research-rdns-internet-measurement"]
+
+
 def test_no_lookup_for_unverified_sources_and_none_without_the_switch(tmp_path):
     ptr = _Ptr({})
     recs = [trap_event("sip", "register", "192.0.2.96", "u1", transport="udp",

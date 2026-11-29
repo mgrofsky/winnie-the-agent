@@ -1862,7 +1862,7 @@ def run_triage(log_path: os.PathLike | str, reports_dir: os.PathLike | str, llm:
             continue
         tokens = sorted(set(c.honeytokens) | set(_honeytokens_in(
             list(c.passwords) + list(c.usernames) + c.commands, ht_values)))
-        name = None if c.unverified_source else _ptr(rdns, c.src_ip)
+        name = None if c.unverified_source else _ptr(rdns, _lookup_source(c))
         matched, found = campaign_findings(c, indicators, rules, ledger,
                                            [name] if name else [])
         asking = rules.narrative(found) if rules is not None and found else []
@@ -1922,6 +1922,14 @@ def run_triage(log_path: os.PathLike | str, reports_dir: os.PathLike | str, llm:
             "malformed_lines": parsed.malformed, "model_stopped": stop_reason,
             "bytes_read": parsed.end_offset - parsed.start_offset, "records_removed": removed,
             "pending_bytes": pending_bytes}
+
+
+def _lookup_source(c: Campaign) -> str:
+    """The address whose host name stands for a campaign: its source, or for an IPv6 /64 the
+    lowest of the individual addresses kept for it."""
+    if "/" in c.src_ip and c.addresses:
+        return min(c.addresses)
+    return c.src_ip
 
 
 def _ptr(rdns: Optional[PtrLookup], address: str) -> Optional[str]:

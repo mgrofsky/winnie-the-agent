@@ -870,8 +870,8 @@ enabled = true
 For each record's source address, triage makes one PTR query through the system resolver,
 then resolves the name forward. The name is kept only when the forward answer holds the
 same address: whoever controls an address controls its PTR record, and the forward lookup
-shows the name's owner agrees. Private, reserved and unverified UDP sources are never
-looked up, and a name must be a valid host name of at most 253 characters. Answers,
+shows the name's owner agrees. A campaign of an IPv6 /64 is looked up by the lowest of the
+addresses kept for it. Private, reserved and unverified UDP sources are never looked up, and a name must be a valid host name of at most 253 characters. Answers,
 including empty ones, are cached in `rdns_cache.json` in the state directory; a cache file
 that does not load is replaced by an empty one and logged. A failed or slow query leaves
 the record without a name.
