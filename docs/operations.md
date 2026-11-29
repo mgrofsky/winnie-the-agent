@@ -1708,7 +1708,7 @@ indicator matches. The first class that applies wins:
 |---|---|---|
 | `chain` | a cross-service chain behaviour matched | `Multi-stage chain`, with the framework when an indicator naming one also matched (`Multi-stage chain, ARTEX-like`) |
 | `probe` | the single-GET probe behaviour matched | `Single-GET prober` |
-| `behaviour` | another behaviour rule matched | the rule's label up to its first colon (`Agentic reconnaissance`) |
+| `behaviour` | another behaviour rule matched; the client mix rule counts only when no framework or tool indicator matched the record | the rule's label up to its first colon (`Agentic reconnaissance`) |
 | `framework` | an indicator naming a framework matched | `ARTEX-like` |
 | `tool` | an indicator of a scanner tool or client library matched | the tool (`sqlmap`, `SIPVicious`, `Go SSH library`) |
 | `research` | an indicator of an internet-measurement scanner matched, or else the source is in a research scanner's published network ([network class](#what-kind-of-network) `scanner`) | `Censys research scanner` |

@@ -7,7 +7,8 @@ The first class that applies wins, in this order:
    indicator naming one also matched: "Multi-stage chain, ARTEX-like").
 2. ``probe``: a ``single_probe`` behaviour ("Single-GET prober").
 3. ``behaviour``: any other behaviour rule (its label up to the first colon, for example
-   "Agentic reconnaissance").
+   "Agentic reconnaissance"). A ``client_mix`` match, a hint about the address, gives
+   this class only when no ``framework`` or ``tool`` indicator matched the record.
 4. ``framework``: an indicator of class ``framework`` ("ARTEX-like").
 5. ``tool``: an indicator of class ``tool`` with a tool name ("sqlmap", "Go SSH library").
 6. ``research``: an indicator of class ``research`` ("Censys research scanner"), or else a
@@ -80,8 +81,8 @@ def identity(behaviours: Iterable, indicator_matches: Iterable,
         return {"class": "chain", "label": _clip(label)}
     if by_kind.get("single_probe"):
         return {"class": "probe", "label": "Single-GET prober"}
-    other = [b for k, group in by_kind.items() if k not in ("service_chain", "single_probe")
-             for b in group]
+    other = [b for k, group in by_kind.items()
+             if k not in ("service_chain", "single_probe", "client_mix") for b in group]
     if other:
         return {"class": "behaviour", "label": _short(_strongest(other).label)}
     if frameworks:
@@ -89,6 +90,11 @@ def identity(behaviours: Iterable, indicator_matches: Iterable,
     tools = [m for m in matches if _cls(m) == "tool" and getattr(m, "tool", "")]
     if tools:
         return {"class": "tool", "label": _clip(_strongest(tools).tool)}
+    # A client mix is a hint about the address, so a named framework or tool on the record
+    # itself comes first.
+    if by_kind.get("client_mix"):
+        return {"class": "behaviour",
+                "label": _short(_strongest(by_kind["client_mix"]).label)}
     research = [m for m in matches if _cls(m) == "research"]
     if research:
         name = getattr(_strongest(research), "tool", "") or "Internet-measurement"

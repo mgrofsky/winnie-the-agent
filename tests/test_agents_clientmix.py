@@ -402,8 +402,10 @@ def test_matched_records_carry_the_families_and_services(tmp_path):
     line = next(x for x in findings_lines(r) if x.startswith("several known client families"))
     assert line.endswith("low confidence, 4 client families: Go SSH library (ssh), nuclei "
                          "(http), SIPVicious (sip), sqlmap (http)")
-    assert identity.of_record(r) == {"class": "behaviour",
-                                     "label": "Several known client families from one source"}
+    # A tool named on the record itself comes before the hint about its address.
+    assert identity.of_record(r)["class"] == "tool"
+    assert identity.identity(r.behaviours, []) == {
+        "class": "behaviour", "label": "Several known client families from one source"}
 
 
 def test_without_indicators_the_rule_matches_nothing(tmp_path):
