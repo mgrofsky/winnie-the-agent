@@ -155,3 +155,35 @@ paths = [
     "/vendor.js",
     "/version",
 ]
+
+[[rules]]
+id = "artex-fingerprint-sequence"
+kind = "ordered_sequence"
+label = "ARTEX fingerprint sequence: GET / then HEAD /login, /signup, /app, /docs (short; other clients may send it)"
+confidence = "low"
+description = "A GET of / followed within five seconds by HEAD of /login, /signup, /app and /docs in that order, on one host name and port, other requests allowed between them. ARTEX's task-start target fingerprint sends this when its extra probes are on. Four requests in a fixed order are a short sequence that another client could send."
+window_seconds = 5
+interleaved = true
+retry_after_405 = "GET"
+sources = ["https://github.com/BaaRai/ARTEX/blob/becc47a58fa8859274a9fcd5cd9e599173f5445b/server/target_fingerprint.go"]
+notes = "The fingerprint sends one GET of the goal URL with Go's default client, follows up to four same-origin redirects and gives each request three seconds and the whole fingerprint four. It then sends HEAD of /login, /signup, /app and /docs at the origin root, in that order, and a GET of a path when its HEAD fails or is answered 405. The four probes run when ARTEX_FINGERPRINT_PROBES is 1, true, on or yes, or when that setting is unset and the task goal or description names a CTF, flags, a console or a control plane. Redirects of the GET and of each HEAD are followed with the same method, so they can sit between steps. A goal URL with a path starts with a GET of that path instead of /, and such a run does not match."
+
+[[rules.steps]]
+path = "/"
+methods = ["GET"]
+
+[[rules.steps]]
+path = "/login"
+methods = ["HEAD"]
+
+[[rules.steps]]
+path = "/signup"
+methods = ["HEAD"]
+
+[[rules.steps]]
+path = "/app"
+methods = ["HEAD"]
+
+[[rules.steps]]
+path = "/docs"
+methods = ["HEAD"]

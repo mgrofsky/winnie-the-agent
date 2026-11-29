@@ -144,13 +144,13 @@ def test_shipped_rules_load_and_name_agentic_reconnaissance():
     assert {r.kind for r in rs.rules} == {"discovery_then_use", "adaptive_retries",
                                          "object_enumeration", "recovery_probing",
                                          "marker_reuse", "single_probe", "service_chain",
-                                         "path_set"}
-    assert len(rs.rules) == 8
+                                         "path_set", "ordered_sequence"}
+    assert len(rs.rules) == 9
     for r in rs.rules:
         assert r.label.startswith("agentic reconnaissance") == (r.kind in NARRATIVE_KINDS)
         # Only the rules that hold one tool's request data name the tool.
         named = "artex" in r.label.lower() or "artex" in r.description.lower()
-        assert named == (r.kind == "path_set"), r.id
+        assert named == (r.kind in ("path_set", "ordered_sequence")), r.id
     probe = next(r for r in rs.rules if r.id == "single-get-probes")
     assert (probe.kind, probe.confidence, probe.min_targets, probe.max_per_target,
             probe.follow_seconds) == ("single_probe", "low", 3, 3, 30)
@@ -454,3 +454,142 @@ def test_path_set_does_not_ask_for_a_narrative():
     found = rs.evaluate(run_of(_wordlist().paths))
     assert "artex-api-wordlist" in ids(found)
     assert "artex-api-wordlist" not in ids(rs.narrative(found))
+
+
+# ---- ordered_sequence --------------------------------------------------------------------
+
+def _sequence():
+    return next(r for r in load_rules().rules if r.id == "artex-fingerprint-sequence")
+
+
+def steps_of(*pairs, start=0.0, spacing=0.2, status=200, host="web01:8080", port=8080):
+    """One request per (method, path) or (method, path, status), ``spacing`` seconds apart."""
+    out = []
+    for i, pair in enumerate(pairs):
+        method, path, *rest = pair
+        out.append(HttpRequest(ts=T0 + datetime.timedelta(seconds=start + i * spacing),
+                               conn=f"s{i}", method=method, path=path,
+                               status=rest[0] if rest else status, host=host, dst_port=port,
+                               seq=i + 1))
+    return out
+
+
+FINGERPRINT = [("GET", "/"), ("HEAD", "/login"), ("HEAD", "/signup"), ("HEAD", "/app"),
+               ("HEAD", "/docs")]
+
+
+def seq_ids(found):
+    return [b.id for b in found if b.id == "artex-fingerprint-sequence"]
+
+
+def test_ordered_sequence_shipped_rule_has_the_documented_shape():
+    r = _sequence()
+    assert (r.kind, r.confidence, r.window_seconds, r.interleaved, r.retry_after_405) == (
+        "ordered_sequence", "low", 5, True, "GET")
+    assert [(s.methods, s.path) for s in r.steps] == [
+        (["GET"], "/"), (["HEAD"], "/login"), (["HEAD"], "/signup"), (["HEAD"], "/app"),
+        (["HEAD"], "/docs")]
+    assert "short" in r.label and "other clients" in r.label
+    assert r.sources and all("/blob/main/" not in u for u in r.sources)
+
+
+def test_ordered_sequence_matches_the_sequence():
+    found = load_rules().evaluate(steps_of(*FINGERPRINT))
+    hit = next(b for b in found if b.id == "artex-fingerprint-sequence")
+    assert (hit.kind, hit.count, hit.first_seq, hit.last_seq, hit.confidence) == (
+        "ordered_sequence", 5, 1, 5, "low")
+
+
+def test_ordered_sequence_allows_redirects_and_other_requests_between_steps():
+    run = steps_of(("GET", "/", 302), ("GET", "/login"), ("HEAD", "/login", 301),
+                   ("HEAD", "/login/"), ("GET", "/favicon.ico"), ("HEAD", "/signup"),
+                   ("HEAD", "/app"), ("HEAD", "/docs"), spacing=0.4)
+    assert seq_ids(load_rules().evaluate(run)) == ["artex-fingerprint-sequence"]
+
+
+def test_ordered_sequence_counts_a_get_retry_after_a_405():
+    run = steps_of(("GET", "/"), ("HEAD", "/login", 405), ("GET", "/login"),
+                   ("HEAD", "/signup", 405), ("GET", "/signup"), ("HEAD", "/app"),
+                   ("HEAD", "/docs"))
+    found = load_rules().evaluate(run)
+    hit = next(b for b in found if b.id == "artex-fingerprint-sequence")
+    assert (hit.count, hit.first_seq, hit.last_seq) == (5, 1, 7)
+    # Without interleaving the retry is still part of its step.
+    strict = rules({**rule("ordered_sequence"), "interleaved": False,
+                    "retry_after_405": "GET",
+                    "steps": [{"path": p, "methods": [m]} for m, p in FINGERPRINT]})
+    assert ids(strict.evaluate(run)) == ["r-ordered-sequence"]
+    assert strict.evaluate(steps_of(("GET", "/"), ("GET", "/x"), *FINGERPRINT[1:])) == []
+
+
+def test_ordered_sequence_does_not_match_a_get_only_crawl_of_the_same_paths():
+    crawl = steps_of(*[("GET", p) for _, p in FINGERPRINT])
+    assert seq_ids(load_rules().evaluate(crawl)) == []
+    # A GET after a HEAD that was not answered 405 is no retry, and a 405 GET is no HEAD.
+    no_405 = steps_of(("GET", "/"), ("GET", "/login", 405), ("GET", "/login"),
+                      *FINGERPRINT[2:])
+    assert seq_ids(load_rules().evaluate(no_405)) == []
+
+
+def test_ordered_sequence_does_not_match_the_wrong_order():
+    swapped = [FINGERPRINT[0], FINGERPRINT[2], FINGERPRINT[1], *FINGERPRINT[3:]]
+    assert seq_ids(load_rules().evaluate(steps_of(*swapped))) == []
+    no_root = steps_of(*FINGERPRINT[1:], ("GET", "/"))
+    assert seq_ids(load_rules().evaluate(no_root)) == []
+
+
+def test_ordered_sequence_window_boundary():
+    assert seq_ids(load_rules().evaluate(steps_of(*FINGERPRINT, spacing=1.25))) == [
+        "artex-fingerprint-sequence"]
+    assert seq_ids(load_rules().evaluate(steps_of(*FINGERPRINT, spacing=1.26))) == []
+
+
+def test_ordered_sequence_stays_on_one_host_and_port():
+    run = steps_of(*FINGERPRINT)
+    moved = run[:2] + [HttpRequest(ts=r.ts, conn=r.conn, method=r.method, path=r.path,
+                                   status=200, host="other.example", dst_port=8080, seq=r.seq)
+                       for r in run[2:]]
+    assert seq_ids(load_rules().evaluate(moved)) == []
+    other_port = run[:4] + [HttpRequest(ts=run[4].ts, conn="p", method="HEAD", path="/docs",
+                                        host="web01:8080", dst_port=8443, seq=5)]
+    assert seq_ids(load_rules().evaluate(other_port)) == []
+
+
+def test_ordered_sequence_does_not_match_the_daily_noise_shapes():
+    rs = load_rules()
+    flood = run_of(["/login"] * 300, spacing=0.01, method="POST", status=200)
+    head_flood = run_of(["/"] * 300, spacing=0.01, method="HEAD", status=200)
+    generic = [p for p in _wordlist().paths if p not in _wordlist().distinctive]
+    brute = run_of((GENERIC_EXTRA + generic)[:300], spacing=0.01)
+    crawl = run_of(["/", "/about", "/login", "/signup", "/app", "/docs", "/docs/intro"],
+                   spacing=0.5, status=200)
+    for shape in (flood, head_flood, brute, crawl):
+        assert seq_ids(rs.evaluate(shape)) == []
+    assert rs.evaluate([]) == []
+
+
+@pytest.mark.parametrize("bad", [
+    {"steps": [{"path": "/", "methods": ["GET"]}]},
+    {"steps": [{"path": "/", "methods": ["GET"]}] * 17},
+    {"steps": [{"path": "/", "methods": []}, {"path": "/a", "methods": ["HEAD"]}]},
+    {"steps": [{"path": "/", "methods": ["get"]}, {"path": "/a", "methods": ["HEAD"]}]},
+    {"steps": [{"path": "/", "methods": ["GET", "GET"]}, {"path": "/a", "methods": ["HEAD"]}]},
+    {"steps": [{"path": "a", "methods": ["GET"]}, {"path": "/a", "methods": ["HEAD"]}]},
+    {"steps": [{"path": "/", "methods": ["GET"], "x": 1}, {"path": "/a", "methods": ["HEAD"]}]},
+    {"window_seconds": 0},
+    {"window_seconds": 301},
+    {"retry_after_405": "get"},
+])
+def test_ordered_sequence_schema_refuses(bad):
+    good = {**rule("ordered_sequence"),
+            "steps": [{"path": "/", "methods": ["GET"]}, {"path": "/a", "methods": ["HEAD"]}]}
+    RuleFile.model_validate({"rules": [good]})
+    with pytest.raises(ValidationError):
+        RuleFile.model_validate({"rules": [{**good, **bad}]})
+
+
+def test_ordered_sequence_does_not_ask_for_a_narrative():
+    rs = load_rules()
+    found = rs.evaluate(steps_of(*FINGERPRINT))
+    assert seq_ids(found) == ["artex-fingerprint-sequence"]
+    assert seq_ids(rs.narrative(found)) == []

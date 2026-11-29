@@ -357,6 +357,7 @@ the tool's file at a pinned commit:
 | id | kind | matches when | shipped thresholds | confidence |
 |---|---|---|---|---|
 | `artex-api-wordlist` | `path_set` | inside ten minutes, 40 or more distinct paths of the 126 in the ARTEX api-recon wordlist, 5 or more of them from its 10 uncommon certificate, enrolment, edge, peer and renewal-queue routes | `min_paths = 40`, `min_distinctive = 5`, `window_seconds = 600` | medium |
+| `artex-fingerprint-sequence` | `ordered_sequence` | a GET of `/`, then HEAD of `/login`, `/signup`, `/app` and `/docs` in that order on one host name and port inside five seconds, other requests allowed between them; a GET of a step's path right after its HEAD was answered 405 belongs to the step | `window_seconds = 5`, `interleaved = true`, `retry_after_405 = "GET"` | low |
 
 The distinctive paths are ones that common scanner wordlists and templates do not request,
 so a large generic directory or API brute force, which shares the wordlist's generic paths
@@ -365,10 +366,16 @@ Anyone can run a public wordlist, so the label names the wordlist, and the recor
 this is" class is `behaviour`, not `framework`. A wordlist run answered mostly 404 often
 matches `adaptive-retries` as well.
 
+`artex-fingerprint-sequence` is the order of ARTEX's task-start target fingerprint, which
+sends the four HEAD probes when its probe setting is on or the task goal names a CTF or a
+console. Four requests in a fixed order are short, so the rule is low confidence and its
+label says another client could send them. The trap logs a HEAD request with method
+`HEAD` and answers it as it answers a GET of the same path, without a body.
+
 Scanners, uptime monitors and other clients share the `single-get-probes` shape, so it is
 labelled "probe shape" and a match of it alone does not ask the model for a narrative; the
-other five rules in `recon.toml` do. `artex-api-wordlist` and `cross-service-chain` matches
-do not ask for one either.
+other five rules in `recon.toml` do. Matches of the `artex.toml` rules and
+`cross-service-chain` do not ask for one either.
 
 The labels of the `recon.toml` rules say "agentic reconnaissance". On a record that also matched an
 indicator naming a framework, a behaviour is described as like it ("ARTEX-like"), never as

@@ -1201,6 +1201,12 @@ def test_behaviours_report_lists_the_tool_request_rules(tmp_path, monkeypatch, c
     events = [trap_event("http", "command", ip, f"http-w{i}", i / 600, dst_port=80,
                          data={"method": "GET", "path": p, "status": 200, "host": "web01"})
               for i, p in enumerate(paths)]
+    events += [trap_event("http", "command", "203.0.113.93", f"http-f{i}", 30 + i / 300,
+                          dst_port=80, data={"method": m, "path": p, "status": 200,
+                                             "host": "web01"})
+               for i, (m, p) in enumerate([("GET", "/"), ("HEAD", "/login"),
+                                           ("HEAD", "/signup"), ("HEAD", "/app"),
+                                           ("HEAD", "/docs")])]
     base = datetime.datetime.fromisoformat(ts(0))
     for e in events:
         e["timestamp"] = (old + (datetime.datetime.fromisoformat(e["timestamp"]) - base)
@@ -1215,7 +1221,10 @@ def test_behaviours_report_lists_the_tool_request_rules(tmp_path, monkeypatch, c
     assert (wordlist["records"], wordlist["sources"]) == (1, 1)
     assert "203_0_113_92" in wordlist["record_ids"][0]
     assert wordlist["label"].startswith("ARTEX API wordlist")
-    assert report["identity"]["classes"]["behaviour"]["records"] == 1
+    sequence = report["rules"]["artex-fingerprint-sequence"]
+    assert (sequence["records"], sequence["sources"]) == (1, 1)
+    assert "203_0_113_93" in sequence["record_ids"][0]
+    assert report["identity"]["classes"]["behaviour"]["records"] == 2
 
 
 def test_behaviours_counts_each_identity_class_and_keeps_reverse_dns_off(tmp_path, monkeypatch,

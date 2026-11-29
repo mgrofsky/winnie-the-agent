@@ -807,6 +807,41 @@ def test_a_wordlist_run_alone_does_not_ask_the_model(tmp_path):
                                                                    "adaptive-retries"}
 
 
+def _fingerprint_events(ip="203.0.113.81"):
+    """GET / then HEAD of /login, /signup, /app and /docs, a fifth of a second apart."""
+    steps = [("GET", "/"), ("HEAD", "/login"), ("HEAD", "/signup"), ("HEAD", "/app"),
+             ("HEAD", "/docs")]
+    return [trap_event("http", "command", ip, f"http-f{i}", i / 300, dst_port=80,
+                       client="Go-http-client/1.1",
+                       data={"method": m, "path": p, "status": 200, "host": "web01",
+                             "seq": i + 1, "req": 1})
+            for i, (m, p) in enumerate(steps)]
+
+
+@pytest.mark.usefixtures("public_test_net")
+def test_a_fingerprint_sequence_is_recorded_and_changes_nothing_else(tmp_path):
+    from agents import identity
+    from agents.detect import blocklist_rows, record_reasons
+    from agents.playbooks import Conditions, matches
+
+    (tmp_path / "plain").mkdir()
+    (tmp_path / "found").mkdir()
+    llm = FakeJsonLLM(GOOD_TRIAGE)
+    _, plain_dir = _run(tmp_path / "plain", _fingerprint_events(), None)
+    out, found_dir = _run(tmp_path / "found", _fingerprint_events(), llm, **_sets())
+    plain, found = load_records(plain_dir)[0], load_records(found_dir)[0]
+    assert [(b.id, b.kind, b.count, b.confidence) for b in found.behaviours] == [
+        ("artex-fingerprint-sequence", "ordered_sequence", 5, "low")]
+    assert out["llm_calls"] == 0 and llm.calls == []
+    strip = {"indicator_matches", "behaviours"}
+    assert found.model_dump(exclude=strip) == plain.model_dump(exclude=strip)
+    assert record_reasons(found) == record_reasons(plain)
+    assert blocklist_rows([found], now=LATER) == []
+    assert identity.of_record(found) == {"class": "behaviour",
+                                         "label": "ARTEX fingerprint sequence"}
+    assert matches(Conditions(behaviours_any=["artex-fingerprint-sequence"]), found, {})
+
+
 def test_old_http_lines_without_port_or_close_flag_still_parse(tmp_path):
     from agents.sessions import parse_log
 

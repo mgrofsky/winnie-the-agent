@@ -31,6 +31,12 @@ A rule file (``detections/behaviours/*.toml``) holds ``[[rules]]`` entries. Each
   the rule's ``paths``, at least ``min_distinctive`` of them from its ``distinctive``
   subset. Paths match exactly and case-sensitively; one trailing slash is ignored on both
   sides (``/api/v1/edges/`` is ``/api/v1/edges``), and the query is never part of a path.
+- ``ordered_sequence``: the rule's ``steps`` (each a path and the methods that count for it)
+  requested in order on one host name and port, from the first step to the last inside
+  ``window_seconds``. With ``interleaved``, other requests may sit between steps. With
+  ``retry_after_405`` set to a method, a request of that method for a step's path right
+  after the step's request was answered 405 belongs to that step. Paths compare as in
+  ``path_set``.
 
 Every count is a single pass over at most ``MAX_REQUESTS_KEPT`` requests. A match is
 reported on the record (``behaviours``) and nowhere else: it never changes the record's
@@ -64,6 +70,7 @@ LIMIT = 1_000_000
 MAX_SET_PATHS = 1000          # paths in one path_set rule
 MAX_DISTINCTIVE = 200         # of them in its distinctive subset
 PATH_MAX = 200                # characters in one rule path
+_METHOD = re.compile(r"[A-Z]{1,16}")
 _RULE_PATH = re.compile(r"/[!-~]{0,%d}" % (PATH_MAX - 1))
 
 
@@ -187,8 +194,35 @@ class PathSet(_Rule):
         return self
 
 
+class SequenceStep(Strict):
+    path: str
+    methods: list[str] = Field(min_length=1, max_length=8)
+
+    @field_validator("path")
+    @classmethod
+    def _path(cls, v: str) -> str:
+        return _rule_path(v)
+
+    @field_validator("methods")
+    @classmethod
+    def _methods(cls, v: list[str]) -> list[str]:
+        if not all(isinstance(m, str) and _METHOD.fullmatch(m) for m in v):
+            raise ValueError("a method is one to sixteen upper-case letters")
+        if len(set(v)) != len(v):
+            raise ValueError("a method is listed twice")
+        return v
+
+
+class OrderedSequence(_Rule):
+    kind: Literal["ordered_sequence"]
+    steps: list[SequenceStep] = Field(min_length=2, max_length=16)
+    window_seconds: int = Field(default=5, ge=1, le=300)
+    interleaved: bool = True
+    retry_after_405: str = Field(default="", pattern=r"^(?:[A-Z]{1,16})?$")
+
+
 Rule = Annotated[Union[DiscoveryThenUse, AdaptiveRetries, ObjectEnumeration, RecoveryProbing,
-                       MarkerReuse, SingleProbe, ServiceChain, PathSet],
+                       MarkerReuse, SingleProbe, ServiceChain, PathSet, OrderedSequence],
                  Field(discriminator="kind")]
 
 # Kinds whose match asks the model for a narrative of the campaign.
@@ -216,7 +250,7 @@ class ChainStage(Strict):
 
 RuleKind = Literal["discovery_then_use", "adaptive_retries", "object_enumeration",
                    "recovery_probing", "marker_reuse", "single_probe", "service_chain",
-                   "path_set"]
+                   "path_set", "ordered_sequence"]
 
 
 class BehaviourMatch(Strict):
@@ -366,10 +400,46 @@ def _path_set(rule: PathSet, reqs: list):
     return best
 
 
+def _ordered_sequence(rule: OrderedSequence, reqs: list):
+    """The first run of the steps in order on one host name and port inside the window,
+    with the retries that belong to its steps. Each start reads ahead at most to the end of
+    its window."""
+    ordered = sorted(reqs, key=lambda r: r.ts)         # stable: log order within a second
+    keys = [set_path(r.path) for r in ordered]
+    places = [(r.dst_port, _host_name(r.host)) for r in ordered]
+    steps = rule.steps
+
+    def fits(i: int, step: SequenceStep) -> bool:
+        return ordered[i].method in step.methods and keys[i] == step.path
+
+    for i in range(len(ordered)):
+        if not fits(i, steps[0]):
+            continue
+        hits, done = [i], 1
+        for j in range(i + 1, len(ordered)):
+            if done == len(steps) or (ordered[j].ts - ordered[i].ts).total_seconds() \
+                    > rule.window_seconds:
+                break
+            last = ordered[hits[-1]]
+            same = places[j] == places[i]
+            if same and fits(j, steps[done]):
+                hits.append(j)
+                done += 1
+            elif same and rule.retry_after_405 and ordered[j].method == rule.retry_after_405 \
+                    and keys[j] == steps[done - 1].path and last.status == 405 \
+                    and fits(hits[-1], steps[done - 1]):
+                hits.append(j)
+            elif not rule.interleaved:
+                break
+        if done == len(steps):
+            return len(steps), [ordered[h] for h in hits]
+    return None
+
+
 _EVAL = {"discovery_then_use": _discovery_then_use, "adaptive_retries": _adaptive_retries,
          "object_enumeration": _object_enumeration, "recovery_probing": _recovery_probing,
          "marker_reuse": _marker_reuse, "single_probe": _single_probe,
-         "path_set": _path_set}
+         "path_set": _path_set, "ordered_sequence": _ordered_sequence}
 
 
 def _seq_span(hits: list) -> tuple[Optional[int], Optional[int]]:
