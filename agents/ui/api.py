@@ -711,11 +711,12 @@ def _record_groups(r: TriageRecord) -> frozenset[str]:
 def _by_source(records: list[TriageRecord],
                groups: dict[str, frozenset[str]]) -> dict[str, list[tuple]]:
     """{source group: [(first seen, id), ...] oldest first} over ``records``; a record
-    without a readable time is left out."""
+    without a readable time is left out, and so is the aggregated unverified record, whose
+    one first-seen time belongs to no single address of its sample."""
     out: dict[str, list[tuple]] = {}
     for r in records:
         seen = _parse_ts(r.first_seen) or _stamp(r)
-        if seen is None:
+        if seen is None or r.src_ip == triage.UNVERIFIED_SOURCE:
             continue
         for g in groups[r.id]:
             out.setdefault(g, []).append((seen, r.id))
@@ -1481,7 +1482,7 @@ class Api:
             return None
         first_at, first_id = entries[0]
         return {"source": group, "first_seen": first_at.isoformat(timespec="seconds"),
-                "first_id": first_id, "earlier": bisect.bisect_left(entries, (seen, r.id)),
+                "first_id": first_id, "earlier": bisect.bisect_left(entries, (seen,)),
                 "records": len(entries)}
 
     def _findings(self, r: TriageRecord) -> dict:

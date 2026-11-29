@@ -1145,6 +1145,27 @@ def test_source_history_is_absent_for_the_unverified_aggregate_and_masked_source
     assert "source_history" not in ok(api, f"/api/records/{tree.ids['session_a']}")
 
 
+def test_source_history_does_not_count_a_record_that_began_at_the_same_instant(api, tree):
+    at = tree.now - datetime.timedelta(days=2)
+    for rid, kind in (("campaign-ssh-tie", "campaign"), ("session-tie", "session")):
+        triage.write_record(ui_fixture._record(rid, kind, "ssh", "192.0.2.46", at, "SUSPICIOUS"),
+                            tree.reports)
+    for rid in ("campaign-ssh-tie", "session-tie"):
+        h = ok(api, f"/api/records/{rid}")["source_history"]
+        assert (h["earlier"], h["records"]) == (0, 2)
+
+
+def test_source_history_leaves_the_unverified_aggregate_out_of_an_address_history(api, tree):
+    seen = _history_records(tree, [("session-u1", "192.0.2.47", 1)])
+    triage.write_record(ui_fixture._record(
+        "campaign-sip-unverified-old", "campaign", "sip", triage.UNVERIFIED_SOURCE,
+        tree.now - datetime.timedelta(days=7), "SUSPICIOUS",
+        src_addresses=["192.0.2.47", "192.0.2.48"], src_address_count=2), tree.reports)
+    h = ok(api, "/api/records/session-u1")["source_history"]
+    assert (h["first_id"], h["earlier"], h["records"]) == ("session-u1", 0, 1)
+    assert h["first_seen"] == seen["session-u1"].isoformat()
+
+
 def test_source_history_index_follows_the_record_set_cache(tree):
     now = [1000.0]
     api = Api(tree.api_paths(), cache_seconds=3, clock=lambda: now[0])
