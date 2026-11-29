@@ -810,11 +810,17 @@ def test_each_item_carries_its_signals(api, tree, signals):
     items = {i["id"]: i for i in ok(api, "/api/records", per=200)["items"]}
     assert items[signals["artex_a"]]["signals"] == {
         "frameworks": [{"name": "ARTEX", "confidence": "medium"}],
-        "techniques": ["T1595", "T1110.001"], "behaviours": 1, "indicators": 1}
-    assert items[signals["plain"]]["signals"] == {
+        "techniques": ["T1595", "T1110.001"], "behaviours": 1, "indicators": 1,
+        "identity": {"class": "behaviour", "label": "Agentic reconnaissance"}}
+    assert items[signals["artex_b"]]["signals"]["identity"] == {"class": "framework",
+                                                                "label": "ARTEX-like"}
+    plain = items[signals["plain"]]["signals"]
+    assert plain.pop("identity")["class"] == "behaviour"
+    assert plain == {
         "frameworks": [], "techniques": ["T1110.003"], "behaviours": 1, "indicators": 1}
     assert items[tree.ids["session_a"]]["signals"] == {
-        "frameworks": [], "techniques": [], "behaviours": 0, "indicators": 0}
+        "frameworks": [], "techniques": [], "behaviours": 0, "indicators": 0,
+        "identity": {"class": "unidentified", "label": "Unidentified"}}
 
 
 def test_signals_stay_out_of_the_queue_record_summary(api, tree):
@@ -998,3 +1004,59 @@ def test_record_serves_sites_only_when_it_has_some(api, tree):
                              "198.51.100.93", tree.now, "SUSPICIOUS", sites=["thistledown"])
     write_record(rec, tree.reports)
     assert ok(api, f"/api/records/{rec.id}")["record"]["sites"] == ["thistledown"]
+
+
+# ---- identity -------------------------------------------------------------------------------
+
+def test_identity_facet_counts_records_per_class(api, tree, signals):
+    facets = ok(api, "/api/records", per=200)["facets"]
+    got = {f["class"]: f["records"] for f in facets["identities"]}
+    assert got["behaviour"] == 2 and got["framework"] == 1
+    assert got["unidentified"] == ok(api, "/api/records", per=200)["total"] - 3
+    order = [f["class"] for f in facets["identities"]]
+    assert order == sorted(order, key=["chain", "probe", "behaviour", "framework", "tool",
+                                       "research", "unidentified"].index)
+
+
+@pytest.mark.parametrize("query,expected", [
+    ({"identity": "framework"}, {"artex_b"}),
+    ({"identity": "behaviour"}, {"artex_a", "plain"}),
+    ({"identity": "behaviour", "framework": "ARTEX"}, {"artex_a"}),
+    ({"identity": "chain"}, set()),
+])
+def test_identity_filter(api, tree, signals, query, expected):
+    body = ok(api, "/api/records", **query, per=200)
+    assert names_of(body, tree, signals) == expected and body["total"] == len(expected)
+
+
+@pytest.mark.parametrize("value", ["Framework", "nope", "<b>", "x" * 70, "chain\tx"])
+def test_bad_identity_filters_are_400(api, signals, value):
+    assert api.get("/api/records", {"identity": value}) == (400, {"error": "bad query"})
+
+
+def test_the_record_page_and_findings_carry_the_identity(api, tree, signals):
+    body = ok(api, f"/api/records/{signals['artex_b']}")
+    assert body["identity"] == {"class": "framework", "label": "ARTEX-like"}
+    assert body["findings"]["identity"] == body["identity"]
+    plain = ok(api, f"/api/records/{tree.ids['session_a']}")
+    assert plain["identity"] == {"class": "unidentified", "label": "Unidentified"}
+    assert "findings" not in plain
+
+
+def test_configured_rule_kinds_name_an_old_match_of_a_custom_rule(tree):
+    from agents.behaviours import BehaviourMatch
+
+    at = tree.now - datetime.timedelta(minutes=5)
+    old = BehaviourMatch(id="my-probe-rule", label="probe shape: custom", confidence="low",
+                         count=3)                       # written before matches had a kind
+    record = ui_fixture._record("campaign-http-203_0_113_82-old", "campaign", "http",
+                                "203.0.113.82", at, "BENIGN", behaviours=[old])
+    triage.write_record(record, tree.reports)
+    shipped = Api(tree.api_paths(), cache_seconds=0)
+    assert ok(shipped, f"/api/records/{record.id}")["identity"]["class"] == "behaviour"
+    configured = Api(tree.api_paths(), cache_seconds=0,
+                     rule_kinds={"my-probe-rule": "single_probe"})
+    assert ok(configured, f"/api/records/{record.id}")["identity"] == {
+        "class": "probe", "label": "Single-GET prober"}
+    assert [i["id"] for i in ok(configured, "/api/records", identity="probe")["items"]] == [
+        record.id]

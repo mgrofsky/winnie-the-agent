@@ -43,6 +43,11 @@
   const FRAMEWORK_RE = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}$/;
   const TECHNIQUE_RE = /^T\d{4}(\.\d{3})?$/;
   const SIGNAL_RE = /^[a-z0-9][a-z0-9_.-]{1,63}$/;
+  // What a record is (agents/identity.py), strongest first, with the words the console uses.
+  const IDENTITIES = [["chain", "Multi-stage chain"], ["probe", "Single-GET prober"],
+    ["behaviour", "Behaviour"], ["framework", "Framework-like"], ["tool", "Tool"],
+    ["research", "Research scanner"], ["unidentified", "Unidentified"]];
+  const IDENTITY_CLASSES = IDENTITIES.map(([key]) => key);
   const ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
   const COMPACT_TIME_RE = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/;
   const SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
@@ -1730,11 +1735,27 @@
     const framework = (params.get("framework") || "").trim();
     const technique = (params.get("technique") || "").trim().toUpperCase();
     const signal = (params.get("signal") || "").trim();
+    const identity = (params.get("identity") || "").trim();
     return {
       framework: FRAMEWORK_RE.test(framework) ? framework : "",
       technique: TECHNIQUE_RE.test(technique) ? technique : "",
       signal: SIGNAL_RE.test(signal) ? signal : "",
+      identity: IDENTITY_CLASSES.includes(identity) ? identity : "",
     };
+  }
+
+  // A record's (or a source's latest record's) "what this is" label, as text, from the
+  // server's {class, label}; nothing for an unidentified one or a malformed answer.
+  function identityNode(value, cls) {
+    const v = obj(value);
+    if (!IDENTITY_CLASSES.includes(v.class) || v.class === "unidentified" || !str(v.label)) return null;
+    return el("span", { cls: cls || "identity", text: str(v.label).slice(0, 60),
+      attrs: { title: "What this is, from its behaviour and indicator matches" } });
+  }
+
+  function identityName(key) {
+    const hit = IDENTITIES.find(([k]) => k === key);
+    return hit ? hit[1] : key;
   }
 
   // "ARTEX" beside a judgement: the record (or, with `who`, a source's latest record)
@@ -1755,33 +1776,54 @@
 
   let chipFocus = "";   // the chip to focus again after its click re-renders the screen
 
-  // One row of toggle chips from the list answer's facets: frameworks, then techniques,
-  // then behaviours and indicators. A chip sets its filter in the route hash (one value
-  // per kind); its count is the number of records it selects.
-  function drawSignals(box, facets, f, ui) {
+  // Two rows of toggle chips from the list answer's facets. "What this is" holds the
+  // identity classes; "Signals" holds frameworks, then techniques, then behaviours and
+  // indicators. A chip sets its filter in the route hash (one value per kind); its count is
+  // the number of records it selects.
+  function drawSignals(boxes, facets, f, ui) {
     const fx = obj(facets);
-    const chips = [];
-    const add = (param, value, label, count, cls, said) => {
-      if (chips.some((c) => c.param === param && c.value === value)) return;
-      chips.push({ param, value, label, count, cls, said, on: f[param] === value });
+    const make = () => {
+      const chips = [];
+      const add = (param, value, label, count, cls, said) => {
+        if (chips.some((c) => c.param === param && c.value === value)) return;
+        chips.push({ param, value, label, count, cls, said, on: f[param] === value });
+      };
+      return { chips, add };
     };
+    const ids = make();
+    for (const x of arr(fx.identities).map(obj)) {
+      if (IDENTITY_CLASSES.includes(x.class)) ids.add("identity", x.class, identityName(x.class), x.records,
+        "chip-id", "Records identified as: " + identityName(x.class));
+    }
+    if (f.identity) ids.add("identity", f.identity, identityName(f.identity), 0, "chip-id", identityName(f.identity));
+    // Every record unidentified says nothing; the row stays while its filter is on.
+    if (!f.identity && ids.chips.every((c) => c.value === "unidentified")) ids.chips.length = 0;
+    const sig = make();
     for (const x of arr(fx.frameworks).map(obj)) {
-      if (FRAMEWORK_RE.test(str(x.name))) add("framework", x.name, x.name, x.records, "chip-fw",
+      if (FRAMEWORK_RE.test(str(x.name))) sig.add("framework", x.name, x.name, x.records, "chip-fw",
         "Records that matched an " + x.name + " indicator");
     }
     for (const x of arr(fx.techniques).map(obj)) {
-      if (TECHNIQUE_RE.test(str(x.id))) add("technique", x.id, x.id + " " + str(x.name), x.records, "",
+      if (TECHNIQUE_RE.test(str(x.id))) sig.add("technique", x.id, x.id + " " + str(x.name), x.records, "",
         "Technique " + x.id + " " + str(x.name));
     }
     for (const x of arr(fx.signals).map(obj)) {
       if (!SIGNAL_RE.test(str(x.id))) continue;
       const kind = x.type === "behaviour" ? "Behaviour" : "Indicator";
-      add("signal", x.id, str(x.label) || x.id, x.records, "", kind + ": " + (str(x.label) || x.id));
+      sig.add("signal", x.id, str(x.label) || x.id, x.records, "", kind + ": " + (str(x.label) || x.id));
     }
     // An active filter keeps its chip even when nothing matches it now.
     for (const param of ["framework", "technique", "signal"]) {
-      if (f[param]) add(param, f[param], f[param], 0, param === "framework" ? "chip-fw" : "", f[param]);
+      if (f[param]) sig.add(param, f[param], f[param], 0, param === "framework" ? "chip-fw" : "", f[param]);
     }
+    drawChips(boxes.identity, "What this is", ids.chips, f, ui.identity, ["identity"], Infinity);
+    drawChips(boxes.signals, "Signals", sig.chips, f, ui.signals, ["framework", "technique", "signal"], SIGNAL_CHIPS);
+    chipFocus = "";
+  }
+
+  // One labelled chip row. `clear` names the filters its Clear button resets; past `limit`
+  // chips the rest wait behind "More".
+  function drawChips(box, name, chips, f, ui, clear, limit) {
     const active = chips.some((c) => c.on);
     const key = JSON.stringify(chips) + ui.more;
     if (key === ui.key) return;
@@ -1791,7 +1833,7 @@
       box.replaceChildren();
       return;
     }
-    const shown = ui.more ? chips : chips.filter((c, i) => i < SIGNAL_CHIPS || c.on);
+    const shown = ui.more ? chips : chips.filter((c, i) => i < limit || c.on);
     const go = (params, focus) => {
       chipFocus = focus;
       location.hash = hashFor("/records", Object.assign({}, f, params, { page: "" }));
@@ -1810,18 +1852,20 @@
       const more = button(ui.more ? "Fewer" : "More (" + num(chips.length - shown.length) + ")", () => {
         ui.more = !ui.more;
         ui.key = "";
-        drawSignals(box, facets, f, ui);
+        drawChips(box, name, chips, f, ui, clear, limit);
         box.querySelector("[data-more]")?.focus();
       }, "btn-small btn-link");
       more.dataset.more = "1";
       more.setAttribute("aria-expanded", String(ui.more));
       nodes.push(more);
     }
-    if (active) nodes.push(button("Clear", () => go({ framework: "", technique: "", signal: "" }, "clear"), "btn-small btn-link"));
-    setKids(box, el("span", { cls: "signals-label", text: "Signals" }), el("div", "signals-chips", nodes));
+    if (active) {
+      nodes.push(button("Clear", () => go(Object.fromEntries(clear.map((p) => [p, ""])), "clear"),
+        "btn-small btn-link"));
+    }
+    setKids(box, el("span", { cls: "signals-label", text: name }), el("div", "signals-chips", nodes));
     const again = chipFocus && box.querySelector("[data-chip=\"" + CSS.escape(chipFocus) + "\"]");
     if (again) again.focus();
-    chipFocus = "";
   }
 
   function viewRecords(route, main) {
@@ -1829,7 +1873,7 @@
     const f = recordFilters(route.params);
     const page = pageParam(route.params, "page");
     const active = Boolean(f.kind || f.protocol || f.judgement || f.honeytoken || f.src || f.country || f.q ||
-      f.framework || f.technique || f.signal);
+      f.framework || f.technique || f.signal || f.identity);
 
     const select = (name, label, options) => {
       const s = el("select", { attrs: { name: name } },
@@ -1874,7 +1918,8 @@
       }
       next.protocol = next.protocol.toLowerCase();
       next.country = next.country.toUpperCase();
-      Object.assign(next, { framework: f.framework, technique: f.technique, signal: f.signal });
+      Object.assign(next, { framework: f.framework, technique: f.technique, signal: f.signal,
+        identity: f.identity });
       if (next.country && !COUNTRY_RE.test(next.country)) {
         countryInput.setCustomValidity("Two letters, the country's ISO code (DE, US, ...).");
         form.reportValidity();
@@ -1889,18 +1934,22 @@
     }
 
     const filterSection = el("section", "section", form);
-    const signals = el("div", { cls: "signals", attrs: { role: "group", "aria-label": "Signals" } });
-    signals.hidden = true;
-    const ui = { more: false, key: "" };
+    const chipRow = (name) => {
+      const box = el("div", { cls: "signals", attrs: { role: "group", "aria-label": name } });
+      box.hidden = true;
+      return box;
+    };
+    const boxes = { identity: chipRow("What this is"), signals: chipRow("Signals") };
+    const ui = { identity: { more: false, key: "" }, signals: { more: false, key: "" } };
     const results = section("Records", { flush: true });
     main.append(pageHead("Records"),
       intro("Triaged sessions and campaigns: what each source did and how serious it looks. Open one for the detail."),
-      filterSection, signals, results.node);
+      filterSection, boxes.identity, boxes.signals, results.node);
 
     const query = Object.assign({}, f, { page: page, per: PER_PAGE, sort: f.sort || "newest" });
     return {
       refresh: (kind) => fill(results.body, () => apiGet(API.records, query), (data) => {
-        drawSignals(signals, obj(data).facets, f, ui);
+        drawSignals(boxes, obj(data).facets, f, ui);
         return drawRecordTable(obj(data), active, (p) => hashFor("/records", Object.assign({}, f, { page: p })));
       }, kind !== "initial"),
     };
@@ -1920,7 +1969,8 @@
         href: href,
         cells: [
           href ? link(href, when) : when,
-          el("span", "judged", judgementBadge(r.judgement), frameworkBadges(obj(r.signals).frameworks)),
+          el("span", "judged", judgementBadge(r.judgement), frameworkBadges(obj(r.signals).frameworks),
+            identityNode(obj(r.signals).identity)),
           mono(r.protocol),
           str(r.kind),
           addressNode(r.src_ip, r.geo),
@@ -2093,6 +2143,8 @@
     if (!behaviours.length && !indicators.length) return null;
     const like = arr(f.like).map(str).filter(Boolean);
     const s = section("Behaviours and indicators");
+    const what = identityNode(f.identity, "identity-line");
+    if (what) s.body.append(el("p", null, el("strong", { text: "What this is: " }), what));
     s.body.append(el("p", { cls: "muted",
       text: "Pattern and list matches: shown for context, never used for the judgement or the blocklist." }));
     if (behaviours.length) {
@@ -3958,7 +4010,7 @@
       land: null, colors: {}, lastOK: 0, paused: false, still: false, hide: mode !== "full",
       off: new Set(), services: [], sources: new Map(), feed: [], flights: [], rows: new Map(),
       events: new Map(), loops: [], laps: new Map(), paths: [], lastTs: 0, unlocated: false,
-      sensor: null, hover: null, selected: null, onlyFw: false, frameworks: null,
+      sensor: null, hover: null, selected: null, onlyFw: false, frameworks: null, identity: "",
       status: el("span", { cls: "map-status", text: "Connecting" }),
       note: el("div", { cls: "stack", attrs: { "aria-live": "polite" } }),
       canvas: el("canvas", { cls: "map-canvas", attrs: { role: "img", "aria-label": "World map of recent activity" } }),
@@ -3987,6 +4039,7 @@
     if (m.privateView) params.set("hide", "1");
     if (m.off.size) params.set("off", [...m.off].join(","));
     if (m.onlyFw) params.set("frameworks", "1");
+    if (m.identity) params.set("identity", m.identity);
     return "#/map?" + params.toString();
   }
 
@@ -3998,6 +4051,8 @@
     m.hide = wall || m.privateView;
     m.off = new Set((route.params.get("off") || "").split(",").filter((s) => PROTOCOL_RE.test(s)).slice(0, 20));
     m.onlyFw = route.params.get("frameworks") === "1";
+    const ident = route.params.get("identity") || "";
+    m.identity = IDENTITY_CLASSES.includes(ident) ? ident : "";
     setTitle(wall ? "Live activity" : "Map");
     m.counters = el("div", "map-counters");
     m.list = el("ol", { cls: "map-feed-list", attrs: { "aria-label": "Events, newest first" } });
@@ -4029,8 +4084,7 @@
         kick(m);
       }, "btn-small");
       pause.setAttribute("aria-pressed", "false");
-      const winGroup = segmented(MAP_WINDOWS, m.win, (value) => {
-        m.win = value;
+      const restart = () => {
         m.cursor = null;
         m.logId = null;
         m.selected = null;
@@ -4044,8 +4098,22 @@
         drawDetail(m);
         drawReadingKey(m);
         kick(m);
-        [...winGroup.children].forEach((b, i) => b.setAttribute("aria-pressed", String(MAP_WINDOWS[i][0] === value)));
         loadMap(m);
+      };
+      // What the sources are (their latest record's identity): the server narrows the
+      // feed and the sources; the counters still count every event.
+      m.idSelect = el("select", { attrs: { name: "identity" } },
+        [["", "Any"]].concat(IDENTITIES).map(([value, text]) => el("option", { attrs: { value: value }, text: text })));
+      m.idSelect.value = m.identity;
+      m.idSelect.addEventListener("change", () => {
+        m.identity = IDENTITY_CLASSES.includes(m.idSelect.value) ? m.idSelect.value : "";
+        restart();
+      });
+      const idField = el("label", "field map-field", el("span", { text: "What this is" }), m.idSelect);
+      const winGroup = segmented(MAP_WINDOWS, m.win, (value) => {
+        m.win = value;
+        [...winGroup.children].forEach((b, i) => b.setAttribute("aria-pressed", String(MAP_WINDOWS[i][0] === value)));
+        restart();
       });
       winGroup.setAttribute("aria-label", "Time window");
       const hideBox = el("input", { attrs: { type: "checkbox" } });
@@ -4072,7 +4140,7 @@
       m.fwToggle.setAttribute("aria-pressed", String(m.onlyFw));
       m.fwToggle.hidden = true;
       main.append(pageHead("Map", display), intro("Explore recent activity by source and service."),
-        el("div", "map-tools", m.status, winGroup, hideField, pause, m.fwToggle), m.note, m.counters, layout);
+        el("div", "map-tools", m.status, winGroup, idField, hideField, pause, m.fwToggle), m.note, m.counters, layout);
       addMapControls(m);
       m.breakdown = el("div", "stack");
       stage.append(m.detail, m.key, m.legend, el("details", "map-breakdown",
@@ -4169,7 +4237,7 @@
     m.cursor = null;
     setMapStatus(m, "Connecting");
     try {
-      const d = obj(await apiGet(API.map, { window: m.win }));
+      const d = obj(await apiGet(API.map, mapQuery(m, { window: m.win })));
       if (!alive(m) || req !== m.req) return false;
       ingest(m, d, true);
       return true;
@@ -4196,7 +4264,7 @@
     const req = ++m.req;
     m.busy = true;
     try {
-      const d = obj(await apiGet(API.map, { window: m.win, after: m.cursor, log_id: m.logId }));
+      const d = obj(await apiGet(API.map, mapQuery(m, { window: m.win, after: m.cursor, log_id: m.logId })));
       if (!alive(m) || req !== m.req) return;
       ingest(m, d, false);
     } catch (err) {
@@ -4214,10 +4282,28 @@
     }
   }
 
+  function mapQuery(m, params) {
+    return m.identity ? Object.assign(params, { identity: m.identity }) : params;
+  }
+
+  // The identity options with the number of sources of each class in the window.
+  function syncIdentities(m, list) {
+    if (!m.idSelect) return;
+    const counts = new Map(arr(list).map(obj).filter((x) => IDENTITY_CLASSES.includes(x.class))
+      .map((x) => [x.class, Number(x.sources) || 0]));
+    for (const opt of m.idSelect.options) {
+      if (!opt.value) continue;
+      const n = counts.get(opt.value);
+      opt.textContent = identityName(opt.value) + (n ? " (" + num(n) + ")" : "");
+    }
+  }
+
   function mapSource(o) {
     const p = arr(o.point);
+    const id = obj(o.identity);
     return { src: str(o.src), events: Number(o.events) || 1, place: str(o.place), country: str(o.country),
       judgement: str(o.judgement), service: str(o.service), last: parseTime(o.last || o.time),
+      identity: IDENTITY_CLASSES.includes(id.class) && id.class !== "unidentified" ? str(id.label).slice(0, 60) : "",
       frameworks: arr(o.frameworks).filter((f) => typeof f === "string" && FRAMEWORK_RE.test(f)).slice(0, 3),
       lat: p.length === 2 && p.every(Number.isFinite) ? p[0] : null,
       lon: p.length === 2 && p.every(Number.isFinite) ? p[1] : null };
@@ -4228,6 +4314,7 @@
     setMapStatus(m, "Live");
     m.cursor = Number.isSafeInteger(d.newest) ? d.newest : null;
     m.logId = str(d.log_id);
+    syncIdentities(m, d.identities);
     const sensor = obj(d.sensor);
     const at = arr(sensor.point);
     m.sensor = at.length === 2 && at.every(Number.isFinite) ? {
@@ -4258,6 +4345,16 @@
       m.flights = [];
       m.rows.clear();
       if (m.list) m.list.replaceChildren();
+    } else if (m.identity && d.sources_complete === true) {
+      // A filtered answer that lists every source of the class: one it leaves out has
+      // changed class, and its events, trips and feed rows go with it. A list cut at its
+      // cap says nothing about the sources it leaves out, so those are kept as below.
+      const gone = new Set([...previous.keys()].filter((key) => !m.sources.has(key)));
+      if (gone.size) {
+        for (const [offset, e] of m.events) if (gone.has(e.src)) m.events.delete(offset);
+        m.flights = m.flights.filter((f) => !gone.has(f.src));
+        m.feed = m.feed.filter((it) => !gone.has(str(it.src)));
+      }
     } else {
       // A moving dot keeps its source while the source has events in the window or a trip
       // to finish, even after the source leaves the server's top list.
@@ -4563,6 +4660,7 @@
     }
     const text = [m.hide ? s.place || "Unlocated" : s.src, s.judgement || "Untriaged",
       s.last ? relative(s.last, Date.now()) : "Age unknown", s.service, plural(s.events, "event", "events"),
+      ...(s.identity ? ["latest record: " + s.identity] : []),
       ...s.frameworks.map((f) => "latest record matched an " + f + " indicator")].join(" · ");
     if (!m.detail.firstChild) {
       m.detail.append(el("span"));

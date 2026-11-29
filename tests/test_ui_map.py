@@ -476,3 +476,52 @@ def test_a_month_past_its_loading_names_no_record_start(tree):
     body = loaded(api, "30d")
     assert body["history"]["record_start"] is False and body["history"]["loading"] is False
     assert ts(body["history"]["covered_since"]) - ts(body["since"]) < 3600
+
+
+# ---- identity -------------------------------------------------------------------------------
+
+def test_each_source_carries_its_newest_records_identity_and_the_map_filters_by_it(tree):
+    _framework_record(tree, "198.51.100.7", 1)
+    lines = map_lines(tree.now - datetime.timedelta(seconds=40), 20,
+                      sources=["198.51.100.7", "198.51.100.20", "198.51.100.30"])
+    api = make(tree, lines)
+    body = get(api)
+    sources = {s["src"]: s for s in body["sources"]}
+    assert sources["198.51.100.7"]["identity"] == {"class": "framework", "label": "ARTEX-like"}
+    assert "identity" not in sources["198.51.100.30"]       # no record: no identity
+    assert body["identities"][0] == {"class": "framework", "sources": 1}
+    assert body["identity"] is None
+
+    only = get(api, identity="framework")
+    assert {s["src"] for s in only["sources"]} == {"198.51.100.7"}
+    assert only["items"] and all(i["src"] == "198.51.100.7" for i in only["items"])
+    assert only["identity"] == "framework"
+    assert only["identities"] == body["identities"]          # facet counts every source
+    assert only["totals"] == body["totals"]                  # counters count every event
+    none = get(api, identity="research")
+    assert none["sources"] == [] and none["items"] == []
+
+
+def test_the_map_says_when_its_source_list_may_be_cut_at_the_cap(tree, monkeypatch):
+    lines = map_lines(tree.now - datetime.timedelta(seconds=40), 20,
+                      sources=["198.51.100.7", "198.51.100.20", "198.51.100.30"])
+    assert get(make(tree, lines))["sources_complete"] is True
+    monkeypatch.setattr(api_mod, "MAP_SOURCES", 2)
+    cut = get(make(tree, lines))
+    assert len(cut["sources"]) == 2 and cut["sources_complete"] is False
+
+
+@pytest.mark.parametrize("value", ["Framework", "nope", "<b>", "x" * 40])
+def test_a_bad_identity_is_400(tree, value):
+    status, body = make(tree).get("/api/map", {"identity": value})
+    assert status == 400 and "<b>" not in json.dumps(body)
+
+
+def test_a_masked_source_carries_no_identity(tree, monkeypatch):
+    _framework_record(tree, "198.51.100.7", 1)
+    lines = map_lines(tree.now - datetime.timedelta(seconds=40), 5, sources=["198.51.100.7"])
+    api = make(tree, lines)
+    monkeypatch.setattr(api, "_masker", lambda: (lambda v: "masked" if v else v))
+    body = get(api)
+    assert all("identity" not in s for s in body["sources"])
+    assert all("identity" not in i for i in body["items"])

@@ -189,7 +189,7 @@ def _ui(args, cp: ConfigParser, base: Path, *, data_dir: Path, reports: Path, st
               connectors=lambda: runtime.respond_connectors(cp, state),
               sensor=sensor_label(cp), sightings=sightings, geo=geo,
               shodan=internetdb_reader(cp, state), indicators=indicators_from_config(cp),
-              map_home=map_home, map_label=map_label)
+              map_home=map_home, map_label=map_label, rule_kinds=_rule_kinds(cp))
     try:
         serve(settings, api)
     except (ValueError, OSError) as exc:
@@ -281,11 +281,26 @@ def _analyses(args, cp: ConfigParser, state: Path) -> dict:
     return {"text": text, **summary}
 
 
-def _behaviours(cp: ConfigParser, log_path: Optional[str]) -> dict:
-    """``behaviours``: the configured behaviour rules evaluated over the log, read only (no
-    model, no records, and nothing written to the state directory). The report, as JSON, is
-    printed under ``text``."""
+def _rule_kinds(cp: ConfigParser) -> dict[str, str]:
+    """Each behaviour rule's kind by id: the configured rules, or the shipped ones when
+    ``[behaviours]`` is off, as the console reads them. Empty when they do not load."""
+    try:
+        from agents.behaviours import from_config, load_rules
+
+        return (from_config(cp) or load_rules()).kinds()
+    except Exception:  # noqa: BLE001 - a digest label only
+        return {}
+
+
+def _behaviours(cp: ConfigParser, log_path: Optional[str], sample: int = 5,
+                use_rdns: bool = False) -> dict:
+    """``behaviours``: the configured behaviour rules and indicators evaluated over the log,
+    read only (no model, no records, and nothing written to the state directory), with each
+    record's identity counted per class. Reverse DNS stays off unless ``use_rdns`` (its
+    cache is then kept in memory). The report, as JSON, is printed under ``text``."""
     from agents.behaviours import from_config as rules_from_config
+    from agents.indicators import from_config as indicators_from_config
+    from agents.rdns import from_config as rdns_from_config
     from agents.triage import behaviour_report
 
     if not log_path or not Path(log_path).is_file():
@@ -293,10 +308,14 @@ def _behaviours(cp: ConfigParser, log_path: Optional[str]) -> dict:
     rules = rules_from_config(cp)
     if rules is None:
         return {"error": "[behaviours] enabled is off"}
-    report = behaviour_report(log_path, rules)
+    indicators = indicators_from_config(cp)
+    rdns = rdns_from_config(cp, None, force=True) if use_rdns else None
+    report = behaviour_report(log_path, rules, indicators=indicators, rdns=rdns, sample=sample)
     report["rule_errors"] = rules.errors
+    report["indicator_errors"] = indicators.errors if indicators is not None else []
     return {"text": json.dumps(report, indent=2), **{k: v for k, v in report.items()
-                                                      if k != "rules"}}
+                                                      if k not in ("rules", "indicators",
+                                                                   "identity")}}
 
 
 def _analyses_store(cp: ConfigParser, state: Path, llm):
@@ -370,6 +389,11 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
                         help="learned, analyses: drop one entry")
     parser.add_argument("--clear", action="store_true", help="learned, analyses: drop every entry")
     parser.add_argument("--validate", action="store_true", help="playbooks: validate all files")
+    parser.add_argument("--sample", type=int, default=5, metavar="N",
+                        help="behaviours: record ids listed per identity class (default 5)")
+    parser.add_argument("--rdns", action="store_true",
+                        help="behaviours: look up reverse DNS of sources (off otherwise, "
+                             "whatever [rdns] says)")
     parser.add_argument("--all", action="store_true", help="queue: include decided/expired items")
     parser.add_argument("--source-state", default=None, help="per-source state file "
                         "(default $WINNIE_SOURCE_STATE or <repo>/decoy/source_state.json)")
@@ -430,7 +454,8 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
         results["analyses"] = _analyses(args, cp, state)
         return results
     if args.command == "behaviours":
-        results["behaviours"] = _behaviours(cp, log_path)
+        results["behaviours"] = _behaviours(cp, log_path, sample=args.sample,
+                                            use_rdns=args.rdns)
         return results
     if args.command == "playbooks":
         from agents.playbooks import load_playbooks, tier_of
@@ -846,7 +871,8 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
             from agents.triage import digest
 
             def _digest():
-                text = digest(reports, day=args.day, dry_run=args.dry_run, geo=_geo())
+                text = digest(reports, day=args.day, dry_run=args.dry_run, geo=_geo(),
+                              kinds=_rule_kinds(cp))
                 if args.dry_run or args.command == "digest":
                     print(text)
                 return "printed" if args.dry_run else "written"

@@ -23,11 +23,11 @@ from collections import Counter
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Annotated, Callable, Iterable, Optional
+from typing import Annotated, Callable, Iterable, Mapping, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-from agents import analyses, chain
+from agents import analyses, chain, identity
 from agents.analyses import AnalysisStore, Keyed
 from agents.behaviours import BehaviourMatch, RuleSet
 from agents.indicators import IndicatorMatch, IndicatorSet
@@ -1728,7 +1728,8 @@ def run_triage(log_path: os.PathLike | str, reports_dir: os.PathLike | str, llm:
                analyses_store: Optional[AnalysisStore] = None,
                on_record: Optional[Callable[[TriageRecord], None]] = None,
                ledger: Optional[chain.Ledger] = None,
-               rdns: Optional[PtrLookup] = None) -> dict:
+               rdns: Optional[PtrLookup] = None,
+               record_events: Optional[dict] = None) -> dict:
     """Triage what finished since the last run.
 
     The cursor is saved after every item, so a crash or provider outage loses nothing.
@@ -1756,7 +1757,8 @@ def run_triage(log_path: os.PathLike | str, reports_dir: os.PathLike | str, llm:
     With ``rdns`` (``agents.rdns.PtrLookup``), each record's verified source address gets
     one forward-confirmed PTR lookup: the name is stored in ``src_geo.rdns`` and matched by
     ``rdns`` indicators. SSH sessions are matched by their client identification string,
-    source address and host name (``session_findings``).
+    source address and host name (``session_findings``). ``record_events``, when given, is
+    filled with each record's id and the number of log events it covers.
     """
     reports_dir = Path(reports_dir)
     state = Path(state_dir) if state_dir else reports_dir / "state"
@@ -1841,6 +1843,8 @@ def run_triage(log_path: os.PathLike | str, reports_dir: os.PathLike | str, llm:
         name = _ptr(rdns, s.src_ip)
         record = with_findings(record, session_findings(s, indicators, [name] if name else []),
                                [])
+        if record_events is not None:
+            record_events[record.id] = s.events
         if on_record is not None:
             on_record(record)
         if not dry_run:
@@ -1882,6 +1886,8 @@ def run_triage(log_path: os.PathLike | str, reports_dir: os.PathLike | str, llm:
         calls += int(used)
         reused += int(record.analysis_reused)
         record = with_findings(record, matched, found)
+        if record_events is not None:
+            record_events[record.id] = c.events
         if on_record is not None:
             on_record(record)
         if not dry_run:
@@ -1931,31 +1937,79 @@ def _ptr(rdns: Optional[PtrLookup], address: str) -> Optional[str]:
 
 def behaviour_report(log_path: os.PathLike | str, rules: Optional[RuleSet],
                      now: Optional[datetime.datetime] = None,
-                     window_minutes: int = 60) -> dict:
-    """The behaviour rules evaluated over a whole log, read only: a triage dry run with no
-    model, no record cap, and a fresh cursor and ledger in a temporary directory that is
-    removed afterwards. Per enabled rule: matched records, matched sources and record ids."""
+                     window_minutes: int = 60,
+                     indicators: Optional[IndicatorSet] = None,
+                     rdns: Optional[PtrLookup] = None,
+                     sample: int = 5) -> dict:
+    """The behaviour rules and indicators evaluated over a whole log, read only: a triage
+    dry run with no model, no record cap, and a fresh cursor and ledger in a temporary
+    directory that is removed afterwards. Per enabled rule: matched records, matched sources
+    and record ids. Per indicator id: matched records and sources. Per identity class
+    (``agents.identity``): records, sources and events, each class's share of all records,
+    sources and events, and up to ``sample`` record ids. ``rdns`` is used only when given;
+    a dry run never saves its cache."""
     found: dict[str, dict] = {r.id: {"label": r.label, "ids": [], "sources": set()}
                               for r in (rules.rules if rules is not None else []) if r.enabled}
-    evaluated = [0]
+    matched: dict[str, dict] = {}
+    classes: dict[str, dict] = {k: {"records": 0, "sources": set(), "events": 0, "ids": []}
+                                for k in identity.CLASSES}
+    events: dict[str, int] = {}
+    seen_records: list[TriageRecord] = []
+    kinds = rules.kinds() if isinstance(rules, RuleSet) else {}
+    sample = max(0, min(int(sample), 1000))
 
     def seen(record: TriageRecord) -> None:
-        evaluated[0] += 1
+        seen_records.append(record)
         for b in record.behaviours:
             entry = found.setdefault(b.id, {"label": b.label, "ids": [], "sources": set()})
             entry["ids"].append(record.id)
+            entry["sources"].add(record.src_ip)
+        for m in record.indicator_matches:
+            entry = matched.setdefault(m.id, {"label": m.label, "class": m.cls,
+                                              "records": 0, "sources": set()})
+            entry["records"] += 1
             entry["sources"].add(record.src_ip)
 
     with tempfile.TemporaryDirectory(prefix="behaviours-") as tmp:
         out = run_triage(log_path, Path(tmp) / "reports", None, dry_run=True, now=now,
                          window_minutes=window_minutes, state_dir=Path(tmp) / "state",
                          max_records_per_run=1 << 62, retention_days=0, rules=rules,
-                         on_record=seen, ledger=chain.Ledger(bounded=False))
-    return {"records_evaluated": evaluated[0], "malformed_lines": out["malformed_lines"],
+                         indicators=indicators, rdns=rdns, on_record=seen,
+                         ledger=chain.Ledger(bounded=False), record_events=events)
+    all_sources: set = set()
+    total_events = 0
+    for record in seen_records:
+        cls = identity.of_record(record, kinds)["class"]
+        entry = classes[cls]
+        n = events.get(record.id, 0)
+        entry["records"] += 1
+        entry["sources"].add(record.src_ip)
+        entry["events"] += n
+        if len(entry["ids"]) < sample:
+            entry["ids"].append(record.id)
+        all_sources.add(record.src_ip)
+        total_events += n
+
+    def share(part: int, whole: int) -> float:
+        return round(part / whole, 4) if whole else 0.0
+
+    totals = {"records": len(seen_records), "sources": len(all_sources), "events": total_events}
+    by_class = {k: {"records": e["records"], "sources": len(e["sources"]), "events": e["events"],
+                    "share": {"records": share(e["records"], totals["records"]),
+                              "sources": share(len(e["sources"]), totals["sources"]),
+                              "events": share(e["events"], totals["events"])},
+                    "sample_ids": e["ids"]}
+                for k, e in classes.items()}
+    return {"records_evaluated": len(seen_records), "malformed_lines": out["malformed_lines"],
             "bytes_read": out["bytes_read"],
             "rules": {rid: {"label": e["label"], "records": len(e["ids"]),
                             "sources": len(e["sources"]), "record_ids": sorted(e["ids"])}
-                      for rid, e in found.items()}}
+                      for rid, e in found.items()},
+            "indicators": {iid: {"label": e["label"], "class": e["class"],
+                                 "records": e["records"], "sources": len(e["sources"])}
+                           for iid, e in sorted(matched.items())},
+            "identity": {"totals": totals, "classes": by_class,
+                         "unidentified_share": by_class["unidentified"]["share"]}}
 
 
 # ---- digest -------------------------------------------------------------------------------
@@ -1978,10 +2032,11 @@ def _md(value: object, cap: int = 80) -> str:
     return "`" + text.replace("`", "'").replace("|", "\\|") + "`"
 
 
-def _md_layout(r: TriageRecord) -> list[str]:
+def _md_layout(r: TriageRecord, kinds: Optional[Mapping[str, str]] = None) -> list[str]:
     """A record's narrative as digest lines under its list item: the laid-out parts, or
     the paragraph for a record without them. Every attacker- or model-written value is a
-    code span; the volume line is numbers and fixed words."""
+    code span; the volume line is numbers and fixed words. ``kinds`` maps rule ids to kinds
+    for the identity of matches written before they carried their kind."""
     if not r.structured:
         return [f"   - {_md(r.narrative, NARRATIVE_MAX)}"]
     facts = record_facts(r)
@@ -1997,6 +2052,8 @@ def _md_layout(r: TriageRecord) -> list[str]:
             out += [f"     - {_md(v, ITEM_MAX)}" for v in items]
     if r.not_seen:
         out.append("   - Not seen: " + ", ".join(_md(v, NOT_SEEN_ITEM_MAX) for v in r.not_seen))
+    if r.behaviours or r.indicator_matches:
+        out.append(f"   - What this is: {_md(identity.of_record(r, kinds)['label'], 80)}")
     out += [f"   - Finding: {_md(v, 240)}" for v in findings_lines(r)]
     return out
 
@@ -2041,9 +2098,11 @@ def _day_of(r: TriageRecord) -> Optional[str]:
 
 
 def digest(reports_dir: os.PathLike | str, day: Optional[str] = None, dry_run: bool = False,
-           geo: Optional[GeoLookupFn] = None) -> str:
+           geo: Optional[GeoLookupFn] = None,
+           kinds: Optional[Mapping[str, str]] = None) -> str:
     """The day's Markdown digest. With ``geo``, a record written without a place gets one
-    looked up now for its "Who" line (stored places are used as they are)."""
+    looked up now for its "Who" line (stored places are used as they are). ``kinds`` maps
+    behaviour rule ids to kinds, as ``RuleSet.kinds`` gives them, for older records."""
     reports_dir = Path(reports_dir)
     day = day or datetime.datetime.now(datetime.timezone.utc).date().isoformat()
     all_records = load_records(reports_dir)
@@ -2066,7 +2125,7 @@ def digest(reports_dir: os.PathLike | str, day: Optional[str] = None, dry_run: b
         flag = " **HONEYTOKEN USED**" if r.honeytokens else ""
         lines.append(f"{i}. {r.judgement.value} / {r.stage.value} / {r.protocol} from "
                      f"{_md(r.src_ip, 64)} ({_md(r.id, 120)}){flag}")
-        lines += _md_layout(r)
+        lines += _md_layout(r, kinds)
         if r.high_signal:
             lines.append("   - high-signal: " + ", ".join(f"{_md(k, 40)}x{v}" for k, v in r.high_signal.items()))
     if not records:

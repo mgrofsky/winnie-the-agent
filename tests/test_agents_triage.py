@@ -948,3 +948,44 @@ def test_a_raising_lookup_is_never_a_triage_error(tmp_path):
     recs = [trap_event("ftp", "connection", "192.0.2.97", "f1")]
     out, reports = _run(tmp_path, recs, None, rdns=Boom({}))
     assert len(out["written"]) == 1 and load_records(reports)[0].src_geo is None
+
+
+def test_the_digest_says_what_a_record_with_findings_is(tmp_path):
+    from agents.triage import _md_layout
+    _, reports = _run(tmp_path, _recon_events(), None, **_sets())
+    rec = load_records(reports)[0]
+    rec = rec.model_copy(update={"structured": True, "headline": "h"})
+    lines = _md_layout(rec)
+    what = [x for x in lines if "What this is:" in x]
+    assert what == ["   - What this is: `Agentic reconnaissance`"]
+    assert lines.index(what[0]) < next(i for i, x in enumerate(lines) if "Finding:" in x)
+    bare = rec.model_copy(update={"behaviours": [], "indicator_matches": []})
+    assert not any("What this is:" in x for x in _md_layout(bare))
+
+
+
+def test_the_digest_and_the_console_name_an_old_probe_record_alike(tmp_path):
+    from configparser import ConfigParser
+
+    from agents.__main__ import _rule_kinds
+    from agents.behaviours import DEFAULT_DIR, BehaviourMatch
+    from agents.triage import write_record
+    from agents.ui import api
+
+    _, reports = _run(tmp_path, _recon_events(), None, **_sets())
+    rec = load_records(reports)[0]
+    # Written before matches carried their kind: the rule files say what it is.
+    old = BehaviourMatch(id="single-get-probes", label="single-GET probes", confidence="low",
+                         count=3)
+    assert old.kind is None
+    rec = rec.model_copy(update={"structured": True, "headline": "h", "behaviours": [old],
+                                 "indicator_matches": []})
+    for p in reports.glob("*/*.json"):
+        p.unlink()
+    write_record(rec, reports)
+    day = (rec.first_seen or rec.last_seen)[:10]
+    assert api._identity_of(rec, api._rule_kinds(DEFAULT_DIR)) == ("probe", "Single-GET prober")
+    text = digest(reports, day=day, dry_run=True, kinds=_rule_kinds(ConfigParser()))
+    assert "What this is: `Single-GET prober`" in text
+    # Without the kinds the old match reads as a generic behaviour.
+    assert "Single-GET prober" not in digest(reports, day=day, dry_run=True)

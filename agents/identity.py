@@ -1,0 +1,98 @@
+"""One plain "what is this" answer per record, derived from its behaviour and indicator
+matches at read time (nothing is stored, so every record has one, old or new).
+
+The first class that applies wins, in this order:
+
+1. ``chain``: a ``service_chain`` behaviour ("Multi-stage chain", plus the framework when an
+   indicator naming one also matched: "Multi-stage chain, ARTEX-like").
+2. ``probe``: a ``single_probe`` behaviour ("Single-GET prober").
+3. ``behaviour``: any other behaviour rule (its label up to the first colon, for example
+   "Agentic reconnaissance").
+4. ``framework``: an indicator of class ``framework`` ("ARTEX-like").
+5. ``tool``: an indicator of class ``tool`` with a tool name ("sqlmap", "Go SSH library").
+6. ``research``: an indicator of class ``research`` ("Censys research scanner").
+7. ``unidentified``: none of these.
+
+Within a class the strongest match decides: highest confidence, then highest count, then
+id. A ``tool`` indicator without a tool name (a reconnaissance path) stays in the findings
+and gives no identity.
+"""
+
+from __future__ import annotations
+
+from typing import Iterable, Mapping, Optional
+
+from agents.indicators import CONFIDENCE_RANK
+
+CLASSES = ("chain", "probe", "behaviour", "framework", "tool", "research", "unidentified")
+LABEL_MAX = 60
+UNIDENTIFIED = {"class": "unidentified", "label": "Unidentified"}
+
+
+def _strongest(items: list):
+    return min(items, key=lambda m: (-CONFIDENCE_RANK.get(m.confidence, 0), -m.count, m.id))
+
+
+def _kind(b, kinds: Optional[Mapping[str, str]]) -> str:
+    """A behaviour match's rule kind: as stored, else a chain when it lists stages, else
+    the loaded rule's kind, else empty."""
+    if getattr(b, "kind", None):
+        return b.kind
+    if getattr(b, "stages", None):
+        return "service_chain"
+    return (kinds or {}).get(b.id, "")
+
+
+def _cls(m) -> str:
+    cls = getattr(m, "cls", None)
+    return cls if isinstance(cls, str) else ("framework" if m.framework else "tool")
+
+
+def _short(label: str) -> str:
+    """A rule label shortened for one line: the part before the first colon, capitalised."""
+    head = label.split(":", 1)[0].strip() or label.strip()
+    head = head[:LABEL_MAX].rstrip()
+    return head[:1].upper() + head[1:] if head else "Behaviour"
+
+
+def _clip(text: str) -> str:
+    return text[:LABEL_MAX]
+
+
+def identity(behaviours: Iterable, indicator_matches: Iterable,
+             kinds: Optional[Mapping[str, str]] = None) -> dict:
+    """``{"class": ..., "label": ...}`` for a record's ``behaviours`` and
+    ``indicator_matches``. ``kinds`` maps rule ids to kinds for matches written before
+    matches carried their kind. Never raises on well-formed matches."""
+    behaviours = list(behaviours)
+    matches = list(indicator_matches)
+    frameworks = [m for m in matches if _cls(m) == "framework" and m.framework]
+    by_kind: dict[str, list] = {}
+    for b in behaviours:
+        by_kind.setdefault(_kind(b, kinds), []).append(b)
+    if by_kind.get("service_chain"):
+        label = "Multi-stage chain"
+        if frameworks:
+            label += f", {_strongest(frameworks).framework}-like"
+        return {"class": "chain", "label": _clip(label)}
+    if by_kind.get("single_probe"):
+        return {"class": "probe", "label": "Single-GET prober"}
+    other = [b for k, group in by_kind.items() if k not in ("service_chain", "single_probe")
+             for b in group]
+    if other:
+        return {"class": "behaviour", "label": _short(_strongest(other).label)}
+    if frameworks:
+        return {"class": "framework", "label": _clip(f"{_strongest(frameworks).framework}-like")}
+    tools = [m for m in matches if _cls(m) == "tool" and getattr(m, "tool", "")]
+    if tools:
+        return {"class": "tool", "label": _clip(_strongest(tools).tool)}
+    research = [m for m in matches if _cls(m) == "research"]
+    if research:
+        name = getattr(_strongest(research), "tool", "") or "Internet-measurement"
+        return {"class": "research", "label": _clip(f"{name} research scanner")}
+    return dict(UNIDENTIFIED)
+
+
+def of_record(record, kinds: Optional[Mapping[str, str]] = None) -> dict:
+    """The identity of a ``TriageRecord``."""
+    return identity(record.behaviours, record.indicator_matches, kinds)

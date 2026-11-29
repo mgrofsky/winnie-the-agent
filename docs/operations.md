@@ -1282,16 +1282,24 @@ lab exec agents python -m agents ship --dry-run --log /data/ssh_log.log "${args[
 `lab` is the function from [Lab deployment](#lab-deployment) and `args` is an array, so the
 snippets run unchanged in bash and zsh.
 
-To see what the behaviour rules match over a log, run `behaviours`:
+To see what the behaviour rules and indicators match over a log, run `behaviours`:
 
 ```bash
-lab exec agents python -m agents behaviours --log /data/ssh_log.log "${args[@]}"
+lab exec agents python -m agents behaviours --log /data/ssh_log.log --sample 10 "${args[@]}"
 ```
 
-It prints, per enabled rule, the number of matched records and sources and the matched
-record ids. It reads the rules from `[behaviours]`, makes no model call, writes no
-records, and keeps its cursor and evidence in a temporary directory it removes, so the
-state directory is left as it was. Sessions still open and campaigns whose hour has not
+It prints JSON with:
+
+- `rules`: per enabled behaviour rule, the matched records and sources and the record ids;
+- `indicators`: per matched indicator id, its class and the matched records and sources;
+- `identity`: the records, sources and events in all (`totals`), and per identity class
+  the records, sources and events, each class's share of all three, and up to `--sample`
+  record ids (default 5); `unidentified_share` repeats the unidentified class's shares.
+
+It reads the rules from `[behaviours]` and the indicators from `[indicators]`, makes no
+model call, writes no records, and keeps its cursor and evidence in a temporary directory
+it removes, so the state directory is left as it was. Reverse DNS stays off whatever
+`[rdns]` says; `--rdns` turns it on for this run, with its cache in memory. Sessions still open and campaigns whose hour has not
 yet ended are not evaluated. On another stack, replace `lab` with your own
 `docker compose` command line.
 
@@ -1538,20 +1546,47 @@ header expands the section names or collapses the sidebar to icons.
 The Records screen lists triage records, newest first or by rank, with filters for kind,
 protocol, judgement, honeytoken use, source, country and text.
 
-- **Signals** is one row of chips above the list: frameworks first (for example
-  `ARTEX 4`), then the most common ATT&CK techniques, then behaviours and indicators, each
-  with the number of records it selects. A chip filters the list and is kept in the
-  address, so a filtered view can be bookmarked or shared. One chip of each kind can be on
-  at a time, together with the other filters. **More** shows the rest of the chips;
-  **Clear** turns them off. The row is absent while no record has a signal.
+- **What this is** is a row of chips above the list, one per identity class with its
+  number of records (for example `Tool 12`, see [What this is](#what-this-is)). The row is
+  shown once some record has an identity, or while its filter is on.
+- **Signals** is the row below it: frameworks (for example `ARTEX 4`), then the most
+  common ATT&CK techniques, then behaviours and indicators, each with the number of
+  records it selects. **More** shows the rest of the chips. The row is absent while no
+  record has a signal.
+- A chip filters the list and is kept in the address, so a filtered view can be bookmarked
+  or shared. One chip of each kind can be on at a time, together with the other filters.
+  Each row's **Clear** turns its own chips off.
 - A technique chip also selects its sub-techniques: `T1110` includes `T1110.001`.
 - A record that matched an indicator naming a framework shows a framework badge (a dashed
   ring and the name) beside its judgement; its tooltip gives the confidence. The badge
   means the record matched that framework's indicator, as on the record page. It is
   shown for context and never changes the judgement or the blocklist.
-- The same filters are on `/api/records`: `framework` (a name, any case), `technique` (an
-  ATT&CK id) and `signal` (a behaviour or indicator id). Each answer carries `facets`:
-  the frameworks, techniques and signals of the matching records with their counts.
+- Each row shows its record's identity label beside the judgement, once.
+- The same filters are on `/api/records`: `identity` (a class), `framework` (a name, any
+  case), `technique` (an ATT&CK id) and `signal` (a behaviour or indicator id). Each answer
+  carries `facets`: the identity classes, frameworks, techniques and signals of the
+  matching records with their counts, and each item's `signals.identity`.
+
+### What this is
+
+Every record has one short identity, worked out when it is shown from its behaviour and
+indicator matches. The first class that applies wins:
+
+| Class | When | Label |
+|---|---|---|
+| `chain` | a cross-service chain behaviour matched | `Multi-stage chain`, with the framework when an indicator naming one also matched (`Multi-stage chain, ARTEX-like`) |
+| `probe` | the single-GET probe behaviour matched | `Single-GET prober` |
+| `behaviour` | another behaviour rule matched | the rule's label up to its first colon (`Agentic reconnaissance`) |
+| `framework` | an indicator naming a framework matched | `ARTEX-like` |
+| `tool` | an indicator of a scanner tool or client library matched | the tool (`sqlmap`, `SIPVicious`, `Go SSH library`) |
+| `research` | an indicator of an internet-measurement scanner matched | `Censys research scanner` |
+| `unidentified` | none of these | `Unidentified` |
+
+Within a class the strongest match decides (confidence, then count). The record page puts
+a **What this is** line at the top of its behaviours and indicators, the Records list shows
+the label in each row, and the digest adds the same line under a record with findings.
+Like the matches it comes from, the identity is shown for context and never changes the
+judgement or the blocklist.
 
 ### Activity
 
@@ -1677,6 +1712,11 @@ times and service names in text.
   such a source is on the map, and its feed rows carry the framework badge. **ARTEX only**
   (**Frameworks only** when there are several) shows just those sources, their feed rows
   and their dots. The source panel names the framework and links to the matching records.
+- **What this is** narrows the feed and the sources to those whose latest triage record
+  has one identity class; each option shows how many sources in the window have it. The
+  counters still count every event. The source panel shows the latest record's label.
+  `/api/map` takes the same `identity` parameter and answers each source's `identity` and
+  the `identities` counts.
 - Select a source to inspect it, then open its Activity history. You can also open a feed
   row with the keyboard. Service filters apply to the event feed and moving dots. Source
   markers summarize every service seen in the selected window.

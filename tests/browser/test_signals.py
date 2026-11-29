@@ -217,3 +217,91 @@ def test_the_map_has_no_framework_toggle_or_key_without_a_framework_source(signe
     expect(page.get_by_role("button", name=re.compile("only$"))).to_be_hidden()
     expect(page.locator(".map-reading-key")).not_to_contain_text("indicator")
     assert seen.problems() == []
+
+
+def identities(page):
+    return page.get_by_role("group", name="What this is")
+
+
+def test_an_identity_chip_filters_sets_the_hash_survives_reload_and_clears(browser, lab):
+    context = browser.new_context(bypass_csp=True)
+    page = context.new_page()
+    seen = watch(page)
+    add_signal_records(lab.tree, label=CANARY_SVG)
+    try:
+        page.goto(lab.sign_in_url)
+        page.get_by_role("navigation", name="Sections").wait_for()
+        open_section(page, lab.base_url, "#/records")
+        group = identities(page)
+        # Its own row above Signals, strongest class first, with fixed names.
+        assert group.locator(".chip-label").all_inner_texts() == [
+            "Behaviour", "Framework-like", "Unidentified"]
+        chips(page).get_by_role("button", name=re.compile(r"^ARTEX \d+$")).wait_for()
+        behaviour = group.get_by_role("button", name=re.compile(r"^Behaviour \d+$"))
+        expect(behaviour).to_contain_text("2")
+        behaviour.click()
+        expect(page).to_have_url(re.compile(r"identity=behaviour"))
+        expect(rows(page)).to_have_count(2)
+        again = identities(page).get_by_role("button", name=re.compile(r"^Behaviour \d+$"))
+        expect(again).to_have_attribute("aria-pressed", "true")
+        expect(again).to_be_focused()
+        # The label of each row is the record's own words, shown as text.
+        expect(rows(page).locator(".identity")).to_have_count(2)
+        expect(page.locator("main tbody")).to_contain_text(CANARY_SVG)
+        page.reload()
+        page.wait_for_load_state("networkidle")
+        expect(rows(page)).to_have_count(2)
+        expect(identities(page).get_by_role("button", name=re.compile(r"^Behaviour \d+$"))
+               ).to_have_attribute("aria-pressed", "true")
+        # Signals has its own Clear; this row's Clear resets the identity alone.
+        expect(chips(page).get_by_role("button", name="Clear")).to_have_count(0)
+        identities(page).get_by_role("button", name="Clear").click()
+        expect(rows(page)).to_have_count(8)
+        assert "identity=" not in page.url
+        expect(identities(page).get_by_role("button", name="Clear")).to_have_count(0)
+        assert_nothing_injected(page)
+        assert seen.problems() == []
+    finally:
+        context.close()
+
+
+def test_an_identity_filter_keeps_its_row_when_every_record_is_unidentified(signed_in, lab):
+    page, seen = signed_in
+    page.goto(f"{lab.base_url}/#/records?identity=unidentified")
+    page.wait_for_load_state("networkidle")
+    expect(rows(page)).to_have_count(5)
+    group = identities(page)
+    expect(group.get_by_role("button", name=re.compile(r"^Unidentified \d+$"))).to_have_attribute(
+        "aria-pressed", "true")
+    group.get_by_role("button", name="Clear").click()
+    expect(group).to_be_hidden()
+    expect(chips(page)).to_be_hidden()
+    assert seen.problems() == []
+
+
+def test_a_filtered_map_drops_a_source_whose_latest_record_changed_class(signed_in, lab):
+    page, seen = signed_in
+    first = framework_map(lab)
+    for s in first["sources"]:
+        s.update(identity={"class": "tool", "label": "curl"})
+    first["sources_complete"] = True                  # the list holds every tool source
+    later = json.loads(json.dumps(first))
+    later["items"] = []
+    del later["sources"][0]                           # its newest record is no longer a tool
+    asked = []
+
+    def answer(route):
+        asked.append(route.request.url)
+        route.fulfill(json=later if "after=" in route.request.url else first)
+
+    page.route("**/api/map?*", answer)
+    page.goto(f"{lab.base_url}/#/map?identity=tool")
+    page.wait_for_load_state("networkidle")
+    feed = page.get_by_role("list", name="Events, newest first")
+    expect(feed.locator("li")).to_have_count(2, timeout=12000)
+    expect(feed).not_to_contain_text("198.51.100.7")
+    expect(page.locator(".map-counters .tile", has_text="Sources shown")
+           .locator(".tile-value")).to_have_text("2")
+    assert asked and all("identity=tool" in u for u in asked)
+    assert any("after=" in u for u in asked)
+    assert seen.problems() == []
