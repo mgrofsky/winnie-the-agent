@@ -131,10 +131,11 @@ precedence are in [operations.md](../docs/operations.md#what-kind-of-network).
 
 - `asns.toml`: `[[networks]]` entries of `asn`, `class`, `provider` (up to 64 characters),
   `confidence`, `sources` (https pages that state who runs the AS), `checked` (the day
-  the source was read) and `notes`. The shipped file has 77 AS numbers: 15 cloud, 23
-  hosting, 8 content network, 3 research scanner (Censys), 1 VPN (Proton), 20 residential
-  ISP and 7 mobile, each checked against its PeeringDB or registry record, and the Censys
-  ones against Censys's own page. An AS number repeated across files keeps the first.
+  the source was read) and `notes`. The shipped file has 104 AS numbers: 15 cloud, 31
+  hosting, 9 content network, 6 research scanner (Censys, Driftnet, Modat, ONYPHE), 1 VPN
+  (Proton), 35 residential ISP and 7 mobile, each checked against its PeeringDB or registry
+  record, and the research scanners against the operator's own page. An AS number
+  repeated across files keeps the first.
 - `names.toml`: `[[names]]` entries of `keyword` (lower-case words) and `class`, matched
   as whole words in the AS owner's name, low confidence.
 

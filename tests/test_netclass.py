@@ -295,10 +295,12 @@ def test_repeated_asn_keeps_the_first(tmp_path):
 def test_shipped_files_validate_and_cite_sources():
     out = check(NetSettings())
     assert out["errors"] == [] and out["asns"] >= 50 and out["names"] >= 10
-    assert out["asns_by_class"]["scanner"] == 3
+    assert out["asns_by_class"]["scanner"] == 6
     loaded = netclass.load(NetSettings())
     for entry, _ in loaded.asns.values():
         assert entry.sources and all(s.startswith("https://") for s in entry.sources)
+    scanners = {e.provider for e, _ in loaded.asns.values() if e.klass == "scanner"}
+    assert scanners == {"Censys", "Driftnet", "Modat", "ONYPHE"}
 
 
 # ---- reloads ------------------------------------------------------------------------------

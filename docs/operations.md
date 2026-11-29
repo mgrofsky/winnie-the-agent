@@ -939,8 +939,9 @@ file):
 Research scanners that publish their ranges on their own pages, to copy into plain lists
 with `# class: scanner`: Censys (`https://docs.censys.com/docs/opt-out-of-data-collection`;
 its AS numbers are already in the shipped list), Rapid7 Project Sonar
-(`https://sonardata.rapid7.com/about/`), driftnet.io (`https://internet-measurement.com/`),
-Georgia Tech (`https://scanner7.cc.gatech.edu`) and Palo Alto Networks Cortex Xpanse
+(`https://sonardata.rapid7.com/about/`), driftnet.io (`https://internet-measurement.com/`;
+its own AS number is in the shipped list, its cloud-hosted addresses are not),
+Modat (`https://modat.io/scanning-opt-out/`), Georgia Tech (`https://scanner7.cc.gatech.edu`) and Palo Alto Networks Cortex Xpanse
 (`https://cortex-docs.paloaltonetworks.com/cortex-xpanse/reference/scanning-activity`).
 These lists change; refresh them as you refresh the GeoIP files.
 
@@ -1693,6 +1694,9 @@ protocol, judgement, honeytoken use, source, country and text.
   means the record matched that framework's indicator, as on the record page. It is
   shown for context and never changes the judgement or the blocklist.
 - Each row shows its record's identity label beside the judgement, once.
+- The record page's **Source history** line gives the date the source was first seen in
+  the records kept (`[agents] record_retention_days`) and links its earlier records: the
+  Records list filtered to that source, an IPv6 source as its /64 (`src=2001:db8:1:2::/64`).
 - The same filters are on `/api/records`: `identity` (a class), `net` (a network class),
   `framework` (a name, any case), `technique` (an ATT&CK id) and `signal` (a behaviour or
   indicator id). Each answer carries `facets`: the identity classes, network classes
