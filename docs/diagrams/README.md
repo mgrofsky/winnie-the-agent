@@ -18,6 +18,9 @@ Data moves left to right. The numbered tabs mark the flows listed in the image's
   system and the block webhook.
 - **Models** get no tools, and the analyst model's answers must pass a schema check.
 - **Outbound connectors** are optional and disabled by default. Whatever comes back is untrusted.
+- **Reverse DNS** (flow 22, `[rdns]`, off by default): triage asks the agents container's DNS
+  resolver for the PTR name of a record's source address and keeps the name only when it
+  resolves back to the same address.
 
 Blue is application code, green is a safeguard, amber is untrusted input or a third party,
 purple is a model provider, and gray is local or read-only data. A dashed rectangle is a
