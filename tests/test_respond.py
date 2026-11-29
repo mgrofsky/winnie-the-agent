@@ -633,6 +633,28 @@ def test_match_conditions_read_only_ids_and_levels():
     assert not matches(by_rule, _matched(), {})
 
 
+def test_a_cross_service_chain_match_drives_a_playbook_but_never_enforcement_alone():
+    from agents.behaviours import BehaviourMatch, ChainStage
+    from agents.playbooks import Conditions, derive_facts, matches
+
+    stage = ChainStage(name="sweep", first="2026-11-01T12:00:00+00:00",
+                       last="2026-11-01T12:01:00+00:00", count=3, services=["ssh", "ftp"])
+    r = rec(protocol="ssh", signals={}, judgement="BENIGN").model_copy(update={
+        "behaviours": [BehaviourMatch(id="cross-service-chain", label="multi-stage activity",
+                                      confidence="medium", count=3,
+                                      stages=[stage, stage.model_copy(update={
+                                          "name": "authentication"}),
+                                          stage.model_copy(update={"name": "enumeration"})])]})
+    cond = Conditions(behaviours_any=["cross-service-chain"])
+    assert matches(cond, r, derive_facts(r))
+    assert not matches(cond, _matched(behaviours=["object-enumeration"]), {})
+    for action in ("export_blocklist", "publish_detection", "open_ticket", "block_webhook"):
+        with pytest.raises(ValidationError, match="enforce action whose only conditions"):
+            pb(when={"behaviours_any": ["cross-service-chain"]}, steps=[{"action": action}])
+    pb(when={"behaviours_any": ["cross-service-chain"]},
+       steps=[{"action": "tag_source", "tag": "chain"}])
+
+
 def test_shipped_agentic_recon_playbook_never_enforces():
     pbs, _ = load_playbooks()
     recon = next(p for p in pbs if p.name == "agentic_recon")

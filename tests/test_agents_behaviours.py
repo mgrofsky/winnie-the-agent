@@ -143,7 +143,7 @@ def test_shipped_rules_load_and_name_agentic_reconnaissance():
     assert rs.errors == []
     assert {r.kind for r in rs.rules} == {"discovery_then_use", "adaptive_retries",
                                          "object_enumeration", "recovery_probing",
-                                         "marker_reuse", "single_probe"}
+                                         "marker_reuse", "single_probe", "service_chain"}
     for r in rs.rules:
         assert r.label.startswith("agentic reconnaissance") == (r.kind in NARRATIVE_KINDS)
         assert "artex" not in r.label.lower() and "artex" not in r.description.lower()

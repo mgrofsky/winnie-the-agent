@@ -1,0 +1,18 @@
+# A behaviour rule across services: one source's sweep, enumeration, probing and
+# authentication evidence, from every trap and the SSH honeypot, inside one window.
+# Thresholds are set here; each count is exact up to 16 per minute. A match is shown on the
+# source's campaign records and can be used in a playbook condition. It never changes the
+# record's judgement, never reaches the blocklist and does not ask the model for a narrative.
+
+[[rules]]
+id = "cross-service-chain"
+kind = "service_chain"
+label = "multi-stage activity across services: sweep, enumeration, probing or authentication from one source inside ten minutes"
+confidence = "medium"
+description = "Three or more of four stages from one source inside ten minutes: connections to three or more ports, ten or more distinct HTTP paths, two or more requests carrying an injection or traversal marker, three or more authentication attempts on any service."
+window_seconds = 600
+min_stages = 3
+sweep_min_ports = 3
+enum_min_paths = 10
+probe_min_requests = 2
+auth_min_attempts = 3

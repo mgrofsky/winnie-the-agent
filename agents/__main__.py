@@ -1,11 +1,11 @@
 """CLI: python -m agents {triage,respond,digest,tune,detect,ship,run-all,queue,approve,reject,unblock,
-enforce,playbooks,ui,stix,learned}.
+enforce,playbooks,ui,stix,learned,analyses,behaviours}.
 
 Directories:
 - ``--data-dir``: the front-ends' data directory (log, sensor seed). Only read here, except
   by ``learned --forget`` and ``learned --clear``, which change the learned-reply store.
 - ``--reports-dir``: triage records, digests, tuner records, honeytoken registry.
-- ``--state-dir``: cursor, tuner snapshots and state, analyst call counter
+- ``--state-dir``: cursor, chain evidence ledger, tuner snapshots and state, analyst call counter
   (default ``<reports-dir>/state``).
 - ``--overlay``: the tuner-owned overlay file.
 
@@ -281,6 +281,24 @@ def _analyses(args, cp: ConfigParser, state: Path) -> dict:
     return {"text": text, **summary}
 
 
+def _behaviours(cp: ConfigParser, log_path: Optional[str]) -> dict:
+    """``behaviours``: the configured behaviour rules evaluated over the log, read only (no
+    model, no records, and nothing written to the state directory). The report, as JSON, is
+    printed under ``text``."""
+    from agents.behaviours import from_config as rules_from_config
+    from agents.triage import behaviour_report
+
+    if not log_path or not Path(log_path).is_file():
+        return {"error": f"no log file at {log_path}"}
+    rules = rules_from_config(cp)
+    if rules is None:
+        return {"error": "[behaviours] enabled is off"}
+    report = behaviour_report(log_path, rules)
+    report["rule_errors"] = rules.errors
+    return {"text": json.dumps(report, indent=2), **{k: v for k, v in report.items()
+                                                      if k != "rules"}}
+
+
 def _analyses_store(cp: ConfigParser, state: Path, llm):
     """The stored-analyses store for a triage run, or None (reuse off, no model, or a bad
     setting, which is logged)."""
@@ -306,7 +324,7 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
     parser.add_argument("command", choices=["triage", "respond", "digest", "tune", "detect",
                                             "ship", "run-all", "queue", "approve", "reject", "unblock",
                                             "enforce", "playbooks", "ui", "stix", "learned",
-                                            "analyses"])
+                                            "analyses", "behaviours"])
     parser.add_argument("target", nargs="?", help="approval id for approve / reject; address "
                                                   "or network for unblock; address for enforce")
     parser.add_argument("--log", help="honeypot JSON-lines log (default: [honeypot] log_file)")
@@ -410,6 +428,9 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
         return results
     if args.command == "analyses":
         results["analyses"] = _analyses(args, cp, state)
+        return results
+    if args.command == "behaviours":
+        results["behaviours"] = _behaviours(cp, log_path)
         return results
     if args.command == "playbooks":
         from agents.playbooks import load_playbooks, tier_of
@@ -899,7 +920,7 @@ def log_rotation_status(results: dict, *, log_path, state, readers, local=None,
 
 def main(argv=None) -> int:
     results = run(argv)
-    for name in ("learned", "analyses"):
+    for name in ("learned", "analyses", "behaviours"):
         item = results.get(name)
         if isinstance(item, dict) and "text" in item:
             print(item.pop("text"))

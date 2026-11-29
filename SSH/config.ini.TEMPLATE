@@ -365,10 +365,10 @@ blocklist_access_expiry_days = 30
 enabled = true
 #path = detections/indicators
 
-# Behaviour rules over an HTTP source's request sequence (thresholds are in the rule files;
-# see detections/README.md). A match is listed on the record, and the rules that say so ask
-# the model for a narrative within the call caps; it never changes the judgement or the
-# blocklist.
+# Behaviour rules over an HTTP source's request sequence and across services (thresholds are
+# in the rule files; see detections/README.md). A match is listed on the record, and the
+# rules that say so ask the model for a narrative within the call caps; it never changes the
+# judgement or the blocklist.
 [behaviours]
 enabled = true
 #path = detections/behaviours

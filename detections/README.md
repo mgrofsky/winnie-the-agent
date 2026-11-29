@@ -69,8 +69,9 @@ trivially changed. Add your own entries, including addresses, in another file.
 
 ## Behaviour rules
 
-`detections/behaviours/*.toml` hold rules over a campaign's HTTP request sequence;
-`[behaviours] enabled` and `path` turn them off or point at other files. Each `[[rules]]`
+`detections/behaviours/*.toml` hold rules over a campaign's HTTP request sequence, and one
+kind over a source's activity across every service; `[behaviours] enabled` and `path`
+turn them off or point at other files. Each `[[rules]]`
 entry has `id`, `kind`, `label`, `confidence`, `description`, optional `enabled`, and the
 kind's thresholds:
 
@@ -82,11 +83,27 @@ kind's thresholds:
 | `recovery_probing` | `min_steps`, `min_flows` | that many username, recovery, reset or activation flow requests across that many flow kinds |
 | `marker_reuse` | `min_hits`, `other_source_only` | a per-source marker served to a source came back in a request (with `other_source_only`, from a different source) |
 | `single_probe` | `min_targets`, `max_per_target`, `follow_seconds` | at least `min_targets` targets (destination port, host name, site) each received a single GET that asked to close its connection (`conn_close`) and was the only request on it, and no target received more than `max_per_target`; a probe answered 3xx whose next request to the same host and port, within `follow_seconds`, asks for another path is followed, and neither request counts |
+| `service_chain` | `window_seconds`, `min_stages`, `sweep_min_ports`, `enum_min_paths`, `probe_min_requests`, `auth_min_attempts` | one source (an IPv4 address or an IPv6 /64) shows at least `min_stages` of four stages inside some window of `window_seconds` (whole minutes, 60 to 3600) that overlaps the record: `sweep` (that many destination ports, any service), `enumeration` (that many distinct HTTP paths), `probing` (that many HTTP requests with an injection or traversal marker in the path, query or logged body), `authentication` (that many attempts on any service, SSH included) |
 
 `recon.toml` ships one rule of each kind. The first five are labelled "agentic
 reconnaissance"; `single-get-probes` (`single_probe`, low confidence, `min_targets = 3`,
 `max_per_target = 3`, `follow_seconds = 30`) is labelled "probe shape". A match of the
 first five also asks the model for a narrative; a `single-get-probes` match does not.
+
+`chain.toml` ships `cross-service-chain` (`service_chain`, medium confidence,
+`window_seconds = 600`, `min_stages = 3`, `sweep_min_ports = 3`, `enum_min_paths = 10`,
+`probe_min_requests = 2`, `auth_min_attempts = 3`); change the thresholds there. Each count
+is exact up to 16 per minute, so a threshold is at most 16. Evidence comes only from TCP
+events and UDP events whose source completed a nonce round trip. The probing markers are a
+short, coarse list of substrings (`agents/chain.py`), checked as sent and after one
+percent-decode. Triage keeps the evidence in `chain_ledger.json` in its state directory:
+per source and minute, at most 16 items per stage, for six hours, at most 6,000 sources
+and 12,000 source-minutes (about 10 MB), least recently seen sources first out. The match
+goes on the source's campaign records whose time overlaps the window, with each stage's
+times, count and services, and does not ask the model for a narrative. Campaigns are
+triaged at least `window_seconds` after their hour ends (ten minutes by default), so the
+evidence after their last event is in.
+
 Indicator and behaviour matches appear on the triage record, in the digest and in the
 console, and playbooks can use them (`behaviours_any`, `indicator_confidence_at_least`; see
 [docs/playbooks.md](../docs/playbooks.md#conditions)). They never change a record's

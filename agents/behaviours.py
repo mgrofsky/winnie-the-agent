@@ -1,4 +1,5 @@
-"""Behaviour rules: generic patterns over a campaign's HTTP request sequence.
+"""Behaviour rules: generic patterns over a campaign's HTTP request sequence, and one kind
+over a source's evidence across services.
 
 A rule file (``detections/behaviours/*.toml``) holds ``[[rules]]`` entries. Each has an
 ``id``, a ``kind`` from the fixed list below, the kind's thresholds, a ``label``, a
@@ -19,6 +20,13 @@ A rule file (``detections/behaviours/*.toml``) holds ``[[rules]]`` entries. Each
   connection, was the first request on it and the only one. A probe answered 3xx is
   followed when the next request to the same host and port, within ``follow_seconds``,
   asks for another path; neither of the two counts.
+- ``service_chain``: one source shows at least ``min_stages`` of four stages inside some
+  window of ``window_seconds`` that overlaps the record: ``sweep`` (``sweep_min_ports``
+  destination ports), ``enumeration`` (``enum_min_paths`` distinct HTTP paths),
+  ``probing`` (``probe_min_requests`` requests with an injection or traversal marker) and
+  ``authentication`` (``auth_min_attempts`` attempts on any service). It reads the
+  per-source evidence ledger (``agents.chain``), not the campaign's requests, and is
+  evaluated with ``RuleSet.evaluate_chain``.
 
 Every count is a single pass over at most ``MAX_REQUESTS_KEPT`` requests. A match is
 reported on the record (``behaviours``) and nowhere else: it never changes the record's
@@ -28,6 +36,7 @@ judgement, high-signal counts, blocklist reasons or exports. A match of a kind i
 
 from __future__ import annotations
 
+import datetime
 import logging
 import tomllib
 from collections import Counter, defaultdict
@@ -37,6 +46,7 @@ from typing import Annotated, Iterable, Literal, Optional, Union
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from agents import REPO_ROOT
+from agents.chain import ITEMS_PER_SLOT, SERVICES, Ledger
 from agents.indicators import ID_PATTERN, Confidence
 
 log = logging.getLogger("agents.behaviours")
@@ -97,8 +107,23 @@ class SingleProbe(_Rule):
     follow_seconds: int = Field(default=30, ge=1, le=3600)
 
 
+class ServiceChain(_Rule):
+    kind: Literal["service_chain"]
+    window_seconds: int = Field(default=600, ge=60, le=3600)
+    min_stages: int = Field(default=3, ge=2, le=4)
+    # Each count is exact up to ITEMS_PER_SLOT, the ledger's per-minute cap.
+    sweep_min_ports: int = Field(default=3, ge=2, le=ITEMS_PER_SLOT)
+    enum_min_paths: int = Field(default=10, ge=2, le=ITEMS_PER_SLOT)
+    probe_min_requests: int = Field(default=2, ge=1, le=ITEMS_PER_SLOT)
+    auth_min_attempts: int = Field(default=3, ge=1, le=ITEMS_PER_SLOT)
+
+    def thresholds(self) -> dict[str, int]:
+        return {"sweep": self.sweep_min_ports, "enumeration": self.enum_min_paths,
+                "probing": self.probe_min_requests, "authentication": self.auth_min_attempts}
+
+
 Rule = Annotated[Union[DiscoveryThenUse, AdaptiveRetries, ObjectEnumeration, RecoveryProbing,
-                       MarkerReuse, SingleProbe], Field(discriminator="kind")]
+                       MarkerReuse, SingleProbe, ServiceChain], Field(discriminator="kind")]
 
 # Kinds whose match asks the model for a narrative of the campaign.
 NARRATIVE_KINDS = frozenset({"discovery_then_use", "adaptive_retries", "object_enumeration",
@@ -109,14 +134,30 @@ class RuleFile(Strict):
     rules: list[Rule] = Field(default_factory=list, max_length=MAX_RULES)
 
 
+Service = Literal[SERVICES]
+STAGE_COUNT_MAX = 10_000
+
+
+class ChainStage(Strict):
+    """One stage of a ``service_chain`` match: when it was seen, how far its count reached
+    (capped) and the services it was seen on."""
+    name: Literal["sweep", "enumeration", "probing", "authentication"]
+    first: str = Field(max_length=40)
+    last: str = Field(max_length=40)
+    count: int = Field(ge=1, le=STAGE_COUNT_MAX)
+    services: list[Service] = Field(default_factory=list, max_length=len(SERVICES))
+
+
 class BehaviourMatch(Strict):
-    """One rule a record matched: the count it reached and the requests it spans."""
+    """One rule a record matched: the count it reached and the requests it spans. A
+    ``service_chain`` match counts stages and lists them in ``stages``."""
     id: str = Field(pattern=ID_PATTERN)
     label: str = Field(max_length=120)
     confidence: Confidence
     count: int = Field(ge=1)
     first_seq: Optional[int] = None
     last_seq: Optional[int] = None
+    stages: list[ChainStage] = Field(default_factory=list, max_length=4)
 
 
 # ---- evaluation (each returns (count, matched requests) or None) ---------------------------
@@ -253,7 +294,7 @@ class RuleSet:
             return []
         out = []
         for rule in self.rules:
-            if not rule.enabled:
+            if not rule.enabled or rule.kind not in _EVAL:
                 continue
             found = _EVAL[rule.kind](rule, reqs)
             if found is None:
@@ -262,6 +303,28 @@ class RuleSet:
             first, last = _seq_span(hits)
             out.append(BehaviourMatch(id=rule.id, label=rule.label, confidence=rule.confidence,
                                       count=max(1, count), first_seq=first, last_seq=last))
+        return out
+
+
+    def chain_rules(self) -> list[ServiceChain]:
+        return [r for r in self.rules if r.enabled and r.kind == "service_chain"]
+
+    def evaluate_chain(self, ledger: Optional[Ledger], src_ip: str,
+                       first: Optional[datetime.datetime],
+                       last: Optional[datetime.datetime]) -> list[BehaviourMatch]:
+        """The ``service_chain`` matches of a record of ``src_ip`` spanning [first, last]."""
+        if ledger is None or first is None or last is None:
+            return []
+        out = []
+        for rule in self.chain_rules():
+            met = ledger.best_window(src_ip, first, last, rule.window_seconds,
+                                     rule.thresholds(), rule.min_stages)
+            if met is None:
+                continue
+            stages = [ChainStage(**{**s, "count": min(s["count"], STAGE_COUNT_MAX)})
+                      for s in met]
+            out.append(BehaviourMatch(id=rule.id, label=rule.label, confidence=rule.confidence,
+                                      count=len(stages), stages=stages))
         return out
 
 
