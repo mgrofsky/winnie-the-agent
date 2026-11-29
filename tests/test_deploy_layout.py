@@ -280,8 +280,12 @@ def test_ui_overrides_keep_it_on_loopback():
     assert set(isolated["networks"]) == {"frontend"}
 
 
-def test_image_ships_the_indicator_and_behaviour_files():
+def test_image_ships_the_indicator_behaviour_and_network_files():
     # Their default path is under the repository's detections/, which the image does not
     # otherwise copy (the runtime detections directory is a volume elsewhere).
     sources = _copy_sources()
-    assert {"detections/indicators", "detections/behaviours"} <= set(sources)
+    assert {"detections/indicators", "detections/behaviours",
+            "detections/networks"} <= set(sources)
+    from agents import behaviours, indicators, netclass
+    for default in (indicators.DEFAULT_DIR, behaviours.DEFAULT_DIR, netclass.DEFAULT_DIR):
+        assert default.relative_to(ROOT).as_posix() in sources
