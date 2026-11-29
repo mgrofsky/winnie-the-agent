@@ -385,6 +385,9 @@ its own organisation name, domain, host name, SIP realm, pages and login page.
   its service.
 - Sites follow the HTTP `Host` header. The listener speaks plain HTTP; behind a TLS front
   end, the `Host` header the front end forwards selects the site.
+- The shipped scenarios use reserved example names, and `scenarios.check` reports any site
+  domain or host that is not one. A scenario of your own that lists the names you point at
+  the sensor loads and runs with them; expect those lines, and only those, from the check.
 
 ## Safety
 
