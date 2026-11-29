@@ -123,8 +123,11 @@ def test_shipped_file_holds_only_what_the_sources_state():
     assert s.errors == [] and set(entries) <= set(s.by_id)
     assert not any(e["type"] in ("ipv4", "ipv6") for e in entries.values())
     uas = {e["value"]: e for e in entries.values() if e["type"] == "user_agent"}
-    assert set(uas) == {"artex-enrich/", "norma/", "ReconProbe/1.0"}
-    assert uas["artex-enrich/"]["confidence"] == uas["norma/"]["confidence"] == "medium"
+    assert set(uas) == {"artex-enrich/", "norma/", "ReconProbe/1.0", "ARTEX-Assessment/",
+                        "(spa-api-recon"}
+    assert all(uas[v]["confidence"] == "medium" for v in
+               ("artex-enrich/", "norma/", "ARTEX-Assessment/", "(spa-api-recon"))
+    assert all(e.get("framework") == "ARTEX" for e in uas.values())
     assert uas["ReconProbe/1.0"]["confidence"] == "low"
     others = [e for e in entries.values() if e["type"] != "user_agent"]
     assert others and all(e["confidence"] == "low" and not e.get("framework") for e in others)
@@ -161,7 +164,9 @@ def test_config_turns_it_off_or_points_at_other_files(tmp_path):
 
 SCANNER_IDS = {"scanner-ua-nmap-nse", "scanner-ua-hydra", "scanner-ua-sqlmap",
                "scanner-ua-ffuf", "scanner-ua-httpx", "scanner-ua-nuclei-legacy",
-               "scanner-ua-zgrab", "scanner-ua-l9explore", "scanner-ua-l9tcpid"}
+               "scanner-ua-zgrab", "scanner-ua-l9explore", "scanner-ua-l9tcpid",
+               "client-ua-headless-chrome", "client-ua-go-http", "client-ua-python-requests"}
+LABEL_PREFIXES = ("Scanner tooling:", "HTTP client library:", "Headless browser:")
 
 
 def test_shipped_directory_loads_every_file_with_no_errors():
@@ -178,9 +183,9 @@ def test_scanner_tooling_entries_carry_no_framework_and_low_confidence():
     assert set(entries) == SCANNER_IDS
     for e in entries.values():
         assert e["type"] == "user_agent" and not e.get("framework")
-        assert e["confidence"] == "low" and e["label"].startswith("Scanner tooling:")
+        assert e["confidence"] == "low" and e["label"].startswith(LABEL_PREFIXES)
         assert e["sources"] and all(u.startswith("https://github.com/") for u in e["sources"])
-        assert e["notes"] and e["reported"] == "2026-11-28"
+        assert e["notes"] and e["tool"] and e["reported"] >= "2026-11-28"
 
 
 @pytest.mark.parametrize("ua,expected", [
@@ -313,6 +318,24 @@ SHIPPED_EXAMPLES = {
     "scanner-ua-l9tcpid": ("http", "l9tcpid/v1.1.0"),
     "research-ua-censys": ("http",
                            "Mozilla/5.0 (compatible; CensysInspect/1.1; +https://about.censys.io/)"),
+    "artex-ua-assessment": ("http", "ARTEX-Assessment/1.0 (engagement=FS-17)"),
+    "artex-ua-spa-api-recon": ("http", "Mozilla/5.0 (spa-api-recon spider)"),
+    # A four-part version reads as an address to the hygiene check, so it is split.
+    "client-ua-headless-chrome": ("http",
+                                  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, "
+                                  "like Gecko) HeadlessChrome/149.0" ".7827.238 Safari/537.36"),
+    "client-ua-go-http": ("http", "Go-http-client/1.1"),
+    "client-ua-python-requests": ("http", "python-requests/2.32.3"),
+}
+
+# A near miss for each new HTTP entry: close to the example, and matching nothing shipped.
+NEAR_MISSES = {
+    "artex-ua-assessment": "ARTEX/1.0 Assessment",
+    "artex-ua-spa-api-recon": "Mozilla/5.0 (spa-recon)",
+    "client-ua-headless-chrome": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, "
+                                 "like Gecko) Chrome/149.0" ".7827.238 Safari/537.36",
+    "client-ua-go-http": "Go-http-client",
+    "client-ua-python-requests": "python-httpx/0.28.1",
 }
 
 
@@ -325,6 +348,19 @@ def test_shipped_client_entries_match_their_own_example_and_no_other_service(ind
         if other != protocol and not (protocol == "http" and other == "s3"):
             assert ind_id not in {m.id for m in s.match(Counter({value: 1}), [],
                                                         protocol=other)}
+
+
+@pytest.mark.parametrize("ind_id", sorted(NEAR_MISSES))
+def test_a_near_miss_matches_no_shipped_entry(ind_id):
+    assert load_indicators().match(Counter({NEAR_MISSES[ind_id]: 1}), [], protocol="http") == []
+
+
+def test_each_artex_assessment_form_and_skill_script_matches_its_entry():
+    s = load_indicators()
+    for ua, want in [("ARTEX-Assessment/1.0", "artex-ua-assessment"),
+                     ("Mozilla/5.0 (spa-api-recon)", "artex-ua-spa-api-recon"),
+                     ("Go-http-client/2.0", "client-ua-go-http")]:
+        assert [m.id for m in s.match(Counter({ua: 1}), [])] == [want]
 
 
 def test_shipped_rdns_entry_matches_a_confirmed_name_under_its_domain():

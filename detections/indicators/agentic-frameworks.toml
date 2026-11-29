@@ -19,7 +19,7 @@ sources = [
     "https://github.com/jiwoochris/artex-global/blob/06b36d7219244c5e2b6467394f60eca160c785cf/enrich/enrich.go",
 ]
 reported = "2026-11-25"
-notes = "Microsoft lists artex-enrich/* as sent with a short GET to each newly discovered web asset, without following redirects. Microsoft says threat actors using ARTEX can and do vary the user agent string. A public fork of the ARTEX source sets artex-enrich/1.0 on the enrichment probe's single GET."
+notes = "Microsoft lists artex-enrich/* as sent with a short GET to each newly discovered web asset, without following redirects. Microsoft says threat actors using ARTEX can and do vary the user agent string. The jiwoochris/artex-global fork sets artex-enrich/1.0 on the enrichment probe's single GET. The BaaRai/ARTEX continuation of the source has no such string: its enrichment probe sends the Go HTTP client's default user agent unless a task opts in to ARTEX-Assessment/1.0."
 
 [[indicators]]
 id = "artex-ua-norma"
@@ -36,6 +36,37 @@ sources = [
 ]
 reported = "2026-11-25"
 notes = "Microsoft lists norma/* as sent by the agents' built-in web-fetch tool. Wiz lists norma/0.4 and notes that many user agents in its list are not unique to this actor. Microsoft says threat actors using ARTEX can and do vary the user agent string. The defense notes in a public fork of the ARTEX source say the worker's WebFetch tool, through the norma SDK, sends norma/0.4, shared with any tool built on that SDK."
+
+[[indicators]]
+id = "artex-ua-assessment"
+type = "user_agent"
+match = "prefix"
+value = "ARTEX-Assessment/"
+framework = "ARTEX"
+label = "ARTEX self-declared assessment user agent (opt-in)"
+confidence = "medium"
+sources = [
+    "https://github.com/BaaRai/ARTEX/blob/becc47a58fa8859274a9fcd5cd9e599173f5445b/config/task_user_agents.go#L15",
+    "https://github.com/BaaRai/ARTEX/blob/becc47a58fa8859274a9fcd5cd9e599173f5445b/config/task_user_agents.go#L58-L66",
+    "https://github.com/BaaRai/ARTEX/blob/becc47a58fa8859274a9fcd5cd9e599173f5445b/docs/scanner-user-agent.md",
+]
+reported = "2026-11-29"
+notes = "The BaaRai/ARTEX continuation sends ARTEX-Assessment/1.0, or ARTEX-Assessment/1.0 (engagement=<reference>), on a task's HTTP requests to origins the operator lists for that task in task_user_agents. A task without an entry sends no such label. The label declares an authorized assessment; anyone can send the same string."
+
+[[indicators]]
+id = "artex-ua-spa-api-recon"
+type = "user_agent"
+match = "contains"
+value = "(spa-api-recon"
+framework = "ARTEX"
+label = "ARTEX API reconnaissance skill scripts"
+confidence = "medium"
+sources = [
+    "https://github.com/BaaRai/ARTEX/blob/becc47a58fa8859274a9fcd5cd9e599173f5445b/skills/api-recon/scripts/harvest_static.py#L23",
+    "https://github.com/BaaRai/ARTEX/blob/becc47a58fa8859274a9fcd5cd9e599173f5445b/skills/api-recon/scripts/spider_mpa.py#L22",
+]
+reported = "2026-11-29"
+notes = "The api-recon skill's static bundle harvester sends Mozilla/5.0 (spa-api-recon) and its page spider sends Mozilla/5.0 (spa-api-recon spider), both fixed in the scripts. This entry matches both. Trivially changed by editing one line."
 
 [[indicators]]
 id = "artex-ua-reconprobe"

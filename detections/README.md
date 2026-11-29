@@ -83,12 +83,16 @@ record carries its class and tool name.
 Matching is plain string comparison; no regular expression is built from these files. A
 file that does not validate is left out whole and logged. Shipped files:
 
-- `agentic-frameworks.toml`: the ARTEX user agents `artex-enrich/` and `norma/` (medium)
-  and `ReconProbe/1.0` (low), and low-confidence paths and queries one report listed from
-  the same activity. The paths carry no framework, since any scanner may request them.
+- `agentic-frameworks.toml`: the ARTEX user agents `artex-enrich/`, `norma/`, the opt-in
+  assessment label `ARTEX-Assessment/` and the API reconnaissance scripts' `(spa-api-recon`
+  (medium) and `ReconProbe/1.0` (low), and low-confidence paths and queries one report
+  listed from the same activity. The paths carry no framework, since any scanner may
+  request them.
 - `scanner-tooling.toml`: the fixed HTTP user agents of Nmap's scripting engine, Hydra,
   sqlmap, ffuf, httpx, older nuclei releases, zgrab2 and LeakIX's `l9explore` and
-  `l9tcpid`, class `tool`.
+  `l9tcpid`, and the defaults of headless Chromium (`HeadlessChrome/`), Go's `net/http`
+  (`Go-http-client/`) and Python `requests` (`python-requests/`), class `tool`. The last
+  three are used by ordinary software too: a match names the client.
 - `sip-tooling.toml`: the SIP user agents of SIPVicious (`friendly-scanner`), sippts
   (`pplsip`) and sipsak, class `tool`.
 - `ssh-clients.toml`: the SSH identification strings of Go `x/crypto/ssh` (also zgrab2's
