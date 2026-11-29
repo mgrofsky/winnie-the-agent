@@ -281,6 +281,17 @@ def _analyses(args, cp: ConfigParser, state: Path) -> dict:
     return {"text": text, **summary}
 
 
+def _rule_kinds(cp: ConfigParser) -> dict[str, str]:
+    """Each behaviour rule's kind by id: the configured rules, or the shipped ones when
+    ``[behaviours]`` is off, as the console reads them. Empty when they do not load."""
+    try:
+        from agents.behaviours import from_config, load_rules
+
+        return (from_config(cp) or load_rules()).kinds()
+    except Exception:  # noqa: BLE001 - a digest label only
+        return {}
+
+
 def _behaviours(cp: ConfigParser, log_path: Optional[str], sample: int = 5,
                 use_rdns: bool = False) -> dict:
     """``behaviours``: the configured behaviour rules and indicators evaluated over the log,
@@ -860,7 +871,8 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
             from agents.triage import digest
 
             def _digest():
-                text = digest(reports, day=args.day, dry_run=args.dry_run, geo=_geo())
+                text = digest(reports, day=args.day, dry_run=args.dry_run, geo=_geo(),
+                              kinds=_rule_kinds(cp))
                 if args.dry_run or args.command == "digest":
                     print(text)
                 return "printed" if args.dry_run else "written"

@@ -1123,8 +1123,8 @@ tr.focused {
 
 /* ---- records ------------------------------------------------------------------------- */
 
-/* Signals: one chip row above the Records list, and the framework badge (a ring, as on the
-   map) beside a judgement. */
+/* Signals: the identity and signal chip rows above the Records list, and the framework
+   badge (a ring, as on the map) beside a judgement. */
 .signals {
   display: flex;
   align-items: baseline;
@@ -1134,6 +1134,7 @@ tr.focused {
 .signals[hidden] { display: none; }
 .signals-label {
   flex: none;
+  min-inline-size: 6.5rem;
   color: var(--text-muted);
   font-size: var(--fs-s);
 }

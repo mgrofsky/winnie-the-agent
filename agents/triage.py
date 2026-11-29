@@ -23,7 +23,7 @@ from collections import Counter
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Annotated, Callable, Iterable, Optional
+from typing import Annotated, Callable, Iterable, Mapping, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
@@ -2032,10 +2032,11 @@ def _md(value: object, cap: int = 80) -> str:
     return "`" + text.replace("`", "'").replace("|", "\\|") + "`"
 
 
-def _md_layout(r: TriageRecord) -> list[str]:
+def _md_layout(r: TriageRecord, kinds: Optional[Mapping[str, str]] = None) -> list[str]:
     """A record's narrative as digest lines under its list item: the laid-out parts, or
     the paragraph for a record without them. Every attacker- or model-written value is a
-    code span; the volume line is numbers and fixed words."""
+    code span; the volume line is numbers and fixed words. ``kinds`` maps rule ids to kinds
+    for the identity of matches written before they carried their kind."""
     if not r.structured:
         return [f"   - {_md(r.narrative, NARRATIVE_MAX)}"]
     facts = record_facts(r)
@@ -2052,7 +2053,7 @@ def _md_layout(r: TriageRecord) -> list[str]:
     if r.not_seen:
         out.append("   - Not seen: " + ", ".join(_md(v, NOT_SEEN_ITEM_MAX) for v in r.not_seen))
     if r.behaviours or r.indicator_matches:
-        out.append(f"   - What this is: {_md(identity.of_record(r)['label'], 80)}")
+        out.append(f"   - What this is: {_md(identity.of_record(r, kinds)['label'], 80)}")
     out += [f"   - Finding: {_md(v, 240)}" for v in findings_lines(r)]
     return out
 
@@ -2097,9 +2098,11 @@ def _day_of(r: TriageRecord) -> Optional[str]:
 
 
 def digest(reports_dir: os.PathLike | str, day: Optional[str] = None, dry_run: bool = False,
-           geo: Optional[GeoLookupFn] = None) -> str:
+           geo: Optional[GeoLookupFn] = None,
+           kinds: Optional[Mapping[str, str]] = None) -> str:
     """The day's Markdown digest. With ``geo``, a record written without a place gets one
-    looked up now for its "Who" line (stored places are used as they are)."""
+    looked up now for its "Who" line (stored places are used as they are). ``kinds`` maps
+    behaviour rule ids to kinds, as ``RuleSet.kinds`` gives them, for older records."""
     reports_dir = Path(reports_dir)
     day = day or datetime.datetime.now(datetime.timezone.utc).date().isoformat()
     all_records = load_records(reports_dir)
@@ -2122,7 +2125,7 @@ def digest(reports_dir: os.PathLike | str, day: Optional[str] = None, dry_run: b
         flag = " **HONEYTOKEN USED**" if r.honeytokens else ""
         lines.append(f"{i}. {r.judgement.value} / {r.stage.value} / {r.protocol} from "
                      f"{_md(r.src_ip, 64)} ({_md(r.id, 120)}){flag}")
-        lines += _md_layout(r)
+        lines += _md_layout(r, kinds)
         if r.high_signal:
             lines.append("   - high-signal: " + ", ".join(f"{_md(k, 40)}x{v}" for k, v in r.high_signal.items()))
     if not records:

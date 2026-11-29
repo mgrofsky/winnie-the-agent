@@ -1546,13 +1546,16 @@ header expands the section names or collapses the sidebar to icons.
 The Records screen lists triage records, newest first or by rank, with filters for kind,
 protocol, judgement, honeytoken use, source, country and text.
 
-- **Signals** is one row of chips above the list: what the records are (for example
-  `Tool 12`, see [What this is](#what-this-is)), then frameworks (for example `ARTEX 4`),
-  then the most common ATT&CK techniques, then behaviours and indicators, each
-  with the number of records it selects. A chip filters the list and is kept in the
-  address, so a filtered view can be bookmarked or shared. One chip of each kind can be on
-  at a time, together with the other filters. **More** shows the rest of the chips;
-  **Clear** turns them off. The row is absent while no record has a signal.
+- **What this is** is a row of chips above the list, one per identity class with its
+  number of records (for example `Tool 12`, see [What this is](#what-this-is)). The row is
+  shown once some record has an identity, or while its filter is on.
+- **Signals** is the row below it: frameworks (for example `ARTEX 4`), then the most
+  common ATT&CK techniques, then behaviours and indicators, each with the number of
+  records it selects. **More** shows the rest of the chips. The row is absent while no
+  record has a signal.
+- A chip filters the list and is kept in the address, so a filtered view can be bookmarked
+  or shared. One chip of each kind can be on at a time, together with the other filters.
+  Each row's **Clear** turns its own chips off.
 - A technique chip also selects its sub-techniques: `T1110` includes `T1110.001`.
 - A record that matched an indicator naming a framework shows a framework badge (a dashed
   ring and the name) beside its judgement; its tooltip gives the confidence. The badge

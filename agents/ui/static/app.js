@@ -1776,38 +1776,54 @@
 
   let chipFocus = "";   // the chip to focus again after its click re-renders the screen
 
-  // One row of toggle chips from the list answer's facets: frameworks, then techniques,
-  // then behaviours and indicators. A chip sets its filter in the route hash (one value
-  // per kind); its count is the number of records it selects.
-  function drawSignals(box, facets, f, ui) {
+  // Two rows of toggle chips from the list answer's facets. "What this is" holds the
+  // identity classes; "Signals" holds frameworks, then techniques, then behaviours and
+  // indicators. A chip sets its filter in the route hash (one value per kind); its count is
+  // the number of records it selects.
+  function drawSignals(boxes, facets, f, ui) {
     const fx = obj(facets);
-    const chips = [];
-    const add = (param, value, label, count, cls, said) => {
-      if (chips.some((c) => c.param === param && c.value === value)) return;
-      chips.push({ param, value, label, count, cls, said, on: f[param] === value });
+    const make = () => {
+      const chips = [];
+      const add = (param, value, label, count, cls, said) => {
+        if (chips.some((c) => c.param === param && c.value === value)) return;
+        chips.push({ param, value, label, count, cls, said, on: f[param] === value });
+      };
+      return { chips, add };
     };
+    const ids = make();
     for (const x of arr(fx.identities).map(obj)) {
-      if (IDENTITY_CLASSES.includes(x.class)) add("identity", x.class, identityName(x.class), x.records, "chip-id",
-        "Records identified as: " + identityName(x.class));
+      if (IDENTITY_CLASSES.includes(x.class)) ids.add("identity", x.class, identityName(x.class), x.records,
+        "chip-id", "Records identified as: " + identityName(x.class));
     }
+    if (f.identity) ids.add("identity", f.identity, identityName(f.identity), 0, "chip-id", identityName(f.identity));
+    // Every record unidentified says nothing; the row stays while its filter is on.
+    if (!f.identity && ids.chips.every((c) => c.value === "unidentified")) ids.chips.length = 0;
+    const sig = make();
     for (const x of arr(fx.frameworks).map(obj)) {
-      if (FRAMEWORK_RE.test(str(x.name))) add("framework", x.name, x.name, x.records, "chip-fw",
+      if (FRAMEWORK_RE.test(str(x.name))) sig.add("framework", x.name, x.name, x.records, "chip-fw",
         "Records that matched an " + x.name + " indicator");
     }
     for (const x of arr(fx.techniques).map(obj)) {
-      if (TECHNIQUE_RE.test(str(x.id))) add("technique", x.id, x.id + " " + str(x.name), x.records, "",
+      if (TECHNIQUE_RE.test(str(x.id))) sig.add("technique", x.id, x.id + " " + str(x.name), x.records, "",
         "Technique " + x.id + " " + str(x.name));
     }
     for (const x of arr(fx.signals).map(obj)) {
       if (!SIGNAL_RE.test(str(x.id))) continue;
       const kind = x.type === "behaviour" ? "Behaviour" : "Indicator";
-      add("signal", x.id, str(x.label) || x.id, x.records, "", kind + ": " + (str(x.label) || x.id));
+      sig.add("signal", x.id, str(x.label) || x.id, x.records, "", kind + ": " + (str(x.label) || x.id));
     }
     // An active filter keeps its chip even when nothing matches it now.
-    for (const param of ["identity", "framework", "technique", "signal"]) {
-      if (f[param]) add(param, f[param], param === "identity" ? identityName(f[param]) : f[param], 0,
-        param === "framework" ? "chip-fw" : param === "identity" ? "chip-id" : "", f[param]);
+    for (const param of ["framework", "technique", "signal"]) {
+      if (f[param]) sig.add(param, f[param], f[param], 0, param === "framework" ? "chip-fw" : "", f[param]);
     }
+    drawChips(boxes.identity, "What this is", ids.chips, f, ui.identity, ["identity"], Infinity);
+    drawChips(boxes.signals, "Signals", sig.chips, f, ui.signals, ["framework", "technique", "signal"], SIGNAL_CHIPS);
+    chipFocus = "";
+  }
+
+  // One labelled chip row. `clear` names the filters its Clear button resets; past `limit`
+  // chips the rest wait behind "More".
+  function drawChips(box, name, chips, f, ui, clear, limit) {
     const active = chips.some((c) => c.on);
     const key = JSON.stringify(chips) + ui.more;
     if (key === ui.key) return;
@@ -1817,7 +1833,7 @@
       box.replaceChildren();
       return;
     }
-    const shown = ui.more ? chips : chips.filter((c, i) => i < SIGNAL_CHIPS || c.on);
+    const shown = ui.more ? chips : chips.filter((c, i) => i < limit || c.on);
     const go = (params, focus) => {
       chipFocus = focus;
       location.hash = hashFor("/records", Object.assign({}, f, params, { page: "" }));
@@ -1836,18 +1852,20 @@
       const more = button(ui.more ? "Fewer" : "More (" + num(chips.length - shown.length) + ")", () => {
         ui.more = !ui.more;
         ui.key = "";
-        drawSignals(box, facets, f, ui);
+        drawChips(box, name, chips, f, ui, clear, limit);
         box.querySelector("[data-more]")?.focus();
       }, "btn-small btn-link");
       more.dataset.more = "1";
       more.setAttribute("aria-expanded", String(ui.more));
       nodes.push(more);
     }
-    if (active) nodes.push(button("Clear", () => go({ identity: "", framework: "", technique: "", signal: "" }, "clear"), "btn-small btn-link"));
-    setKids(box, el("span", { cls: "signals-label", text: "Signals" }), el("div", "signals-chips", nodes));
+    if (active) {
+      nodes.push(button("Clear", () => go(Object.fromEntries(clear.map((p) => [p, ""])), "clear"),
+        "btn-small btn-link"));
+    }
+    setKids(box, el("span", { cls: "signals-label", text: name }), el("div", "signals-chips", nodes));
     const again = chipFocus && box.querySelector("[data-chip=\"" + CSS.escape(chipFocus) + "\"]");
     if (again) again.focus();
-    chipFocus = "";
   }
 
   function viewRecords(route, main) {
@@ -1916,18 +1934,22 @@
     }
 
     const filterSection = el("section", "section", form);
-    const signals = el("div", { cls: "signals", attrs: { role: "group", "aria-label": "Signals" } });
-    signals.hidden = true;
-    const ui = { more: false, key: "" };
+    const chipRow = (name) => {
+      const box = el("div", { cls: "signals", attrs: { role: "group", "aria-label": name } });
+      box.hidden = true;
+      return box;
+    };
+    const boxes = { identity: chipRow("What this is"), signals: chipRow("Signals") };
+    const ui = { identity: { more: false, key: "" }, signals: { more: false, key: "" } };
     const results = section("Records", { flush: true });
     main.append(pageHead("Records"),
       intro("Triaged sessions and campaigns: what each source did and how serious it looks. Open one for the detail."),
-      filterSection, signals, results.node);
+      filterSection, boxes.identity, boxes.signals, results.node);
 
     const query = Object.assign({}, f, { page: page, per: PER_PAGE, sort: f.sort || "newest" });
     return {
       refresh: (kind) => fill(results.body, () => apiGet(API.records, query), (data) => {
-        drawSignals(signals, obj(data).facets, f, ui);
+        drawSignals(boxes, obj(data).facets, f, ui);
         return drawRecordTable(obj(data), active, (p) => hashFor("/records", Object.assign({}, f, { page: p })));
       }, kind !== "initial"),
     };
@@ -4323,6 +4345,15 @@
       m.flights = [];
       m.rows.clear();
       if (m.list) m.list.replaceChildren();
+    } else if (m.identity) {
+      // A filtered answer lists the sources whose latest record is still of the class. One
+      // it leaves out has changed class: its events, trips and feed rows go with it.
+      const gone = new Set([...previous.keys()].filter((key) => !m.sources.has(key)));
+      if (gone.size) {
+        for (const [offset, e] of m.events) if (gone.has(e.src)) m.events.delete(offset);
+        m.flights = m.flights.filter((f) => !gone.has(f.src));
+        m.feed = m.feed.filter((it) => !gone.has(str(it.src)));
+      }
     } else {
       // A moving dot keeps its source while the source has events in the window or a trip
       // to finish, even after the source leaves the server's top list.
