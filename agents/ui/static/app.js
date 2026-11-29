@@ -2169,6 +2169,13 @@
     return out;
   }
 
+  // One family of a client mix match in plain words: "sqlmap: on ssh, sip". The name comes
+  // from an indicator file and is set as text.
+  function familyText(f) {
+    const services = arr(f.services).map(str).filter(Boolean);
+    return str(f.name) + (services.length ? ": on " + services.join(", ") : "");
+  }
+
   // One stage of a chain match in plain words: "sweep: 11:57:02 to 12:04:31 UTC, count 5,
   // on ssh, ftp, http".
   function stageText(st) {
@@ -2203,13 +2210,20 @@
         const span = typeof b.first_seq === "number" && typeof b.last_seq === "number"
           ? ", requests #" + num(b.first_seq) + " to #" + num(b.last_seq) : "";
         const stages = arr(b.stages).map(obj);
+        const families = arr(b.families).map(obj);
+        const more = typeof b.count === "number" ? b.count - families.length : 0;
         return el("li", null, el("strong", { text: str(b.label) }),
           like.length ? el("span", { text: " (" + like.map((x) => x + "-like").join(", ") + ")" }) : null,
           el("span", { cls: "muted", text: " · " + str(b.confidence) + " confidence · " +
             (stages.length ? num(stages.length) + " stage" + (stages.length === 1 ? "" : "s")
-              : "count " + num(b.count)) + span }),
+              : families.length ? num(b.count) + " client famil" + (b.count === 1 ? "y" : "ies")
+                : "count " + num(b.count)) + span }),
           stages.length ? el("ul", "nl-list", stages.map((st) => el("li", { cls: "faint wrap",
-            text: stageText(st) }))) : null);
+            text: stageText(st) }))) : null,
+          families.length ? el("ul", { cls: "nl-list", attrs: { "aria-label": "Client families" } },
+            families.map((f) => el("li", { cls: "faint wrap", text: familyText(f) }))
+              .concat(more > 0 ? [el("li", { cls: "faint", text: num(more) + " more" })] : []))
+            : null);
       })));
     }
     if (indicators.length) {

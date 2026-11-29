@@ -481,14 +481,14 @@ HTTP campaigns also carry their request sequence and what it matched:
 |---|---|---|
 | `request_sequence` | the campaign's first requests in log order: `seq` (the listener's per-source request number) and `at` (the event time) to find the raw line, `offset` (seconds since the first), connection, method, path, query, status, route, user agent, and the listener's `lure`, `discovered_via`, `flow`, `flow_step`, `marker` and `marker_src` | 100 entries; path 300 and query 200 characters |
 | `indicator_matches` | indicator entries matched over every user agent, kept request and source address: `id`, `framework`, `label`, `confidence`, `count` | 20 |
-| `behaviours` | behaviour rules matched over the kept requests (up to 300 per campaign), or across services for a `service_chain` rule (on campaigns of any protocol): `id`, `label`, `confidence`, `count`, `first_seq`, `last_seq`, and for a chain the `stages` with each one's `name`, `first`, `last`, `count` and `services` | 100; 4 stages |
+| `behaviours` | behaviour rules matched over the kept requests (up to 300 per campaign), or across services for a `service_chain` or `client_mix` rule (on campaigns of any protocol): `id`, `kind`, `label`, `confidence`, `count`, `first_seq`, `last_seq`, for a chain the `stages` with each one's `name`, `first`, `last`, `count` and `services`, and for a client mix the `families` with each one's `name` and `services` | 100; 4 stages; 32 families |
 
 Indicator entries and behaviour rules are data files (`[indicators]`, `[behaviours]`; see
 [detections/README.md](../detections/README.md)). Their matches are shown on the record,
 in the digest and in the console, and playbooks can use them as conditions. They never
 feed `judgement`, `high_signal`, blocklist reasons, OTX or STIX. A match of one of the
 agentic reconnaissance rules asks the model for a narrative within the usual call caps
-(`single-get-probes` and `cross-service-chain` matches do not); when it is the only reason
+(`single-get-probes`, `cross-service-chain` and `client-family-mix` matches do not); when it is the only reason
 for the call, the model writes the narrative parts only and the judgement, stage, intent, skill,
 techniques and IOCs stay the rule-based ones. The model sees the request sequence with
 second offsets, not the match labels. A behaviour on a record that also matched an
@@ -496,13 +496,16 @@ indicator naming a framework is described as like that framework (for example
 "ARTEX-like"), never as attributed to it. Records written before these fields existed load
 with them empty. [web-deception.md](web-deception.md) shows an example record.
 
-The `service_chain` rule reads `<state dir>/chain_ledger.json`, which triage updates from
-every line it reads and saves before its cursor moves: per source and minute, the
-destination ports, and short hashes of HTTP paths, of requests carrying an injection or
-traversal marker, and of authentication attempts, each set capped at 16, from TCP events
-and verified UDP ones. Merging is a set union, so lines read again change nothing, and the
-match does not depend on when triage runs. The file keeps six hours, at most 6,000 sources
-and 12,000 source-minutes; an unreadable or oversized file starts empty and is logged.
+The `service_chain` and `client_mix` rules read `<state dir>/chain_ledger.json`, which
+triage updates from every line it reads and saves before its cursor moves: per source and
+minute, the destination ports, and short hashes of HTTP paths, of requests carrying an
+injection or traversal marker, of authentication attempts and, with a `client_mix` rule, of
+the client families its client strings matched (with the service), each set capped at 16,
+from TCP events and verified UDP ones. The client family evidence is stored under its own
+`clients` key, beside the per-minute stage evidence in `sources`. Merging is a set union,
+so lines read again change nothing, and the match does not depend on when triage runs. The
+file keeps six hours, at most 6,000 sources and 12,000 source-minutes (about 11 MB at
+most); an unreadable or oversized file starts empty and is logged.
 
 #### Stored analyses
 

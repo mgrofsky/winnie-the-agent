@@ -144,8 +144,8 @@ def test_shipped_rules_load_and_name_agentic_reconnaissance():
     assert {r.kind for r in rs.rules} == {"discovery_then_use", "adaptive_retries",
                                          "object_enumeration", "recovery_probing",
                                          "marker_reuse", "single_probe", "service_chain",
-                                         "path_set", "ordered_sequence"}
-    assert len(rs.rules) == 9
+                                         "client_mix", "path_set", "ordered_sequence"}
+    assert len(rs.rules) == 10
     for r in rs.rules:
         assert r.label.startswith("agentic reconnaissance") == (r.kind in NARRATIVE_KINDS)
         # Only the rules that hold one tool's request data name the tool.

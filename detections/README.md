@@ -144,8 +144,8 @@ left out whole and logged.
 
 ## Behaviour rules
 
-`detections/behaviours/*.toml` hold rules over a campaign's HTTP request sequence, and one
-kind over a source's activity across every service; `[behaviours] enabled` and `path`
+`detections/behaviours/*.toml` hold rules over a campaign's HTTP request sequence, and two
+kinds over a source's activity across every service; `[behaviours] enabled` and `path`
 turn them off or point at other files. Each `[[rules]]`
 entry has `id`, `kind`, `label`, `confidence`, `description`, optional `enabled`,
 `sources` and `notes`, and the kind's thresholds:
@@ -161,6 +161,7 @@ entry has `id`, `kind`, `label`, `confidence`, `description`, optional `enabled`
 | `path_set` | `paths`, `distinctive`, `min_paths`, `min_distinctive`, `window_seconds` | inside some window of `window_seconds` (1 to 3600), at least `min_paths` distinct paths of `paths` were requested, at least `min_distinctive` of them from `distinctive` (a subset of `paths`); paths match exactly and case-sensitively, one trailing slash is ignored on either side, and the query is not part of the path; at most 1,000 paths and 200 distinctive, each printable ASCII starting with `/`, at most 200 characters, without `?` or `#` |
 | `ordered_sequence` | `steps`, `window_seconds`, `interleaved`, `retry_after_405` | the `steps` (2 to 16, each a `path` and one to eight upper-case `methods`) were requested in order on one host name and port, first to last inside `window_seconds` (1 to 300); with `interleaved` (the default), other requests may sit between steps; with `retry_after_405` set to a method, a request of that method for a step's path right after the step's request was answered 405 belongs to the step; paths compare as in `path_set` |
 | `service_chain` | `window_seconds`, `min_stages`, `sweep_min_ports`, `enum_min_paths`, `probe_min_requests`, `auth_min_attempts` | one source (an IPv4 address or an IPv6 /64) shows at least `min_stages` of four stages inside some window of `window_seconds` (whole minutes, 60 to 3600) that overlaps the record: `sweep` (that many destination ports, any service), `enumeration` (that many distinct HTTP paths), `probing` (that many HTTP requests with an injection or traversal marker in the path, query or logged body), `authentication` (that many attempts on any service, SSH included) |
+| `client_mix` | `window_seconds`, `min_families`, `classes` | one source (an IPv4 address or an IPv6 /64) presents at least `min_families` (2 to 16) distinct client families inside some window of `window_seconds` (whole minutes, 60 to 3600) that overlaps the record; a family is the `tool` name, or the `framework` name of a `framework` entry, of an indicator of one of `classes` (default `["framework", "tool"]`) that matched a client string the source sent: an HTTP or SIP user agent, an SSH identification string, or a `client` value; entries with the same name (trimmed, any case) are one family, and strings no entry matches never count |
 
 `recon.toml` ships one rule of each kind. The first five are labelled "agentic
 reconnaissance"; `single-get-probes` (`single_probe`, low confidence, `min_targets = 3`,
@@ -180,6 +181,22 @@ goes on the source's campaign records whose time overlaps the window, with each 
 times, count and services, and does not ask the model for a narrative. Campaigns are
 triaged at least `window_seconds` after their hour ends (ten minutes by default), so the
 evidence after their last event is in.
+
+`chain.toml` also ships `client-family-mix` (`client_mix`, low confidence,
+`window_seconds = 600`, `min_families = 3`, `classes = ["framework", "tool"]`). Its label
+says it is a hint: one address can be shared by several clients, such as a gateway, a
+proxy or a cloud function pool. Research-scanner entries do not count by default: they
+name the measurement project that announces itself, not a client tool. The Go HTTP default
+(`Go net/http`) and the Go SSH default (`Go SSH library`) are two families, so one Go
+program that speaks HTTP and SSH presents both. The families come from the configured
+indicator entries (`[indicators]`), so with indicators off the rule matches nothing. The
+ledger keeps, per source and minute, at most 16 family and service pairs (a short hash of
+the family name with the service), from the same verified events; each distinct client
+string is matched against the entries once per run (a cache of at most 4,096 strings).
+With this evidence the ledger is at most about 11 MB. The match goes on the source's
+campaign records whose time overlaps the window, with each family's name and the services
+it was seen on, gives the `behaviour` identity unless a stronger class applies, and does
+not ask the model for a narrative.
 
 `artex.toml` ships two rules. `artex-api-wordlist` (`path_set`, medium confidence, `min_paths = 40`,
 `min_distinctive = 5`, `window_seconds = 600`): the 126 path strings of the ARTEX

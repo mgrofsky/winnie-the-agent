@@ -1,4 +1,4 @@
-"""Behaviour rules: generic patterns over a campaign's HTTP request sequence, and one kind
+"""Behaviour rules: generic patterns over a campaign's HTTP request sequence, and two kinds
 over a source's evidence across services.
 
 A rule file (``detections/behaviours/*.toml``) holds ``[[rules]]`` entries. Each has an
@@ -27,6 +27,12 @@ A rule file (``detections/behaviours/*.toml``) holds ``[[rules]]`` entries. Each
   ``authentication`` (``auth_min_attempts`` attempts on any service). It reads the
   per-source evidence ledger (``agents.chain``), not the campaign's requests, and is
   evaluated with ``RuleSet.evaluate_chain``.
+- ``client_mix``: one source presents at least ``min_families`` distinct known client
+  families inside some window of ``window_seconds`` that overlaps the record. A family is
+  the tool or framework name of an indicator entry (of one of the rule's ``classes``) that
+  matched a client string the source sent: an HTTP or SIP user agent, an SSH identification
+  string, another trap's client value. It reads the ledger's ``client`` evidence and is
+  evaluated with ``RuleSet.evaluate_mix``.
 - ``path_set``: inside some ``window_seconds``, at least ``min_paths`` distinct paths of
   the rule's ``paths``, at least ``min_distinctive`` of them from its ``distinctive``
   subset. Paths match exactly and case-sensitively; one trailing slash is ignored on both
@@ -59,7 +65,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from agents import REPO_ROOT
 from agents.chain import ITEMS_PER_SLOT, SERVICES, Ledger
-from agents.indicators import ID_PATTERN, Confidence
+from agents.indicators import ID_PATTERN, Confidence, IndicatorClass
 
 log = logging.getLogger("agents.behaviours")
 
@@ -165,6 +171,22 @@ class ServiceChain(_Rule):
                 "probing": self.probe_min_requests, "authentication": self.auth_min_attempts}
 
 
+class ClientMix(_Rule):
+    kind: Literal["client_mix"]
+    window_seconds: int = Field(default=600, ge=60, le=3600)
+    # Exact up to ITEMS_PER_SLOT family and service pairs a minute, the ledger's cap.
+    min_families: int = Field(default=3, ge=2, le=ITEMS_PER_SLOT)
+    classes: list[IndicatorClass] = Field(default_factory=lambda: ["framework", "tool"],
+                                          min_length=1, max_length=3)
+
+    @field_validator("classes")
+    @classmethod
+    def _classes(cls, v: list[str]) -> list[str]:
+        if len(set(v)) != len(v):
+            raise ValueError("a class is listed twice")
+        return v
+
+
 class PathSet(_Rule):
     kind: Literal["path_set"]
     paths: list[str] = Field(min_length=1, max_length=MAX_SET_PATHS)
@@ -222,7 +244,8 @@ class OrderedSequence(_Rule):
 
 
 Rule = Annotated[Union[DiscoveryThenUse, AdaptiveRetries, ObjectEnumeration, RecoveryProbing,
-                       MarkerReuse, SingleProbe, ServiceChain, PathSet, OrderedSequence],
+                       MarkerReuse, SingleProbe, ServiceChain, ClientMix, PathSet,
+                       OrderedSequence],
                  Field(discriminator="kind")]
 
 # Kinds whose match asks the model for a narrative of the campaign.
@@ -248,15 +271,25 @@ class ChainStage(Strict):
     services: list[Service] = Field(default_factory=list, max_length=len(SERVICES))
 
 
+class ClientFamily(Strict):
+    """One client family of a ``client_mix`` match and the services it was seen on. The
+    name comes from an indicator file and is shown as text."""
+    name: str = Field(min_length=1, max_length=40)
+    services: list[Service] = Field(default_factory=list, max_length=len(SERVICES))
+
+
+FAMILIES_KEPT = 32            # families listed on one match; ``count`` holds the total
+
 RuleKind = Literal["discovery_then_use", "adaptive_retries", "object_enumeration",
                    "recovery_probing", "marker_reuse", "single_probe", "service_chain",
-                   "path_set", "ordered_sequence"]
+                   "client_mix", "path_set", "ordered_sequence"]
 
 
 class BehaviourMatch(Strict):
     """One rule a record matched: its kind, the count it reached and the requests it spans.
-    A ``service_chain`` match counts stages and lists them in ``stages``. ``kind`` is
-    absent on records written before it existed."""
+    A ``service_chain`` match counts stages and lists them in ``stages``; a ``client_mix``
+    match counts client families and lists them in ``families``. ``kind`` is absent on
+    records written before it existed."""
     id: str = Field(pattern=ID_PATTERN)
     kind: Optional[RuleKind] = None
     label: str = Field(max_length=120)
@@ -265,6 +298,7 @@ class BehaviourMatch(Strict):
     first_seq: Optional[int] = None
     last_seq: Optional[int] = None
     stages: list[ChainStage] = Field(default_factory=list, max_length=4)
+    families: list[ClientFamily] = Field(default_factory=list, max_length=FAMILIES_KEPT)
 
 
 # ---- evaluation (each returns (count, matched requests) or None) ---------------------------
@@ -502,6 +536,30 @@ class RuleSet:
             out.append(BehaviourMatch(id=rule.id, kind=rule.kind, label=rule.label,
                                       confidence=rule.confidence, count=len(stages),
                                       stages=stages))
+        return out
+
+    def mix_rules(self) -> list[ClientMix]:
+        return [r for r in self.rules if r.enabled and r.kind == "client_mix"]
+
+    def evaluate_mix(self, ledger: Optional[Ledger], src_ip: str,
+                     first: Optional[datetime.datetime],
+                     last: Optional[datetime.datetime]) -> list[BehaviourMatch]:
+        """The ``client_mix`` matches of a record of ``src_ip`` spanning [first, last], over
+        the ledger's client evidence and its family index (none without one)."""
+        if ledger is None or ledger.families is None or first is None or last is None:
+            return []
+        out = []
+        for rule in self.mix_rules():
+            met = ledger.best_families(src_ip, first, last, rule.window_seconds,
+                                       ledger.families.allowed(rule.classes),
+                                       rule.min_families)
+            if met is None:
+                continue
+            families = [ClientFamily(name=f["name"][:40], services=f["services"])
+                        for f in met[:FAMILIES_KEPT]]
+            out.append(BehaviourMatch(id=rule.id, kind=rule.kind, label=rule.label,
+                                      confidence=rule.confidence, count=len(met),
+                                      families=families))
         return out
 
 
