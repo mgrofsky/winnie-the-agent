@@ -939,8 +939,9 @@ file):
 Research scanners that publish their ranges on their own pages, to copy into plain lists
 with `# class: scanner`: Censys (`https://docs.censys.com/docs/opt-out-of-data-collection`;
 its AS numbers are already in the shipped list), Rapid7 Project Sonar
-(`https://sonardata.rapid7.com/about/`), driftnet.io (`https://internet-measurement.com/`),
-Georgia Tech (`https://scanner7.cc.gatech.edu`) and Palo Alto Networks Cortex Xpanse
+(`https://sonardata.rapid7.com/about/`), driftnet.io (`https://internet-measurement.com/`;
+its own AS number is in the shipped list, its cloud-hosted addresses are not),
+Modat (`https://modat.io/scanning-opt-out/`), Georgia Tech (`https://scanner7.cc.gatech.edu`) and Palo Alto Networks Cortex Xpanse
 (`https://cortex-docs.paloaltonetworks.com/cortex-xpanse/reference/scanning-activity`).
 These lists change; refresh them as you refresh the GeoIP files.
 
