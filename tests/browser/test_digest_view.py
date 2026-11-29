@@ -128,8 +128,8 @@ def test_raw_markdown_and_download_give_the_file_as_written(signed_in, lab):
 
 def test_the_writers_own_digest_downloads_byte_for_byte(signed_in, lab):
     page, seen = signed_in
-    path = sorted((lab.tree.reports / "daily").glob("????-??-??.md"))[-1]
-    day = path.stem
+    day = lab.tree.ids["activity_day"]
+    path = lab.tree.reports / "daily" / f"{day}.md"
     open_digest(page, lab, day)
     expect(page.locator("main .md h3")).to_have_text(f"Honeypot digest {day}")
     expect(page.locator("main .md ol > li")).to_have_count(3)

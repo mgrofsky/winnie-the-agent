@@ -1,6 +1,7 @@
 """Operator console data API: routes, filters, pagination, sanitising, ids before paths,
 missing and corrupt data, no writes, caching, and two routes end to end through the server."""
 
+import datetime
 import hashlib
 import http.client
 import json
@@ -25,6 +26,7 @@ from ui_fixture import (
     build_tree,
 )
 
+from agents import triage
 from agents.ui import api as api_mod
 from agents.ui import logindex
 from agents.ui.api import Api, ApiPaths, LongText, clean_text, scrub, view_hash
@@ -412,6 +414,23 @@ def test_digests(api, tree):
     assert days[0] == today and len(days) == 2
     body = ok(api, f"/api/digests/{today}")
     assert body["text"].startswith(f"# Honeypot digest {today}") and body["truncated"] is False
+
+
+@pytest.mark.parametrize("at", ["2026-11-29T00:00:05", "2026-11-29T01:55:00",
+                                "2026-11-29T01:58:30", "2026-11-29T01:59:30",
+                                "2026-11-29T12:00:00", "2026-11-29T23:59:55",
+                                "2027-01-01T00:00:05"])
+def test_the_fixture_activity_shares_one_digest_at_any_hour(tmp_path, at):
+    now = datetime.datetime.fromisoformat(at).replace(tzinfo=datetime.timezone.utc)
+    t = build_tree(tmp_path, now)
+    day = t.ids["activity_day"]
+    seen = [r.first_seen for r in triage.load_records(t.reports) if r.id != t.ids["sip"]]
+    assert len(seen) == 4 and {s[:10] for s in seen} == {day}
+    assert max(seen) <= now.isoformat()
+    text = (t.reports / "daily" / f"{day}.md").read_text(encoding="utf-8")
+    assert text.startswith(f"# Honeypot digest {day}\n")
+    top = text.split("## Top three needing attention\n", 1)[1].split("\n## ", 1)[0]
+    assert sum(1 for line in top.splitlines() if line[:3] in ("1. ", "2. ", "3. ")) == 3
 
 
 def test_long_digest_is_truncated(api, tree):
