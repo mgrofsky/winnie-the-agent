@@ -316,6 +316,7 @@ class GeoLookup:
         self._clock = clock
         self._dbs: list[_Db] = []
         self._checked = float("-inf")
+        self._generation = 0
         self.reason = ""
         type_db = self._net.settings.type_db if self._net is not None else None
         wanted = [(role, path) for role, path in (("location", self.settings.city_db),
@@ -368,8 +369,16 @@ class GeoLookup:
         if self._net is not None and self._net.refresh(force=force):
             changed = True
         if changed:
+            self._generation += 1
             self._cache.clear()
             self._points.clear()
+
+    def generation(self) -> int:
+        """A number that changes each time a lookup or network-class file is reloaded, so a
+        caller that keeps answers derived from lookups knows when to derive them again."""
+        with self._lock:
+            self._refresh()
+            return self._generation
 
     def close(self) -> None:
         with self._lock:

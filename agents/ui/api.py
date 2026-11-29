@@ -551,8 +551,10 @@ class _DirCache:
     checked at most every ``min_interval`` seconds."""
 
     def __init__(self, dirs: tuple[Path, ...], load: Callable[[], object], min_interval: float,
-                 clock: Callable[[], float]) -> None:
+                 clock: Callable[[], float],
+                 also: Optional[Callable[[], object]] = None) -> None:
         self.dirs, self.load, self.min_interval, self.clock = dirs, load, min_interval, clock
+        self.also = also          # something else the value depends on, compared like the dirs
         self._lock = threading.Lock()
         self._value: object = None
         self._sig: object = None
@@ -564,7 +566,7 @@ class _DirCache:
             now = self.clock()
             if self._value is None or now - self._checked >= self.min_interval:
                 self._checked = now
-                sig = _signature(self.dirs)
+                sig = (_signature(self.dirs), self.also() if self.also else None)
                 if self._value is None or sig != self._sig:
                     self._value = self.load()
                     self._sig = sig
@@ -945,7 +947,8 @@ class Api:
         self._connectors_value: object = None
         p = self.paths
         self._records = _DirCache((p.reports / "sessions", p.reports / "campaigns"),
-                                  self._load_records, self.cache_seconds, self.clock)
+                                  self._load_records, self.cache_seconds, self.clock,
+                                  also=self._geo_generation)
         self._queue = _DirCache((p.state / "approvals",), self._load_queue,
                                 self.cache_seconds, self.clock)
         self.index = SessionIndex(p.log, max_sessions=self.limits.index_sessions,
@@ -1141,6 +1144,15 @@ class Api:
     def _src_where(self, raw: object, mask) -> Optional[dict]:
         """``_where`` for an event-log source, only when masking leaves it as it is."""
         return self._where(raw) if isinstance(raw, str) and mask(raw) == raw else None
+
+    def _geo_generation(self) -> object:
+        """Changes when the lookup files do: a record with no stored place is shown, filtered
+        and counted with one looked up now, so the record set is indexed again then."""
+        generation = getattr(self.geo, "generation", None)
+        try:
+            return generation() if callable(generation) else None
+        except Exception:  # noqa: BLE001 - a lookup that cannot say never breaks the console
+            return None
 
     def _shown(self, r: TriageRecord) -> TriageRecord:
         """``r`` as displayed: its stored place, or one looked up now when it has none."""

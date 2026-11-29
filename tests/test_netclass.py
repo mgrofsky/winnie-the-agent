@@ -324,6 +324,22 @@ def test_files_reload_when_changed_added_or_removed(tmp_path):
     assert clf.refresh() and clf.classify(IP("192.0.2.7"), 64502).klass == "unknown"
 
 
+def test_the_lookup_generation_changes_when_a_range_file_does(tmp_path):
+    now = [0.0]
+    ranges = _ranges(tmp_path, {"vpn.txt": "198.51.100.0/24\n"})
+    clf = NetClassifier(NetSettings(path=_data(tmp_path), ranges=str(ranges)),
+                        recheck_seconds=60, clock=lambda: now[0], log_status=False)
+    geo = GeoLookup(GeoSettings(), classifier=clf, recheck_seconds=60, clock=lambda: now[0],
+                    log_status=False)
+    first = geo.generation()
+    now[0] = 61
+    assert geo.generation() == first              # nothing changed
+    (ranges / "vpn.txt").write_text("203.0.113.0/24\n")
+    os.utime(ranges / "vpn.txt", ns=(1, 1))
+    now[0] = 200
+    assert geo.generation() != first
+
+
 # ---- database type fields ----------------------------------------------------------------
 
 @pytest.mark.parametrize("rec,want", [

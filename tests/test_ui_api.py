@@ -637,6 +637,34 @@ def test_record_set_is_cached_until_the_directory_changes(tree):
     assert api._records.loads == loads + 1
 
 
+def test_record_set_is_indexed_again_when_the_lookup_files_change(tree):
+    class Geo:
+        enabled, attribution, gen = True, "", 1
+
+        def lookup(self, address):
+            return None
+
+        __call__ = lookup
+
+        def point(self, address):
+            return None
+
+        def generation(self):
+            return self.gen
+
+    now, geo = [1000.0], Geo()
+    api = Api(tree.api_paths(), cache_seconds=3, clock=lambda: now[0], geo=geo)
+    ok(api, "/api/records")
+    loads = api._records.loads
+    now[0] += 10
+    ok(api, "/api/records")
+    assert api._records.loads == loads                    # same files, same lookup data
+    geo.gen = 2
+    now[0] += 10
+    ok(api, "/api/records")
+    assert api._records.loads == loads + 1
+
+
 # ---- end to end through the server -----------------------------------------------------------
 
 def test_two_routes_end_to_end_through_the_server(tree):
