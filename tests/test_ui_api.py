@@ -1088,3 +1088,71 @@ def test_configured_rule_kinds_name_an_old_match_of_a_custom_rule(tree):
         "class": "probe", "label": "Single-GET prober"}
     assert [i["id"] for i in ok(configured, "/api/records", identity="probe")["items"]] == [
         record.id]
+
+
+def _history_records(tree, rows):
+    """Write SSH session records (id, source, days ago) and return their first-seen times."""
+    seen = {}
+    for rid, ip, days in rows:
+        at = tree.now - datetime.timedelta(days=days)
+        triage.write_record(ui_fixture._record(rid, "session", "ssh", ip, at, "SUSPICIOUS"),
+                            tree.reports)
+        seen[rid] = at
+    return seen
+
+
+def test_source_history_counts_earlier_records_of_the_same_source(api, tree):
+    seen = _history_records(tree, [("session-h1", "192.0.2.44", 5), ("session-h2", "192.0.2.44", 3),
+                                   ("session-h3", "192.0.2.44", 1), ("session-x", "192.0.2.45", 9)])
+    newest = ok(api, "/api/records/session-h3")["source_history"]
+    assert newest == {"source": "192.0.2.44", "first_id": "session-h1", "earlier": 2,
+                      "records": 3, "first_seen": seen["session-h1"].isoformat()}
+    assert ok(api, "/api/records/session-h2")["source_history"]["earlier"] == 1
+    oldest = ok(api, "/api/records/session-h1")["source_history"]
+    assert oldest["earlier"] == 0 and oldest["first_id"] == "session-h1"
+    other = ok(api, "/api/records/session-x")["source_history"]
+    assert (other["earlier"], other["records"]) == (0, 1)
+    # The link target lists exactly the records counted.
+    listed = ok(api, "/api/records", src="192.0.2.44", per=200)
+    assert {i["id"] for i in listed["items"]} == {"session-h1", "session-h2", "session-h3"}
+
+
+def test_source_history_groups_ipv6_by_its_64(api, tree):
+    _history_records(tree, [("session-v1", "2001:db8:1:2::5", 4),
+                            ("session-v2", "2001:db8:1:2::9", 2),
+                            ("session-v3", "2001:db8:1:3::5", 3)])
+    triage.write_record(ui_fixture._record(
+        "campaign-ssh-v6", "campaign", "ssh", "2001:db8:1:2::/64",
+        tree.now - datetime.timedelta(days=6), "SUSPICIOUS",
+        src_addresses=["2001:db8:1:2::5", "2001:db8:1:2::9"], src_address_count=2), tree.reports)
+    h = ok(api, "/api/records/session-v2")["source_history"]
+    assert (h["source"], h["first_id"], h["earlier"], h["records"]) == \
+        ("2001:db8:1:2::/64", "campaign-ssh-v6", 2, 3)
+    assert ok(api, "/api/records/session-v3")["source_history"]["records"] == 1
+    listed = ok(api, "/api/records", src="2001:db8:1:2::/64", per=200)
+    assert {i["id"] for i in listed["items"]} == {"session-v1", "session-v2", "campaign-ssh-v6"}
+    # A single IPv6 address still filters exactly.
+    exact = ok(api, "/api/records", src="2001:db8:1:2::9", per=200)
+    assert {i["id"] for i in exact["items"]} == {"session-v2", "campaign-ssh-v6"}
+
+
+def test_source_history_is_absent_for_the_unverified_aggregate_and_masked_sources(api, tree):
+    assert "source_history" not in ok(api, f"/api/records/{tree.ids['sip']}")
+    assert "source_history" in ok(api, f"/api/records/{tree.ids['session_a']}")
+    registry = json.loads((tree.reports / "honeytokens.json").read_text())
+    registry["tokens"].append({"name": "planted-address", "value": "198.51.100.7"})
+    (tree.reports / "honeytokens.json").write_text(json.dumps(registry))
+    assert "source_history" not in ok(api, f"/api/records/{tree.ids['session_a']}")
+
+
+def test_source_history_index_follows_the_record_set_cache(tree):
+    now = [1000.0]
+    api = Api(tree.api_paths(), cache_seconds=3, clock=lambda: now[0])
+    _history_records(tree, [("session-h1", "192.0.2.44", 5)])
+    assert ok(api, "/api/records/session-h1")["source_history"]["records"] == 1
+    _history_records(tree, [("session-h0", "192.0.2.44", 8)])
+    now[0] += 1
+    assert ok(api, "/api/records/session-h1")["source_history"]["records"] == 1   # cached
+    now[0] += 3
+    h = ok(api, "/api/records/session-h1")["source_history"]
+    assert (h["records"], h["earlier"], h["first_id"]) == (2, 1, "session-h0")

@@ -46,6 +46,7 @@ Everything returned here was typed by attackers or derived from it. The rules:
 
 from __future__ import annotations
 
+import bisect
 import datetime
 import getpass
 import hashlib
@@ -70,6 +71,7 @@ from pydantic import ValidationError
 
 from agents import analyses, identity, triage
 from agents.budget import ip_key
+from agents.chain import source_key
 from agents.indicators import CONFIDENCE_RANK, FRAMEWORK_PATTERN
 from agents.indicators import ID_PATTERN as SIGNAL_ID_PATTERN
 from agents.llm import DailyCallCounter
@@ -691,6 +693,37 @@ def _facets(groups: dict[str, list[_Signals]]) -> dict:
             "networks": [{"class": k, "records": nets[k]} for k in NETCLASS_CLASSES if nets[k]]}
 
 
+def source_group(value: object) -> Optional[str]:
+    """The source a record or filter value belongs to, grouped as source state and campaigns
+    group them (an IPv4 address, or an IPv6 /64 written ``2001:db8:1:2::/64``), or None for
+    anything that is not an address or a /64."""
+    key = source_key(value)
+    return ip_key(key) if key is not None else None
+
+
+def _record_groups(r: TriageRecord) -> frozenset[str]:
+    """Every source group a record names: its source and each of its source addresses (the
+    same addresses the Records ``src`` filter matches)."""
+    return frozenset(g for a in (r.src_ip, *r.src_addresses)
+                     if (g := source_group(a)) is not None)
+
+
+def _by_source(records: list[TriageRecord],
+               groups: dict[str, frozenset[str]]) -> dict[str, list[tuple]]:
+    """{source group: [(first seen, id), ...] oldest first} over ``records``; a record
+    without a readable time is left out."""
+    out: dict[str, list[tuple]] = {}
+    for r in records:
+        seen = _parse_ts(r.first_seen) or _stamp(r)
+        if seen is None:
+            continue
+        for g in groups[r.id]:
+            out.setdefault(g, []).append((seen, r.id))
+    for entries in out.values():
+        entries.sort()
+    return out
+
+
 @dataclass
 class _Records:
     newest: list[TriageRecord]               # newest first
@@ -698,6 +731,8 @@ class _Records:
     by_id: dict[str, TriageRecord]
     stamps: dict[str, Optional[datetime.datetime]]
     signals: dict[str, _Signals] = field(default_factory=dict)
+    groups: dict[str, frozenset[str]] = field(default_factory=dict)   # id -> source groups
+    by_source: dict[str, list[tuple]] = field(default_factory=dict)   # see ``_by_source``
 
 
 @dataclass(frozen=True)
@@ -1048,8 +1083,9 @@ class Api:
         stamps = {r.id: _stamp(r) for r in records}
         floor = datetime.datetime.min.replace(tzinfo=UTC)
         newest = sorted(records, key=lambda r: stamps[r.id] or floor, reverse=True)
+        groups = {r.id: _record_groups(r) for r in records}
         return _Records(newest=newest, ranked=rank(records), by_id={r.id: r for r in records},
-                        stamps=stamps,
+                        stamps=stamps, groups=groups, by_source=_by_source(records, groups),
                         signals={r.id: _signals_of(self._shown(r), self._rule_kinds)
                                  for r in records})
 
@@ -1317,7 +1353,11 @@ class Api:
         if src:
             if len(src) > 64:
                 raise _BadQuery
-            items = [r for r in items if r.src_ip == src or src in r.src_addresses]
+            # An IPv4 address or an IPv6 /64 also matches every record of that source
+            # group; a single IPv6 address matches exactly.
+            group = source_group(src) if "/" in src or ":" not in src else None
+            items = [r for r in items if r.src_ip == src or src in r.src_addresses
+                     or (group is not None and group in recs.groups[r.id])]
         country = (query.get("country") or "").strip().upper()
         if country:
             if not COUNTRY_RE.fullmatch(country):
@@ -1401,6 +1441,8 @@ class Api:
         if r.src_geo is not None:
             out.update(geo=geo_view(r.src_geo), geo_stored=stored)
         out["identity"] = _identity_view(_identity_of(r, self._rule_kinds))
+        if (history := self._source_history(r)) is not None:
+            out["source_history"] = history
         if r.indicator_matches or r.behaviours:
             out["findings"] = self._findings(r)
         if r.src_shodan is not None:
@@ -1423,6 +1465,24 @@ class Api:
         else:
             out["transcript_available"] = span is not None
         return 200, out
+
+    def _source_history(self, r: TriageRecord) -> Optional[dict]:
+        """The earliest record of ``r``'s source among the records kept and how many of them
+        began before ``r``: a dict lookup and a binary search in the record set's index.
+        None for the aggregated unverified record, a source that is not an address, and a
+        source that masking would change."""
+        if r.src_ip == triage.UNVERIFIED_SOURCE:
+            return None
+        group = source_group(r.src_ip)
+        recs = self._records.get()
+        entries = recs.by_source.get(group) if group is not None else None
+        seen = _parse_ts(r.first_seen) or _stamp(r)
+        if not entries or seen is None or self._masker()(r.src_ip) != r.src_ip:
+            return None
+        first_at, first_id = entries[0]
+        return {"source": group, "first_seen": first_at.isoformat(timespec="seconds"),
+                "first_id": first_id, "earlier": bisect.bisect_left(entries, (seen, r.id)),
+                "records": len(entries)}
 
     def _findings(self, r: TriageRecord) -> dict:
         """The record's behaviour and indicator matches for display. Each indicator match

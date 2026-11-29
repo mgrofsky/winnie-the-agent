@@ -64,6 +64,7 @@
   const SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
   // An IPv4 or IPv6 address as the log writes it: only these characters reach a link.
   const ADDRESS_RE = /^[0-9A-Fa-f:.]{2,45}$/;
+  const SOURCE_NET_RE = /^[0-9A-Fa-f:]{2,39}\/64$/;   // an IPv6 source group
   const USER_TIME_RE = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d{1,6})?)?(Z|[+-]\d{2}:\d{2})?)?$/;
 
   // Every API path this page requests. Ids are checked against their pattern by the caller
@@ -2080,6 +2081,7 @@
         el("span", { cls: "muted", text: " (reverse DNS, forward-confirmed)" }))) : null,
       data.shodan ? fact("Shodan", shodanNode(data.shodan,
         { note: data.shodan_stored === true ? " (when recorded)" : " (latest lookup)" })) : null,
+      sourceHistoryFact(data.source_history),
       fact("First seen", timeNode(r.first_seen)),
       fact("Last seen", timeNode(r.last_seen)),
       fact("Username", clip(r.username)),
@@ -2247,6 +2249,23 @@
       clip(e.client || "-")] }))));
     s.body.append(el("p", null, rawActivityLink(r, id)));
     return s.node;
+  }
+
+  // When this record's source was first seen in the records kept, and a link to the Records
+  // view of that source when earlier records exist. Nothing for an answer of the wrong shape.
+  function sourceHistoryFact(value) {
+    const h = obj(value);
+    const first = parseTime(h.first_seen);
+    const source = str(h.source);
+    const earlier = h.earlier;
+    if (!first || !source || !(ADDRESS_RE.test(source) || SOURCE_NET_RE.test(source)) ||
+        !Number.isInteger(earlier) || earlier < 0) return null;
+    const when = el("time", { text: absUtc(first) });
+    when.dateTime = first.toISOString();
+    const count = earlier === 1 ? "1 earlier record" : num(earlier) + " earlier records";
+    return fact("Source history", el("span", "wrap", "First seen in the records kept ", when, " · ",
+      earlier > 0 ? link(hashFor("/records", { src: source }), count)
+        : el("span", { cls: "muted", text: "no earlier records" })));
   }
 
   function rawActivityLink(r, id) {
