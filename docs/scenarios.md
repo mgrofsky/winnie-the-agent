@@ -342,7 +342,11 @@ sites answers every name the same way.
   shows the login page with `failure_message`; `after = "redirect"` sends a 302 to `redirect`.
 - A site's pages and login answer on its own names, and a `default = true` site's also
   answer on every unlisted name, on requests with no valid `Host` header and on the bare
-  address. On any other name their paths are that host's 404.
+  address. There the site answers its paths before the scenario does, so a site may own `/`.
+  On any other name a site's path is answered by the scenario when the scenario uses the
+  same path (its login, `/logout`, its OpenAPI paths, a page, a route, an asset or `/`) and
+  is that host's 404 otherwise, so give a site paths the scenario does not use unless the
+  overlap is meant.
 - At most 16 sites, and 262,144 characters of page and login bodies across them.
 
 `sip_provider` ships two invented brands: one with a sign-in page, one with a VoiceXML menu.

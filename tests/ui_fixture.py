@@ -35,6 +35,8 @@ from agents.ui.api import ApiPaths  # noqa: E402
 from listeners.events import EventWriter  # noqa: E402
 
 UTC = datetime.timezone.utc
+# How long the fixture's sessions and campaigns run, from their first record to past the last.
+ACTIVITY = datetime.timedelta(minutes=10)
 
 SCRIPT = "<script>alert(1)</script>"
 IMG = "\"><img src=x onerror=1>"
@@ -266,9 +268,10 @@ def _write_json(path: Path, payload) -> None:
     path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
 
-def build_tree(root: Path | str) -> Tree:
+def build_tree(root: Path | str, now: datetime.datetime | None = None) -> Tree:
+    """The synthetic tree under ``root``, dated around ``now`` (the wall clock by default)."""
     root = Path(root)
-    now = datetime.datetime.now(UTC).replace(microsecond=0)
+    now = (now or datetime.datetime.now(UTC)).astimezone(UTC).replace(microsecond=0)
     today = now.date().isoformat()
     yesterday = (now - datetime.timedelta(days=1)).date().isoformat()
     tree = Tree(root=root, reports=root / "reports", state=root / "reports" / "state",
@@ -283,7 +286,12 @@ def build_tree(root: Path | str) -> Tree:
     # ---- event log: two SSH sessions and listener events ----
     sid_a = f"session-{uuid.UUID(int=0xA11CE).hex}"
     sid_b = f"session-{uuid.UUID(int=0xB0B).hex}"
+    # The sessions and campaigns run for ten minutes from two hours ago, moved earlier when
+    # that would cross midnight UTC, so their records share one day's digest at any hour.
     start = now - datetime.timedelta(hours=2)
+    midnight = now.replace(hour=0, minute=0, second=0)
+    if start < midnight < start + ACTIVITY:
+        start = midnight - ACTIVITY
     _append(tree.log, ssh_lines(sid_a, "198.51.100.7", start, [("root", "toor", True)],
                                 ["uname -a", SCRIPT, ANSI, RLO, LONG_COMMAND,
                                  f"aws s3 ls --profile {HONEYTOKEN_VALUE}"]))
@@ -335,7 +343,7 @@ def build_tree(root: Path | str) -> Tree:
     (tree.reports / "sessions" / "broken.json").write_text("{not json", encoding="utf-8")
     (tree.reports / "campaigns" / "wrong-shape.json").write_text("[1, 2]", encoding="utf-8")
     tree.ids.update(session_a=sid_a, session_b=sid_b, ftp=rec_ftp.id, redis=rec_redis.id,
-                    sip=rec_sip.id)
+                    sip=rec_sip.id, activity_day=start.date().isoformat())
 
     # ---- sensor limits and digests ----
     triage.record_sensor_limits(tree.reports, [

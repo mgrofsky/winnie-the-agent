@@ -196,6 +196,31 @@ async def test_one_sites_paths_are_another_hosts_plain_404_never_the_model():
     assert all(d["route"] == "not_found" for d in commands(ctx))
 
 
+async def test_a_site_login_at_the_scenarios_login_path_is_the_scenarios_login_elsewhere():
+    def overlap(sites):
+        sites[0]["login"]["path"] = "/admin/config.php"
+        return sites
+
+    scen = loaded(sites=overlap)
+    assert scen.scenario.services.http.login_path == "/admin/config.php"
+    ctx, servers, port = await start(scen)
+    try:
+        site = await get(port, "/admin/config.php", host=LARK)
+        site_post = await get(port, "/admin/config.php", host=LARK, method="POST",
+                              body=b"email=ops%40thistledown.example&passcode=x")
+        plain = await get(port, "/admin/config.php", host="web01")
+    finally:
+        await stop(servers)
+    assert site[0] == 200 and b'<input name="passcode"' in site[2]
+    assert b"FreePBX Administration" not in site[2]
+    assert site_post[0] == 302 and "set-cookie" not in site_post[1]
+    assert plain[0] == 200 and b"FreePBX Administration" in plain[2]
+    assert b'<input name="passcode"' not in plain[2]
+    routes = [d["route"] for d in commands(ctx)]
+    assert routes == ["site_login", "site_login", "login"]
+    assert [a["data"]["method"] for a in auths(ctx)] == ["site_form"]
+
+
 async def test_model_pages_are_cached_per_site():
     class Llm:
         def complete_json(self, system, user, schema):

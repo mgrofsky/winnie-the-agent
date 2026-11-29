@@ -16,6 +16,7 @@ never printed.
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
 import os
 import secrets
@@ -62,12 +63,14 @@ class Lab:
         self._stack.close()
 
 
-def start(root: Path | str, port: int = 0, token: str = "") -> Lab:
-    """Build the fixture tree under ``root`` and serve the console on 127.0.0.1:``port``."""
+def start(root: Path | str, port: int = 0, token: str = "",
+          now: datetime.datetime | None = None) -> Lab:
+    """Build the fixture tree under ``root``, dated around ``now`` (the wall clock by
+    default), and serve the console on 127.0.0.1:``port``."""
     stack = ExitStack()
     stack.enter_context(public_for_tests(FIXTURE_NET))
     try:
-        tree = build_tree(root)
+        tree = build_tree(root, now)
         token = token or secrets.token_urlsafe(32)
         api = Api(tree.api_paths(), cache_seconds=0, operator=OPERATOR, geo=FakeGeo(),
                   sensor="fixture", map_home=(40.7, -74.0), map_label="Lab sensor")
