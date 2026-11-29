@@ -92,12 +92,13 @@ def has_marker(*texts: object) -> bool:
 
 
 def source_key(ip: object) -> Optional[str]:
-    """The ledger key of a source address (IPv4, or the first address of the IPv6 /64, so a
-    key is its own key), or None if not one."""
+    """The ledger key of a source (an IPv4 address, or the first address of the IPv6 /64, so
+    a key is its own key), or None if not one. Accepts an address or a campaign's source,
+    which for IPv6 is its /64 network."""
     if not isinstance(ip, str) or not ip or len(ip) > 64:
         return None
     try:
-        addr = ipaddress.ip_address(ip)
+        addr = ipaddress.ip_address(ip[:-3] if ip.endswith("/64") else ip)
     except ValueError:
         return None
     if addr.version == 6:
@@ -191,15 +192,14 @@ class Ledger:
             message = rec.get("message")
             if message in ("Authentication success", "Authentication failed"):
                 self.add(ip, ts, "authentication", short_hash(
-                    "ssh", task, stamp, message, rec.get("username"), rec.get("password")),
-                    service)
+                    "ssh", task, stamp, message, rec.get("username")), service)
             return
         event = rec.get("event")
         data = rec.get("data") if isinstance(rec.get("data"), dict) else {}
         if event == "auth_attempt":
             self.add(ip, ts, "authentication", short_hash(
-                protocol, task, stamp, rec.get("username"), rec.get("password"),
-                data.get("method"), data.get("seq")), service)
+                protocol, task, stamp, rec.get("username"), data.get("method"),
+                data.get("seq")), service)
         elif event == "command" and protocol == "http":
             path = data.get("path") if isinstance(data.get("path"), str) else ""
             self.add(ip, ts, "enumeration", short_hash(path[:500]), service)

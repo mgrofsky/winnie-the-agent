@@ -546,6 +546,19 @@ def test_the_same_lines_parsed_twice_or_reread_from_zero_change_nothing(tmp_path
     assert _matches(tmp_path / "once" / "reports") == once
 
 
+def test_an_ipv6_campaign_gets_the_match(tmp_path):
+    a, b = "2001:db8:1:2::10", "2001:db8:1:2::20"       # one /64, one source
+    _triage(tmp_path, sweep(a, 0) + enum(b, 2) + ssh_guess(a, 5), FINAL)
+    got = _matches(tmp_path / "reports")
+    assert len(got) == 5                                 # ftp, telnet, mysql, http, ssh
+    records = {r.id: r for r in load_records(tmp_path / "reports")}
+    assert {records[rid].src_ip for rid in got} == {"2001:db8:1:2::/64"}
+    assert all(m["count"] == 3 for m in got.values())
+    # The stored ledger loads again with its IPv6 source.
+    stored = chain.load(tmp_path / "reports" / "state" / LEDGER_FILE)
+    assert list(stored.sources) == ["2001:db8:1:2::"]
+
+
 def test_a_window_longer_than_the_grace_holds_campaigns_back(tmp_path):
     rules = RuleSet(RuleFile.model_validate({"rules": [
         {"id": "long-chain", "kind": "service_chain", "label": "long", "confidence": "low",
