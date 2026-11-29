@@ -143,10 +143,14 @@ def test_shipped_rules_load_and_name_agentic_reconnaissance():
     assert rs.errors == []
     assert {r.kind for r in rs.rules} == {"discovery_then_use", "adaptive_retries",
                                          "object_enumeration", "recovery_probing",
-                                         "marker_reuse", "single_probe", "service_chain"}
+                                         "marker_reuse", "single_probe", "service_chain",
+                                         "path_set", "ordered_sequence"}
+    assert len(rs.rules) == 9
     for r in rs.rules:
         assert r.label.startswith("agentic reconnaissance") == (r.kind in NARRATIVE_KINDS)
-        assert "artex" not in r.label.lower() and "artex" not in r.description.lower()
+        # Only the rules that hold one tool's request data name the tool.
+        named = "artex" in r.label.lower() or "artex" in r.description.lower()
+        assert named == (r.kind in ("path_set", "ordered_sequence")), r.id
     probe = next(r for r in rs.rules if r.id == "single-get-probes")
     assert (probe.kind, probe.confidence, probe.min_targets, probe.max_per_target,
             probe.follow_seconds) == ("single_probe", "low", 3, 3, 30)
@@ -305,3 +309,287 @@ def test_single_probe_does_not_ask_for_a_narrative():
     assert ids(found) == ["single-get-probes"] and rs.narrative(found) == []
     walk = [req(i, f"/i/{i}", route="item", object_id_count=i + 1) for i in range(10)]
     assert ids(rs.narrative(rs.evaluate(walk))) == ["object-enumeration"]
+
+
+# ---- path_set ----------------------------------------------------------------------------
+
+def _wordlist():
+    return next(r for r in load_rules().rules if r.id == "artex-api-wordlist")
+
+
+def run_of(paths, start=0, spacing=0.05, method="GET", status=404, host="web01", port=80):
+    """One request per path, in order, ``spacing`` seconds apart."""
+    return [HttpRequest(ts=T0 + datetime.timedelta(seconds=start + i * spacing), conn=f"w{i}",
+                        method=method, path=p, status=status, host=host, dst_port=port,
+                        seq=i + 1) for i, p in enumerate(paths)]
+
+
+# Generic names of the kind a directory brute force or an API wordlist run requests. With the
+# generic part of the shipped set they make a large run that has none of its uncommon paths.
+GENERIC_EXTRA = ["/.env", "/.git/config", "/actuator", "/actuator/health", "/admin.php",
+                 "/backup", "/cgi-bin/", "/phpinfo.php", "/server-status", "/wp-admin/",
+                 "/wp-login.php", "/xmlrpc.php", "/api/v1/login", "/api/v1/user",
+                 "/api/v1/products", "/api/v1/orders", "/api/swagger.json", "/v2/api-docs",
+                 "/api/v3/users", "/user/login"]
+
+
+def test_path_set_shipped_rule_has_the_documented_shape():
+    r = _wordlist()
+    assert (r.kind, r.confidence, r.min_paths, r.min_distinctive, r.window_seconds) == (
+        "path_set", "medium", 40, 5, 600)
+    assert (len(r.paths), len(r.distinctive)) == (126, 10)
+    for p in ("/api/v1/renewal-queue", "/api/v1/enrolment", "/api/v1/certificates/replace"):
+        assert p in r.distinctive
+    for p in ("/login", "/swagger.json", "/api/v1/users", "/graphql", "/"):
+        assert p in r.paths and p not in r.distinctive
+    assert r.sources and all("/blob/main/" not in u and "/blob/master/" not in u
+                             for u in r.sources)
+
+
+def test_path_set_matches_a_full_run_of_the_set():
+    r = _wordlist()
+    found = load_rules().evaluate(run_of(r.paths))
+    hit = next(b for b in found if b.id == "artex-api-wordlist")
+    assert (hit.kind, hit.count, hit.first_seq, hit.last_seq) == ("path_set", 126, 1, 126)
+    # The same run slowed to one request every four seconds still fits ten minutes from
+    # some start: the best window is reported.
+    slow = load_rules().evaluate(run_of(r.paths, spacing=4))
+    assert "artex-api-wordlist" in ids(slow)
+
+
+def test_path_set_does_not_match_the_generic_part_alone():
+    r = _wordlist()
+    generic = [p for p in r.paths if p not in r.distinctive]
+    assert "artex-api-wordlist" not in ids(load_rules().evaluate(run_of(generic)))
+    # Four uncommon paths are one short of the threshold.
+    four = generic + r.distinctive[:4]
+    assert "artex-api-wordlist" not in ids(load_rules().evaluate(run_of(four)))
+    assert "artex-api-wordlist" in ids(load_rules().evaluate(run_of(generic + r.distinctive[:5])))
+
+
+def test_path_set_does_not_match_a_large_generic_brute_force():
+    r = _wordlist()
+    generic = [p for p in r.paths if p not in r.distinctive]
+    brute = run_of((GENERIC_EXTRA + generic + [f"/dir{i}" for i in range(200)])[:300])
+    assert "/login" in generic and "/swagger.json" in generic and "/api/v1/users" in generic
+    assert "artex-api-wordlist" not in ids(load_rules().evaluate(brute))
+
+
+def test_path_set_does_not_match_a_spread_out_run_or_too_few_paths():
+    r = _wordlist()
+    spread = run_of(r.paths, spacing=600 / 39 + 1)     # fewer than 40 paths in any window
+    assert "artex-api-wordlist" not in ids(load_rules().evaluate(spread))
+    few = r.distinctive + [p for p in r.paths if p not in r.distinctive][:29]
+    assert len(few) == 39
+    assert "artex-api-wordlist" not in ids(load_rules().evaluate(run_of(few)))
+
+
+def test_path_set_does_not_match_the_daily_noise_shapes():
+    rs = load_rules()
+    # A flood to one path (the campaign keeps 300 requests), and a crawler following links.
+    flood = run_of(["/login"] * 300, spacing=0.01, method="POST", status=200)
+    crawl = run_of(["/", "/about", "/contact", "/static/site.css", "/assets/app.js",
+                    "/login", "/signup", "/docs", "/docs/getting-started", "/blog",
+                    "/blog/page/2", "/robots.txt", "/sitemap.xml", "/favicon.ico"],
+                   spacing=2, status=200)
+    for shape in (flood, crawl):
+        assert "artex-api-wordlist" not in ids(rs.evaluate(shape))
+    # A SIP REGISTER flood or SSH guessing has no HTTP requests at all.
+    assert rs.evaluate([]) == []
+
+
+def test_path_set_normalises_one_trailing_slash_and_keeps_case_and_query_apart():
+    rs = rules(rule("path_set", paths=["/a", "/b/", "/c"], distinctive=["/c"], min_paths=3,
+                    min_distinctive=1, window_seconds=60))
+    assert ids(rs.evaluate(run_of(["/a/", "/b", "/c/"]))) == ["r-path-set"]
+    assert rs.evaluate(run_of(["/A", "/b", "/c"])) == []
+    asked = run_of(["/a", "/b"]) + [HttpRequest(ts=T0, conn="q", method="GET", path="/c",
+                                               query="x=1", seq=9)]
+    assert ids(rs.evaluate(asked)) == ["r-path-set"]
+    assert rs.evaluate(run_of(["/a", "/a", "/a", "/c"])) == []
+
+
+def test_path_set_window_boundary():
+    rs = rules(rule("path_set", paths=["/a", "/b", "/c"], distinctive=["/c"], min_paths=3,
+                    min_distinctive=1, window_seconds=10))
+    assert ids(rs.evaluate(run_of(["/a", "/b", "/c"], spacing=5))) == ["r-path-set"]
+    assert rs.evaluate(run_of(["/a", "/b", "/c"], spacing=5.01)) == []
+
+
+@pytest.mark.parametrize("bad", [
+    {"paths": []},
+    {"paths": ["a"]},
+    {"paths": ["/a?x=1"]},
+    {"paths": ["/a b"]},
+    {"paths": ["/café"]},
+    {"paths": ["/" + "a" * 200]},
+    {"paths": ["/a", "/a/"]},
+    {"paths": [f"/p{i}" for i in range(1001)]},
+    {"distinctive": ["/z"]},
+    {"min_paths": 3},
+    {"min_distinctive": 2},
+    {"min_paths": 0},
+    {"window_seconds": 0},
+    {"window_seconds": 3601},
+    {"sources": ["http://example.org/x"]},
+])
+def test_path_set_schema_refuses(bad):
+    good = rule("path_set", paths=["/a", "/b"], distinctive=["/b"], min_paths=1,
+                min_distinctive=1)
+    RuleFile.model_validate({"rules": [good]})
+    with pytest.raises(ValidationError):
+        RuleFile.model_validate({"rules": [{**good, **bad}]})
+
+
+def test_path_set_is_linear_on_a_full_sequence():
+    paths = [f"/p{i}" for i in range(300)]
+    rs = rules(rule("path_set", paths=paths, distinctive=paths[:10], min_paths=300,
+                    min_distinctive=10, window_seconds=3600))
+    found = rs.evaluate(run_of(paths))
+    assert found[0].count == 300
+
+
+def test_path_set_does_not_ask_for_a_narrative():
+    rs = load_rules()
+    found = rs.evaluate(run_of(_wordlist().paths))
+    assert "artex-api-wordlist" in ids(found)
+    assert "artex-api-wordlist" not in ids(rs.narrative(found))
+
+
+# ---- ordered_sequence --------------------------------------------------------------------
+
+def _sequence():
+    return next(r for r in load_rules().rules if r.id == "artex-fingerprint-sequence")
+
+
+def steps_of(*pairs, start=0.0, spacing=0.2, status=200, host="web01:8080", port=8080):
+    """One request per (method, path) or (method, path, status), ``spacing`` seconds apart."""
+    out = []
+    for i, pair in enumerate(pairs):
+        method, path, *rest = pair
+        out.append(HttpRequest(ts=T0 + datetime.timedelta(seconds=start + i * spacing),
+                               conn=f"s{i}", method=method, path=path,
+                               status=rest[0] if rest else status, host=host, dst_port=port,
+                               seq=i + 1))
+    return out
+
+
+FINGERPRINT = [("GET", "/"), ("HEAD", "/login"), ("HEAD", "/signup"), ("HEAD", "/app"),
+               ("HEAD", "/docs")]
+
+
+def seq_ids(found):
+    return [b.id for b in found if b.id == "artex-fingerprint-sequence"]
+
+
+def test_ordered_sequence_shipped_rule_has_the_documented_shape():
+    r = _sequence()
+    assert (r.kind, r.confidence, r.window_seconds, r.interleaved, r.retry_after_405) == (
+        "ordered_sequence", "low", 5, True, "GET")
+    assert [(s.methods, s.path) for s in r.steps] == [
+        (["GET"], "/"), (["HEAD"], "/login"), (["HEAD"], "/signup"), (["HEAD"], "/app"),
+        (["HEAD"], "/docs")]
+    assert "short" in r.label and "other clients" in r.label
+    assert r.sources and all("/blob/main/" not in u for u in r.sources)
+
+
+def test_ordered_sequence_matches_the_sequence():
+    found = load_rules().evaluate(steps_of(*FINGERPRINT))
+    hit = next(b for b in found if b.id == "artex-fingerprint-sequence")
+    assert (hit.kind, hit.count, hit.first_seq, hit.last_seq, hit.confidence) == (
+        "ordered_sequence", 5, 1, 5, "low")
+
+
+def test_ordered_sequence_allows_redirects_and_other_requests_between_steps():
+    run = steps_of(("GET", "/", 302), ("GET", "/login"), ("HEAD", "/login", 301),
+                   ("HEAD", "/login/"), ("GET", "/favicon.ico"), ("HEAD", "/signup"),
+                   ("HEAD", "/app"), ("HEAD", "/docs"), spacing=0.4)
+    assert seq_ids(load_rules().evaluate(run)) == ["artex-fingerprint-sequence"]
+
+
+def test_ordered_sequence_counts_a_get_retry_after_a_405():
+    run = steps_of(("GET", "/"), ("HEAD", "/login", 405), ("GET", "/login"),
+                   ("HEAD", "/signup", 405), ("GET", "/signup"), ("HEAD", "/app"),
+                   ("HEAD", "/docs"))
+    found = load_rules().evaluate(run)
+    hit = next(b for b in found if b.id == "artex-fingerprint-sequence")
+    assert (hit.count, hit.first_seq, hit.last_seq) == (5, 1, 7)
+    # Without interleaving the retry is still part of its step.
+    strict = rules({**rule("ordered_sequence"), "interleaved": False,
+                    "retry_after_405": "GET",
+                    "steps": [{"path": p, "methods": [m]} for m, p in FINGERPRINT]})
+    assert ids(strict.evaluate(run)) == ["r-ordered-sequence"]
+    assert strict.evaluate(steps_of(("GET", "/"), ("GET", "/x"), *FINGERPRINT[1:])) == []
+
+
+def test_ordered_sequence_does_not_match_a_get_only_crawl_of_the_same_paths():
+    crawl = steps_of(*[("GET", p) for _, p in FINGERPRINT])
+    assert seq_ids(load_rules().evaluate(crawl)) == []
+    # A GET after a HEAD that was not answered 405 is no retry, and a 405 GET is no HEAD.
+    no_405 = steps_of(("GET", "/"), ("GET", "/login", 405), ("GET", "/login"),
+                      *FINGERPRINT[2:])
+    assert seq_ids(load_rules().evaluate(no_405)) == []
+
+
+def test_ordered_sequence_does_not_match_the_wrong_order():
+    swapped = [FINGERPRINT[0], FINGERPRINT[2], FINGERPRINT[1], *FINGERPRINT[3:]]
+    assert seq_ids(load_rules().evaluate(steps_of(*swapped))) == []
+    no_root = steps_of(*FINGERPRINT[1:], ("GET", "/"))
+    assert seq_ids(load_rules().evaluate(no_root)) == []
+
+
+def test_ordered_sequence_window_boundary():
+    assert seq_ids(load_rules().evaluate(steps_of(*FINGERPRINT, spacing=1.25))) == [
+        "artex-fingerprint-sequence"]
+    assert seq_ids(load_rules().evaluate(steps_of(*FINGERPRINT, spacing=1.26))) == []
+
+
+def test_ordered_sequence_stays_on_one_host_and_port():
+    run = steps_of(*FINGERPRINT)
+    moved = run[:2] + [HttpRequest(ts=r.ts, conn=r.conn, method=r.method, path=r.path,
+                                   status=200, host="other.example", dst_port=8080, seq=r.seq)
+                       for r in run[2:]]
+    assert seq_ids(load_rules().evaluate(moved)) == []
+    other_port = run[:4] + [HttpRequest(ts=run[4].ts, conn="p", method="HEAD", path="/docs",
+                                        host="web01:8080", dst_port=8443, seq=5)]
+    assert seq_ids(load_rules().evaluate(other_port)) == []
+
+
+def test_ordered_sequence_does_not_match_the_daily_noise_shapes():
+    rs = load_rules()
+    flood = run_of(["/login"] * 300, spacing=0.01, method="POST", status=200)
+    head_flood = run_of(["/"] * 300, spacing=0.01, method="HEAD", status=200)
+    generic = [p for p in _wordlist().paths if p not in _wordlist().distinctive]
+    brute = run_of((GENERIC_EXTRA + generic)[:300], spacing=0.01)
+    crawl = run_of(["/", "/about", "/login", "/signup", "/app", "/docs", "/docs/intro"],
+                   spacing=0.5, status=200)
+    for shape in (flood, head_flood, brute, crawl):
+        assert seq_ids(rs.evaluate(shape)) == []
+    assert rs.evaluate([]) == []
+
+
+@pytest.mark.parametrize("bad", [
+    {"steps": [{"path": "/", "methods": ["GET"]}]},
+    {"steps": [{"path": "/", "methods": ["GET"]}] * 17},
+    {"steps": [{"path": "/", "methods": []}, {"path": "/a", "methods": ["HEAD"]}]},
+    {"steps": [{"path": "/", "methods": ["get"]}, {"path": "/a", "methods": ["HEAD"]}]},
+    {"steps": [{"path": "/", "methods": ["GET", "GET"]}, {"path": "/a", "methods": ["HEAD"]}]},
+    {"steps": [{"path": "a", "methods": ["GET"]}, {"path": "/a", "methods": ["HEAD"]}]},
+    {"steps": [{"path": "/", "methods": ["GET"], "x": 1}, {"path": "/a", "methods": ["HEAD"]}]},
+    {"window_seconds": 0},
+    {"window_seconds": 301},
+    {"retry_after_405": "get"},
+])
+def test_ordered_sequence_schema_refuses(bad):
+    good = {**rule("ordered_sequence"),
+            "steps": [{"path": "/", "methods": ["GET"]}, {"path": "/a", "methods": ["HEAD"]}]}
+    RuleFile.model_validate({"rules": [good]})
+    with pytest.raises(ValidationError):
+        RuleFile.model_validate({"rules": [{**good, **bad}]})
+
+
+def test_ordered_sequence_does_not_ask_for_a_narrative():
+    rs = load_rules()
+    found = rs.evaluate(steps_of(*FINGERPRINT))
+    assert seq_ids(found) == ["artex-fingerprint-sequence"]
+    assert seq_ids(rs.narrative(found)) == []

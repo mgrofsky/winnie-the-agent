@@ -1286,3 +1286,20 @@ async def test_dev_portal_documents_build_urls_the_trap_answers():
     for (method, url), data in zip(urls, answered):
         assert "/api/api" not in data["path"], url
         assert data["route"] in routes, (method, url, data["route"])
+
+
+async def test_head_is_logged_as_head_and_answered_as_get():
+    ctx, servers, port = await start_server()
+    paths = ["/login", "/signup", "/app", "/docs"]
+    try:
+        for path in paths:
+            got, _, _ = await req(port, "GET", path)
+            head, _, body = await req(port, "HEAD", path)
+            assert head == got and head != 405 and body == b""
+        await settle()
+    finally:
+        await stop(servers)
+    for path in paths:
+        (get,) = cmd(ctx, path, "GET")
+        (head,) = cmd(ctx, path, "HEAD")
+        assert head["status"] == get["status"] and head["resp_bytes"] == 0

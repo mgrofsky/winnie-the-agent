@@ -1188,6 +1188,45 @@ def test_behaviours_reports_rule_matches_over_a_log_and_writes_nothing(tmp_path,
     assert not state.exists() and not reports.exists()
 
 
+def test_behaviours_report_lists_the_tool_request_rules(tmp_path, monkeypatch, capsys):
+    from agent_fakes import ts
+
+    from agents.behaviours import load_rules
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-used")
+    ip = "203.0.113.92"
+    old = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=2)
+           ).replace(minute=5, second=0, microsecond=0)
+    paths = next(r for r in load_rules().rules if r.id == "artex-api-wordlist").paths
+    events = [trap_event("http", "command", ip, f"http-w{i}", i / 600, dst_port=80,
+                         data={"method": "GET", "path": p, "status": 200, "host": "web01"})
+              for i, p in enumerate(paths)]
+    events += [trap_event("http", "command", "203.0.113.93", f"http-f{i}", 30 + i / 300,
+                          dst_port=80, data={"method": m, "path": p, "status": 200,
+                                             "host": "web01"})
+               for i, (m, p) in enumerate([("GET", "/"), ("HEAD", "/login"),
+                                           ("HEAD", "/signup"), ("HEAD", "/app"),
+                                           ("HEAD", "/docs")])]
+    base = datetime.datetime.fromisoformat(ts(0))
+    for e in events:
+        e["timestamp"] = (old + (datetime.datetime.fromisoformat(e["timestamp"]) - base)
+                          ).isoformat()
+    log = write_log(tmp_path / "log.jsonl", events)
+    cfg = tmp_path / "config.ini"
+    cfg.write_text("[honeypot]\nlog_file = log.jsonl\n")
+    assert cli.main(["behaviours", "--log", str(log), "--config", str(cfg), "--state-dir",
+                     str(tmp_path / "state"), "--reports-dir", str(tmp_path / "r")]) == 0
+    report = json.loads(capsys.readouterr().out)
+    wordlist = report["rules"]["artex-api-wordlist"]
+    assert (wordlist["records"], wordlist["sources"]) == (1, 1)
+    assert "203_0_113_92" in wordlist["record_ids"][0]
+    assert wordlist["label"].startswith("ARTEX API wordlist")
+    sequence = report["rules"]["artex-fingerprint-sequence"]
+    assert (sequence["records"], sequence["sources"]) == (1, 1)
+    assert "203_0_113_93" in sequence["record_ids"][0]
+    assert report["identity"]["classes"]["behaviour"]["records"] == 2
+
+
 def test_behaviours_counts_each_identity_class_and_keeps_reverse_dns_off(tmp_path, monkeypatch,
                                                                          capsys):
     import socket
