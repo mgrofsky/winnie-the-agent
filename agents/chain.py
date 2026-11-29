@@ -148,8 +148,10 @@ def family_key(name: str) -> str:
     return name.strip().casefold()
 
 
-def family_hash(name: str) -> int:
-    return short_hash("client-family", family_key(name))
+def family_hash(name: str, cls: str = "") -> int:
+    """The evidence hash of a family as matched by an entry of class ``cls``: the class is
+    part of it, so a rule's ``classes`` apply to the entry that matched."""
+    return short_hash("client-family", cls, family_key(name))
 
 
 def family_item(fhash: int, service: str) -> int:
@@ -163,7 +165,8 @@ class ClientFamilies:
     entry for a client string (``user_agent``, ``sip_user_agent``, ``ssh_client``,
     ``client``) whose family is its framework name (an entry of class ``framework``) or its
     tool name. Entries naming neither have no family. Two entries with the same name, after
-    trimming and case-folding, are one family. ``resolve`` remembers at most
+    trimming and case-folding, are one family; the evidence keeps the class of the entry
+    that matched. ``resolve`` remembers at most
     FAMILY_CACHE_MAX strings and starts over when full."""
 
     def __init__(self, indicators: object) -> None:
@@ -171,7 +174,7 @@ class ClientFamilies:
 
         self.entries: list[tuple[object, int]] = []
         self.names: dict[int, str] = {}
-        self.classes: dict[int, set[str]] = {}
+        self.classes: dict[int, str] = {}
         for ind in getattr(indicators, "entries", ()):
             if ind.type not in CLIENT_TYPES and ind.type != "client":
                 continue
@@ -179,16 +182,16 @@ class ClientFamilies:
             name = name.strip()
             if not name:
                 continue
-            fhash = family_hash(name)
+            fhash = family_hash(name, ind.cls)
             self.names.setdefault(fhash, name)
-            self.classes.setdefault(fhash, set()).add(ind.cls)
+            self.classes[fhash] = ind.cls
             self.entries.append((ind, fhash))
         self._cache: dict[tuple[str, str], tuple[int, ...]] = {}
 
     def allowed(self, classes: Iterable[str]) -> dict[int, str]:
-        """Family hash to name, for the families with an entry of one of ``classes``."""
+        """Evidence hash to family name, for the entries of one of ``classes``."""
         want = set(classes)
-        return {h: self.names[h] for h, cls in self.classes.items() if cls & want}
+        return {h: self.names[h] for h, cls in self.classes.items() if cls in want}
 
     def resolve(self, protocol: str, value: str) -> tuple[int, ...]:
         """The family hashes of the entries for ``protocol`` that match ``value``."""
@@ -357,23 +360,26 @@ class Ledger:
         """The families in the earliest window with the most families of ``allowed`` (hash
         to name), among windows as in ``best_window``; None when no window holds
         ``min_families``. Each family: name and services, sorted by name."""
-        best: Optional[dict[int, int]] = None
+        best: Optional[dict[str, list]] = None
         for slots, inside in self._windows(src_ip, first, last, window_seconds):
-            seen: dict[int, int] = {}
+            # One family per name, whichever allowed entries matched it.
+            seen: dict[str, list] = {}
             for minute in inside:
                 entry = slots[minute].get(CLIENT_KEY)
                 for item in entry[0] if entry else ():
                     fhash, index = item >> FAMILY_SHIFT, item & OTHER_SERVICE
-                    if fhash in allowed:
-                        seen[fhash] = seen.get(fhash, 0) | (
-                            1 << index if index < len(SERVICES) else 0)
+                    name = allowed.get(fhash)
+                    if name is None:
+                        continue
+                    family = seen.setdefault(family_key(name), [name, 0])
+                    family[1] |= 1 << index if index < len(SERVICES) else 0
             if best is None or len(seen) > len(best):
                 best = seen
         if best is None or len(best) < min_families:
             return None
-        out = [{"name": allowed[h],
+        out = [{"name": name,
                 "services": [s for i, s in enumerate(SERVICES) if mask & (1 << i)]}
-               for h, mask in best.items()]
+               for name, mask in best.values()]
         return sorted(out, key=lambda f: (family_key(f["name"]), f["name"]))
 
     def _windows(self, src_ip: str, first: datetime.datetime, last: datetime.datetime,

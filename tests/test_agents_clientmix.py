@@ -119,9 +119,9 @@ def test_every_service_fits_in_a_client_item():
 
 
 def test_resolve_matches_only_the_protocol_entries_and_caches_within_its_cap(monkeypatch):
-    assert FAMILIES.resolve("http", SQLMAP) == (chain.family_hash("sqlmap"),)
+    assert FAMILIES.resolve("http", SQLMAP) == (chain.family_hash("sqlmap", "tool"),)
     assert FAMILIES.resolve("ssh", SQLMAP) == ()
-    assert FAMILIES.resolve("sip", "friendly-scanner") == (chain.family_hash("SIPVicious"),)
+    assert FAMILIES.resolve("sip", "friendly-scanner") == (chain.family_hash("SIPVicious", "tool"),)
     assert FAMILIES.resolve("http", "friendly-scanner") == ()
     assert FAMILIES.resolve("http", BROWSER) == ()
     monkeypatch.setattr(chain, "FAMILY_CACHE_MAX", 8)
@@ -129,7 +129,7 @@ def test_resolve_matches_only_the_protocol_entries_and_caches_within_its_cap(mon
     for i in range(100):
         fam.resolve("http", f"agent-{i}")
         assert len(fam._cache) <= 8
-    assert fam.resolve("http", REQUESTS) == (chain.family_hash("python-requests"),)
+    assert fam.resolve("http", REQUESTS) == (chain.family_hash("python-requests", "tool"),)
 
 
 # ---- must match ----------------------------------------------------------------------------
@@ -207,6 +207,32 @@ def test_research_scanners_do_not_count_unless_the_rule_lists_them(tmp_path):
         "id": "with-research", "kind": "client_mix", "label": "c", "confidence": "low",
         "classes": ["framework", "tool", "research"]}]}).rules)
     assert names(mix(led, rules=rs)) == ["Censys", "nuclei", "sqlmap"]
+
+
+def test_a_family_named_by_entries_of_two_classes_counts_only_through_an_allowed_entry(tmp_path):
+    from agents.indicators import Indicator, IndicatorSet
+
+    def entry(**kw):
+        return Indicator.model_validate({
+            "type": "user_agent", "match": "exact", "label": "x", "confidence": "low",
+            "sources": ["https://example.com/report"], "reported": "2026-10-01", **kw})
+
+    fam = chain.ClientFamilies(IndicatorSet(INDICATORS.entries + [
+        entry(id="shared-research", value="SharedSurvey/1.0", tool="Shared family",
+              **{"class": "research"}),
+        entry(id="shared-tool", value="SharedTool/1.0", tool="shared family",
+              **{"class": "tool"})]))
+    # Only the research entry matched: the family does not count toward the default rule.
+    led = ledger_of([http(IP, 0, "SharedSurvey/1.0"), http(IP, 1, SQLMAP), http(IP, 2, NUCLEI)],
+                    tmp_path, families=fam)
+    assert mix(led) == []
+    # The tool entry matched: it counts, once, whichever entries named it.
+    led = ledger_of([http(IP, 0, "SharedSurvey/1.0"), http(IP, 0, "SharedTool/1.0"),
+                     http(IP, 1, SQLMAP), http(IP, 2, NUCLEI)], tmp_path, "b.jsonl",
+                    families=fam)
+    found = mix(led)
+    assert found and found[0].count == 3
+    assert [n.casefold() for n in names(found)] == ["nuclei", "shared family", "sqlmap"]
 
 
 def test_an_unverified_udp_source_adds_nothing(tmp_path):
