@@ -119,7 +119,7 @@ def test_shipped_file_holds_only_what_the_sources_state():
     raw = tomllib.loads((DEFAULT_DIR / "agentic-frameworks.toml").read_text())
     entries = {e["id"]: e for e in raw["indicators"]}
     s = load_indicators()
-    assert s.errors == [] and len(s.entries) == len(entries)
+    assert s.errors == [] and set(entries) <= set(s.by_id)
     assert not any(e["type"] in ("ipv4", "ipv6") for e in entries.values())
     uas = {e["value"]: e for e in entries.values() if e["type"] == "user_agent"}
     assert set(uas) == {"artex-enrich/", "norma/", "ReconProbe/1.0"}
@@ -156,3 +156,55 @@ def test_config_turns_it_off_or_points_at_other_files(tmp_path):
     cp = ConfigParser()
     cp.read_string(f"[indicators]\nenabled = true\npath = {tmp_path}\n")
     assert [e.id for e in from_config(cp).entries] == ["mine"]
+
+
+SCANNER_IDS = {"scanner-ua-nmap-nse", "scanner-ua-hydra", "scanner-ua-sqlmap",
+               "scanner-ua-ffuf", "scanner-ua-httpx", "scanner-ua-nuclei-legacy"}
+
+
+def test_shipped_directory_loads_every_file_with_no_errors():
+    s = load_indicators()
+    files = sorted(DEFAULT_DIR.glob("*.toml"))
+    ids = {e["id"] for f in files for e in tomllib.loads(f.read_text())["indicators"]}
+    assert s.errors == [] and set(s.by_id) == ids and len(s.entries) == len(ids)
+    assert SCANNER_IDS <= ids
+
+
+def test_scanner_tooling_entries_carry_no_framework_and_low_confidence():
+    raw = tomllib.loads((DEFAULT_DIR / "scanner-tooling.toml").read_text())
+    entries = {e["id"]: e for e in raw["indicators"]}
+    assert set(entries) == SCANNER_IDS
+    for e in entries.values():
+        assert e["type"] == "user_agent" and not e.get("framework")
+        assert e["confidence"] == "low" and e["label"].startswith("Scanner tooling:")
+        assert e["sources"] and all(u.startswith("https://github.com/") for u in e["sources"])
+        assert e["notes"] and e["reported"] == "2026-11-28"
+
+
+@pytest.mark.parametrize("ua,expected", [
+    ("Mozilla/5.0 (compatible; Nmap Scripting Engine; https://nmap.org/book/nse.html)",
+     "scanner-ua-nmap-nse"),
+    ("Mozilla/4.0 (Hydra)", "scanner-ua-hydra"),
+    ("Mozilla/5.0 (Hydra)", "scanner-ua-hydra"),
+    ("Mozilla/5.0 (Hydra Proxy)", "scanner-ua-hydra"),
+    ("Mozilla 5.0 (Hydra Proxy Auth)", "scanner-ua-hydra"),
+    # A four-part version reads as an address to the hygiene check, so it is split.
+    ("sqlmap/1.10.11" ".91#dev (https://sqlmap.org)", "scanner-ua-sqlmap"),
+    ("sqlmap/1.10#stable (https://sqlmap.org)", "scanner-ua-sqlmap"),
+    ("Fuzz Faster U Fool v2.1.0", "scanner-ua-ffuf"),
+    ("httpx - Open-source project (github.com/projectdiscovery/httpx)", "scanner-ua-httpx"),
+    ("Nuclei - Open-source project (github.com/projectdiscovery/nuclei)",
+     "scanner-ua-nuclei-legacy"),
+])
+def test_each_scanner_tool_string_matches_its_entry(ua, expected):
+    got = load_indicators().match(Counter({ua: 2}), [])
+    assert [(m.id, m.framework, m.count) for m in got] == [(expected, "", 2)]
+
+
+@pytest.mark.parametrize("ua", [
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0",
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_7) AppleWebKit/605.1.15 (KHTML, like Gecko) "
+    "Version/18.1 Safari/605.1.15",
+])
+def test_a_plain_browser_user_agent_matches_no_shipped_entry(ua):
+    assert load_indicators().match(Counter({ua: 1}), []) == []

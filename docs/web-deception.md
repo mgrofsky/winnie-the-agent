@@ -35,8 +35,9 @@ The parts:
 
 All of it is general purpose: any scenario can use the assets, lures, markers and flows,
 and the indicator and behaviour files are the operator's to change. The shipped indicator
-file carries the user agents and requests that public reports on the ARTEX agentic
-framework describe, as one named use of the indicator list.
+files carry the user agents and requests that public reports on the ARTEX agentic
+framework describe, as one named use of the indicator list, and the fixed user agents of
+common scanner tools.
 
 ## Scenario keys
 
@@ -273,12 +274,12 @@ Matching is plain string comparison: user agents without case, a `query` entry a
 path and query joined by `?`, addresses exactly. The key-by-key reference is in
 [detections/README.md](../detections/README.md#indicator-lists).
 
-The shipped file, `agentic-frameworks.toml`:
+The first shipped file, `agentic-frameworks.toml`:
 
 | id | type, match | value | confidence | source |
 |---|---|---|---|---|
-| `artex-ua-enrich` | user agent, prefix | `artex-enrich/` | medium | Microsoft, 2026-11-25 |
-| `artex-ua-norma` | user agent, prefix | `norma/` | medium | Microsoft, 2026-11-25; Wiz |
+| `artex-ua-enrich` | user agent, prefix | `artex-enrich/` | medium | Microsoft, 2026-11-25; public ARTEX fork |
+| `artex-ua-norma` | user agent, prefix | `norma/` | medium | Microsoft, 2026-11-25; Wiz; public ARTEX fork |
 | `artex-ua-reconprobe` | user agent, exact | `ReconProbe/1.0` | low | Wiz, 2026-10-22 |
 | `recon-env-js` | path, exact | `/env.js` | low | Wiz, 2026-10-22 |
 | `recon-assets-config-json` | path, exact | `/assets/config.json` | low | Wiz, 2026-10-22 |
@@ -294,6 +295,24 @@ the reports say so: Microsoft says threat actors using ARTEX can and do vary the
 says many in its list are not unique to this actor. The paths and queries carry no
 framework, since any scanner may request them. No port, request rate or address ships as
 an indicator.
+
+The second shipped file, `scanner-tooling.toml`, holds the user agents scanner tools send
+unless told otherwise. Each is a user agent entry with no framework, low confidence and a
+label starting "Scanner tooling:", and its source is the line in the tool's own code at a
+release tag:
+
+| id | match | value |
+|---|---|---|
+| `scanner-ua-nmap-nse` | exact | `Mozilla/5.0 (compatible; Nmap Scripting Engine; https://nmap.org/book/nse.html)` |
+| `scanner-ua-hydra` | contains | `(Hydra` |
+| `scanner-ua-sqlmap` | prefix | `sqlmap/` |
+| `scanner-ua-ffuf` | prefix | `Fuzz Faster U Fool` |
+| `scanner-ua-httpx` | exact | `httpx - Open-source project (github.com/projectdiscovery/httpx)` |
+| `scanner-ua-nuclei-legacy` | exact | `Nuclei - Open-source project (github.com/projectdiscovery/nuclei)` |
+
+Each tool's own option changes the string, and current httpx and nuclei releases send a
+random browser user agent by default; the `notes` key of each entry says which. To drop
+these matches, remove the file or point `[indicators] path` at a directory without it.
 
 To add your own entries, including addresses, put another `.toml` file beside the shipped
 one in `detections/indicators/`. `[indicators] path` in `config.ini` points at one directory

@@ -839,6 +839,27 @@ def test_facets_count_records_per_entry_most_first(api, signals):
     assert label == ui_fixture.SCRIPT          # served as text, the console sets it as text
 
 
+
+def test_a_no_framework_indicator_is_a_signal_facet_and_filter(api, tree, signals):
+    from agents.indicators import IndicatorMatch
+    seen = (tree.now - datetime.timedelta(minutes=5)).isoformat(timespec="seconds")
+    record = triage.TriageRecord(
+        kind="campaign", id="campaign-http-198_51_100_80-scanner", protocol="http",
+        src_ip="198.51.100.80", first_seen=seen, last_seen=seen, judgement="SUSPICIOUS",
+        intent="RECONNAISSANCE", stage="DISCOVERY", skill="AUTOMATED",
+        narrative="http activity from 198.51.100.80.",
+        indicator_matches=[IndicatorMatch(id="scanner-ua-sqlmap",
+                                          label="Scanner tooling: sqlmap",
+                                          confidence="low", count=4)])
+    triage.write_record(record, tree.reports)
+    facets = ok(api, "/api/records")["facets"]
+    assert ("scanner-ua-sqlmap", "indicator", 1) in {
+        (f["id"], f["type"], f["records"]) for f in facets["signals"]}
+    assert facets["frameworks"] == [{"name": "ARTEX", "records": 2}]
+    body = ok(api, "/api/records", signal="scanner-ua-sqlmap")
+    assert [i["id"] for i in body["items"]] == [record.id] and body["total"] == 1
+    assert body["items"][0]["signals"]["frameworks"] == []
+
 def test_facets_follow_the_other_filters_but_not_their_own(api, signals):
     facets = ok(api, "/api/records", framework="ARTEX")["facets"]
     assert facets["frameworks"] == [{"name": "ARTEX", "records": 2}]   # its own: unchanged
