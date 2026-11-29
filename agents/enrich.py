@@ -21,6 +21,12 @@ ASN; their field names differ slightly and both shapes are read (``_location``,
   files by renaming a new copy into place (an in-place overwrite of a memory-mapped file
   can give garbled answers until the next check).
 
+Each global address also gets a network class (``agents.netclass``: cloud, hosting, VPN,
+residential ISP, ...) from offline data files, stored as ``GeoInfo.netclass``. It works
+with or without the ``.mmdb`` files: the AS number file needs the network database, the
+operator's range files do not. ``[netclass] type_db`` names one more ``.mmdb`` file read
+only for its type fields.
+
 ``point(address)`` gives the City record's latitude and longitude, rounded to one decimal
 (city level), for the console's map. It is not stored on triage records.
 
@@ -38,9 +44,12 @@ import threading
 import time
 from collections import OrderedDict
 from dataclasses import dataclass
-from typing import Callable, Optional
+from typing import TYPE_CHECKING, Callable, Optional
 
 from agents.triage import GEO_NAME_MAX, GEO_ORG_MAX, GeoInfo, clean_text
+
+if TYPE_CHECKING:
+    from agents.netclass import NetClassifier
 
 log = logging.getLogger("agents.enrich")
 
@@ -294,8 +303,10 @@ class GeoLookup:
     def __init__(self, settings: Optional[GeoSettings] = None, *,
                  opener: Optional[Callable[[str], object]] = None,
                  cache_size: int = CACHE_SIZE, recheck_seconds: float = RECHECK_SECONDS,
-                 clock: Callable[[], float] = time.monotonic, log_status: bool = True) -> None:
+                 clock: Callable[[], float] = time.monotonic, log_status: bool = True,
+                 classifier: Optional["NetClassifier"] = None) -> None:
         self.settings = settings or GeoSettings()
+        self._net = classifier if classifier is not None and classifier.enabled else None
         self.attribution = self.settings.attribution
         self._lock = threading.Lock()
         self._cache: OrderedDict[str, Optional[GeoInfo]] = OrderedDict()
@@ -305,9 +316,12 @@ class GeoLookup:
         self._clock = clock
         self._dbs: list[_Db] = []
         self._checked = float("-inf")
+        self._generation = 0
         self.reason = ""
+        type_db = self._net.settings.type_db if self._net is not None else None
         wanted = [(role, path) for role, path in (("location", self.settings.city_db),
-                                                  ("network", self.settings.asn_db)) if path]
+                                                  ("network", self.settings.asn_db),
+                                                  ("type", type_db)) if path]
         if not wanted:
             self.reason = "no database path set in [geoip]"
         else:
@@ -325,24 +339,46 @@ class GeoLookup:
 
     @property
     def enabled(self) -> bool:
-        return any(db.reader is not None for db in self._dbs)
+        """Whether places are looked up (a location or network file is open)."""
+        return any(db.reader is not None and db.role != "type" for db in self._dbs)
+
+    @property
+    def classifying(self) -> bool:
+        """Whether addresses get a network class."""
+        return self._net is not None
 
     @property
     def status(self) -> str:
-        """One line: on (with each file and its build date) or off and why."""
+        """One line: on (with each file and its build date) or off and why, and the
+        network class's status."""
         if not self._dbs:
-            return f"off: {self.reason}"
-        parts = "; ".join(db.describe() for db in self._dbs)
-        return ("on: " if self.enabled else "off: ") + parts
+            line = f"off: {self.reason}"
+        else:
+            parts = "; ".join(db.describe() for db in self._dbs)
+            line = ("on: " if self.enabled else "off: ") + parts
+        if self._net is not None:
+            line += f"; network class {self._net.status}"
+        return line
 
     def _refresh(self, force: bool = False) -> None:
         now = self._clock()
         if not force and now - self._checked < self._recheck:
             return
         self._checked = now
-        if any([db.refresh() for db in self._dbs]):
+        changed = any([db.refresh() for db in self._dbs])
+        if self._net is not None and self._net.refresh(force=force):
+            changed = True
+        if changed:
+            self._generation += 1
             self._cache.clear()
             self._points.clear()
+
+    def generation(self) -> int:
+        """A number that changes each time a lookup or network-class file is reloaded, so a
+        caller that keeps answers derived from lookups knows when to derive them again."""
+        with self._lock:
+            self._refresh()
+            return self._generation
 
     def close(self) -> None:
         with self._lock:
@@ -361,7 +397,7 @@ class GeoLookup:
     def lookup(self, address: object) -> Optional[GeoInfo]:
         """Where ``address`` (an address, or a network no wider than /24 or /48) is, or
         None when the lookup is off, the value is not an address, or nothing is known."""
-        if not self._dbs:
+        if not self._dbs and self._net is None:
             return None
         try:
             ip = parse_target(address)
@@ -370,7 +406,7 @@ class GeoLookup:
             key = str(ip)
             with self._lock:
                 self._refresh()
-                if not self.enabled:
+                if not self.enabled and self._net is None:
                     return None
                 if key in self._cache:
                     self._cache.move_to_end(key)
@@ -419,10 +455,15 @@ class GeoLookup:
         if label is not None:
             return GeoInfo(note=label)
         fields: dict = {}
+        records: list[tuple[str, object]] = []
         for db in self._dbs:
             if db.reader is None:
                 continue
             got = db.get(str(ip))
+            if got:
+                records.append((os.path.basename(db.path), got))
+            if db.role == "type":
+                continue
             if db.role == "location":
                 fields.update(_location(got))
                 if got:
@@ -431,12 +472,23 @@ class GeoLookup:
                 fields.update(_network(got))
                 if got:
                     fields["network_built"] = db.built
+        if self._net is not None:
+            # Type fields: the type file first, then the [geoip] files' own records.
+            records.sort(key=lambda r: r[0] != os.path.basename(
+                self._net.settings.type_db or ""))
+            fields["netclass"] = self._net.classify(ip, fields.get("asn"),
+                                                    fields.get("as_org", ""), records)
         info = GeoInfo(**{k: v for k, v in fields.items() if v not in ("", None)})
         return None if info.empty else info
 
 
 def from_config(config, **kwargs) -> GeoLookup:
-    """The lookup ``[geoip]`` describes. A malformed section is logged and leaves it off."""
+    """The lookup ``[geoip]`` and ``[netclass]`` describe. A malformed ``[geoip]`` is logged
+    and leaves the place lookup off; the network class still works."""
+    from agents.netclass import from_config as netclass_from_config
+
+    if "classifier" not in kwargs:
+        kwargs["classifier"] = netclass_from_config(config, log_status=False)
     try:
         settings = GeoSettings.from_config(config)
     except ConfigError as exc:

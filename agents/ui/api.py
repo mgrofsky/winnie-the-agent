@@ -99,6 +99,7 @@ from agents.source_state import load as load_source_state
 from agents.source_state import valid_source_key
 from agents.triage import (
     JUDGEMENT_RANK,
+    NETCLASS_CLASSES,
     TECHNIQUE_RE,
     Judgement,
     TriageRecord,
@@ -550,8 +551,10 @@ class _DirCache:
     checked at most every ``min_interval`` seconds."""
 
     def __init__(self, dirs: tuple[Path, ...], load: Callable[[], object], min_interval: float,
-                 clock: Callable[[], float]) -> None:
+                 clock: Callable[[], float],
+                 also: Optional[Callable[[], object]] = None) -> None:
         self.dirs, self.load, self.min_interval, self.clock = dirs, load, min_interval, clock
+        self.also = also          # something else the value depends on, compared like the dirs
         self._lock = threading.Lock()
         self._value: object = None
         self._sig: object = None
@@ -563,7 +566,7 @@ class _DirCache:
             now = self.clock()
             if self._value is None or now - self._checked >= self.min_interval:
                 self._checked = now
-                sig = _signature(self.dirs)
+                sig = (_signature(self.dirs), self.also() if self.also else None)
                 if self._value is None or sig != self._sig:
                     self._value = self.load()
                     self._sig = sig
@@ -592,6 +595,12 @@ class _Signals:
     behaviours: int
     indicators: int
     identity: tuple[str, str] = ("unidentified", "Unidentified")   # (class, label)
+    net: str = ""                            # network class of the source, or empty
+
+
+def _net_of(r: TriageRecord) -> str:
+    g = r.src_geo
+    return g.netclass.klass if g is not None and g.netclass is not None else ""
 
 
 def _signals_of(r: TriageRecord, kinds: Optional[dict] = None) -> _Signals:
@@ -617,7 +626,7 @@ def _signals_of(r: TriageRecord, kinds: Optional[dict] = None) -> _Signals:
                     covers=frozenset(ids | {i.split(".", 1)[0] for i in ids}),
                     signals=tuple(signals.values()), signal_ids=frozenset(signals),
                     behaviours=len(r.behaviours), indicators=len(r.indicator_matches),
-                    identity=_identity_of(r, kinds))
+                    identity=_identity_of(r, kinds), net=_net_of(r))
 
 
 def _identity_of(r: TriageRecord, kinds: Optional[dict] = None) -> tuple[str, str]:
@@ -658,6 +667,7 @@ def _facets(groups: dict[str, list[_Signals]]) -> dict:
             technique_names.setdefault(tid, name)
         techniques.update(sig.covers)
     identities: Counter = Counter(sig.identity[0] for sig in groups["identity"])
+    nets: Counter = Counter(sig.net for sig in groups["net"] if sig.net)
     signals: Counter = Counter()
     signal_info: dict[str, tuple[str, str]] = {}
     for sig in groups["signal"]:
@@ -677,7 +687,8 @@ def _facets(groups: dict[str, list[_Signals]]) -> dict:
                          "records": signals[k]}
                         for k in top(signals, signal_info, FACET_SIGNALS)],
             "identities": [{"class": k, "records": identities[k]}
-                           for k in identity.CLASSES if identities[k]]}
+                           for k in identity.CLASSES if identities[k]],
+            "networks": [{"class": k, "records": nets[k]} for k in NETCLASS_CLASSES if nets[k]]}
 
 
 @dataclass
@@ -936,7 +947,8 @@ class Api:
         self._connectors_value: object = None
         p = self.paths
         self._records = _DirCache((p.reports / "sessions", p.reports / "campaigns"),
-                                  self._load_records, self.cache_seconds, self.clock)
+                                  self._load_records, self.cache_seconds, self.clock,
+                                  also=self._geo_generation)
         self._queue = _DirCache((p.state / "approvals",), self._load_queue,
                                 self.cache_seconds, self.clock)
         self.index = SessionIndex(p.log, max_sessions=self.limits.index_sessions,
@@ -1038,7 +1050,8 @@ class Api:
         newest = sorted(records, key=lambda r: stamps[r.id] or floor, reverse=True)
         return _Records(newest=newest, ranked=rank(records), by_id={r.id: r for r in records},
                         stamps=stamps,
-                        signals={r.id: _signals_of(r, self._rule_kinds) for r in records})
+                        signals={r.id: _signals_of(self._shown(r), self._rule_kinds)
+                                 for r in records})
 
     def _load_queue(self) -> list[_Approval]:
         """Every approval file, as ``peek_queue`` lists them (a pure read; a file without a
@@ -1131,6 +1144,15 @@ class Api:
     def _src_where(self, raw: object, mask) -> Optional[dict]:
         """``_where`` for an event-log source, only when masking leaves it as it is."""
         return self._where(raw) if isinstance(raw, str) and mask(raw) == raw else None
+
+    def _geo_generation(self) -> object:
+        """Changes when the lookup files do: a record with no stored place is shown, filtered
+        and counted with one looked up now, so the record set is indexed again then."""
+        generation = getattr(self.geo, "generation", None)
+        try:
+            return generation() if callable(generation) else None
+        except Exception:  # noqa: BLE001 - a lookup that cannot say never breaks the console
+            return None
 
     def _shown(self, r: TriageRecord) -> TriageRecord:
         """``r`` as displayed: its stored place, or one looked up now when it has none."""
@@ -1322,13 +1344,17 @@ class Api:
                        query: dict[str, str]) -> tuple[list[TriageRecord], dict]:
         """``items`` narrowed by ``framework`` (exact, any case), ``technique`` (an id; a
         technique also matches its sub-techniques), ``signal`` (a behaviour or indicator
-        id) and ``identity`` (a class of ``agents.identity``), and the facets of what remains. Each facet group is counted over the records
+        id), ``identity`` (a class of ``agents.identity``) and ``net`` (a network class of
+        ``agents.netclass``), and the facets of what remains. Each facet group is counted over the records
         that match every filter but its own, so an entry's count is the list it selects."""
         framework = (query.get("framework") or "").strip()
         technique = (query.get("technique") or "").strip().upper()
         signal = (query.get("signal") or "").strip()
         ident = (query.get("identity") or "").strip()
         if ident and ident not in identity.CLASSES:
+            raise _BadQuery
+        net = (query.get("net") or "").strip()
+        if net and net not in NETCLASS_CLASSES:
             raise _BadQuery
         if framework and not FRAMEWORK_RE.fullmatch(framework):
             raise _BadQuery
@@ -1340,7 +1366,8 @@ class Api:
         tests = {"framework": (lambda s: want_fw in s.framework_keys) if framework else None,
                  "technique": (lambda s: technique in s.covers) if technique else None,
                  "signal": (lambda s: signal in s.signal_ids) if signal else None,
-                 "identity": (lambda s: s.identity[0] == ident) if ident else None}
+                 "identity": (lambda s: s.identity[0] == ident) if ident else None,
+                 "net": (lambda s: s.net == net) if net else None}
         pairs = [(r, index[r.id]) for r in items]
 
         def keep(but: Optional[str]) -> list[tuple[TriageRecord, _Signals]]:
@@ -1679,6 +1706,9 @@ class Api:
         ident = (query.get("identity") or "").strip()
         if ident and ident not in identity.CLASSES:
             raise _BadQuery
+        net = (query.get("net") or "").strip()
+        if net and net not in NETCLASS_CLASSES:
+            raise _BadQuery
         after = self._offset_param(query, "after")
         entries, info = self.events.snapshot()
         log_id = info["log_id"]
@@ -1703,17 +1733,25 @@ class Api:
         identities = self._source_identities()
         if ident:
             fresh = [e for e in fresh if (identities.get(e[activity.SRC]) or ("",))[0] == ident]
-        shown = fresh[-MAP_ITEMS:]
         places: dict[str, tuple] = {}
 
         def where(src: Optional[str]) -> tuple:
-            """(point, place, country code) of a raw source, looked up once per answer."""
+            """(point, place, country code, network class) of a raw source, looked up once
+            per answer."""
             if src not in places:
                 if src is None or len(places) >= MAP_LOOKUPS or mask(src) != src:
-                    places[src] = (None, None, None)
+                    places[src] = (None, None, None, None)
                 else:
                     places[src] = self._map_place(src)
             return places[src]
+
+        def net_of(src: Optional[str]) -> str:
+            found = where(src)[3]
+            return found["class"] if found else ""
+
+        if net:
+            fresh = [e for e in fresh if net_of(e[activity.SRC]) == net]
+        shown = fresh[-MAP_ITEMS:]
 
         items = []
         budget = activity.READ_BUDGET
@@ -1733,9 +1771,13 @@ class Api:
         newest = entries[-1][activity.OFF] if entries else None
         counts, covered, record, loading = self._map_counts(win, window, entries, info, since,
                                                             now)
-        sources = self._map_sources(counts, mask, where, judged, frameworks, identities, ident)
+        sources = self._map_sources(counts, mask, where, judged, frameworks, identities, ident,
+                                    net)
         # Sources of the window per identity class (a source with no record has none).
         facet = Counter(identities[src][0] for src in counts.sources if src in identities)
+        # And per network class, busiest first so the lookup cap covers the most events.
+        nets = Counter(c for src, _ in sorted(counts.sources.items(), key=lambda kv: -kv[1][0])
+                       if (c := net_of(src)))
         return 200, {"items": items, "skipped": len(fresh) - len(shown), "newest": newest,
                      "log_id": log_id, "window": win, "since": _iso_ts(since),
                      "history": {"covered_since": _iso_ts(covered), "record_start": record,
@@ -1748,6 +1790,9 @@ class Api:
                      "identity": ident or None,
                      "identities": [{"class": k, "sources": facet[k]}
                                     for k in identity.CLASSES if facet[k]],
+                     "net": net or None,
+                     "networks": [{"class": k, "sources": nets[k]}
+                                  for k in NETCLASS_CLASSES if nets[k]],
                      "totals": self._map_totals(counts, window, mask, where, since, now),
                      "sensor": {"name": self.sensor, "label": self.map_label or self.sensor,
                                 "point": list(self.map_home or MAP_HOME_DEFAULT),
@@ -1768,8 +1813,9 @@ class Api:
         place = None
         if g is not None and not g.empty:
             place = ", ".join(p for p in (g.city, g.country) if p) or g.note or None
+        net = g.netclass.model_dump(mode="json") if g is not None and g.netclass else None
         return (list(at) if at is not None else None, place,
-                g.country_code if g is not None and g.country_code else None)
+                g.country_code if g is not None and g.country_code else None, net)
 
     def _by_source(self) -> tuple[dict, dict]:
         """{(source, service): judgement} and {source: judgement} of the newest triage record
@@ -1812,6 +1858,8 @@ class Api:
                 "kind": e[activity.KIND], "outcome": outcome, "username": user,
                 "point": place[0], "place": place[1],
                 "dst_port": None, "summary": e[activity.KIND]}
+        if place[3] is not None:
+            item["net"] = place[3]
         j = judged.get((e[activity.SRC], e[activity.SERVICE]))
         if j is not None:
             item["judgement"] = j
@@ -1871,16 +1919,20 @@ class Api:
 
     def _map_sources(self, counts: "rollup.Counts", mask, where, judged: dict,
                      frameworks: dict, identities: Optional[dict] = None,
-                     ident: str = "") -> list[dict]:
+                     ident: str = "", net: str = "") -> list[dict]:
         ranked = sorted(counts.sources.items(), key=lambda kv: (-kv[1][0], kv[0]))
         if ident:
             ranked = [kv for kv in ranked if (identities.get(kv[0]) or ("",))[0] == ident]
+        if net:
+            ranked = [kv for kv in ranked if (where(kv[0])[3] or {}).get("class") == net]
         top = ranked[:MAP_SOURCES]
         out = []
         for src, (n, last, service) in top:
-            point, place, country = where(src)
+            point, place, country, netclass = where(src)
             item = {"src": mask(src), "events": n, "point": point, "place": place,
                     "country": country, "service": mask(service), "last": _iso_ts(last)}
+            if netclass is not None:
+                item["net"] = netclass
             if src in judged:
                 item["judgement"] = judged[src]
             _framed(item, src, frameworks, mask)

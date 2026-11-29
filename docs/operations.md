@@ -852,6 +852,135 @@ once a minute and switch to the new copy without a restart. Overwriting the file
 works too but can give odd answers for up to a minute, so prefer the rename. On AWS the
 host has no path to fetch these files; see the deployment README.
 
+## What kind of network
+
+Each source address also gets a network class: what kind of network it comes from. It is
+decided from files on disk, with no web lookup, no DNS and no third-party call, and is on
+by default. It is a fact about where traffic comes from, separate from
+[What this is](#what-this-is): it never changes a record's judgement and never puts a
+source on the blocklist.
+
+| Class | Means |
+|---|---|
+| `cloud` | a large cloud provider (AWS, Google Cloud, Azure, Oracle, IBM, Alibaba, Tencent, Huawei) |
+| `hosting` | a hosting company or data centre (VPS, dedicated servers, colocation) |
+| `vpn` | a VPN, anonymising proxy or relay |
+| `tor` | a Tor exit relay |
+| `cdn` | a content network (Cloudflare, Akamai, Fastly, CloudFront, ...) |
+| `isp` | a residential access network (cable, DSL, fibre) |
+| `mobile` | a mobile carrier |
+| `business` | a business connection |
+| `education` | a university, college or school |
+| `government` | a government or military network |
+| `scanner` | a research scanner's own published network (Censys, ...) |
+| `unknown` | none of the sources below places it |
+
+### How it is decided
+
+The most specific source wins, in this order:
+
+1. **Range files** you supply (`ranges`): a provider's own published list, or a plain
+   list with a class. Within them the longest prefix wins, and between equal prefixes the
+   first file by name. Confidence high for a provider's list and the Tor list, medium for
+   a plain list unless it says otherwise.
+2. **A database type field**, when a MaxMind-format file you already have carries one
+   (`type_db`, and the `[geoip]` files' own records): MaxMind GeoIP2 Anonymous IP
+   (`is_tor_exit_node`, `is_anonymous_vpn`, `is_public_proxy`, `is_residential_proxy`,
+   `is_hosting_provider`), GeoIP2 Enterprise (`traits.user_type`, `traits.connection_type`),
+   GeoIP2 Connection Type (`connection_type`), GeoIP2 ISP (`mobile_country_code`), DB-IP
+   IP to ISP (`traits.user_type`, `traits.connection_type`) and IPinfo (`type`; `is_tor`,
+   `is_vpn`, `is_proxy`, `is_relay`, `is_hosting`). These are paid databases; the free
+   GeoLite2, DB-IP Lite and IPinfo Lite files carry no type field.
+3. **The AS number list** in `detections/networks/asns.toml`: the source's AS number,
+   from the `[geoip]` network database, looked up in a list of clouds, hosting companies,
+   content networks, research scanners and large access and mobile carriers. Each entry
+   cites the page that states who runs the AS (PeeringDB, the registry record or the
+   operator's page). An access carrier's AS also carries business lines, so `isp` from
+   this list is medium confidence.
+4. **Words in the AS owner's name** (`detections/networks/names.toml`), whole words
+   only, low confidence: `hosting`, `datacenter`, `vps`, `cloud`, `vpn`, `university`, ...
+
+A global address none of these places is `unknown`. Private, loopback and other
+non-global addresses get no class. With no `[geoip]` network database, no type field and
+no range file there is nothing to decide with, and no class is shown.
+
+Each answer carries the class, the provider when known, how it was decided (`basis`:
+`range`, `type_db`, `asn`, `name` or `none`), which file and entry (`source`, for example
+`asns.toml AS64500`) and a confidence.
+
+### Range files
+
+Put them in a directory on the host, mount it read only (the `geoip` directory works:
+`./geoip/ranges` is `/geoip/ranges` in the containers), and set `ranges`. Download on a
+machine with internet access; Winnie never fetches them. The format is recognised from
+the content:
+
+| List | Where to get it | Class |
+|---|---|---|
+| AWS `ip-ranges.json` | `https://ip-ranges.amazonaws.com/ip-ranges.json` | `cloud`; `cdn` for `CLOUDFRONT` prefixes |
+| Google Cloud `cloud.json` | `https://www.gstatic.com/ipranges/cloud.json` | `cloud` |
+| Azure Service Tags (Public) | the weekly JSON from Microsoft's "Azure IP Ranges and Service Tags" download page; the `AzureCloud` tag is read | `cloud` |
+| Oracle Cloud `public_ip_ranges.json` | `https://docs.oracle.com/en-us/iaas/tools/public_ip_ranges.json` | `cloud` |
+| Tor exit list | `https://check.torproject.org/exit-addresses`, or the bulk list `https://check.torproject.org/torbulkexitlist` saved under that name | `tor` |
+| Plain list | any list of addresses and networks, one per line, `#` comments | from a `# class:` line or the file name's first word |
+
+A plain list looks like this (save it as `scanner-example.txt`, or give the class in the
+file):
+
+```text
+# class: scanner
+# provider: Example Measurement
+# confidence: medium
+192.0.2.0/24
+2001:db8:100::/48
+198.51.100.7
+```
+
+Research scanners that publish their ranges on their own pages, to copy into plain lists
+with `# class: scanner`: Censys (`https://docs.censys.com/docs/opt-out-of-data-collection`;
+its AS numbers are already in the shipped list), Rapid7 Project Sonar
+(`https://sonardata.rapid7.com/about/`), driftnet.io (`https://internet-measurement.com/`),
+Georgia Tech (`https://scanner7.cc.gatech.edu`) and Palo Alto Networks Cortex Xpanse
+(`https://cortex-docs.paloaltonetworks.com/cortex-xpanse/reference/scanning-activity`).
+These lists change; refresh them as you refresh the GeoIP files.
+
+Limits: a range file of at most 32 MB, 64 files, 300,000 ranges in all, lines of at most
+200 characters. A network wider than /8 (IPv4) or /16 (IPv6) and non-global networks are
+skipped. A file that does not parse is left out whole and logged; the others still work.
+
+### Turning parts on and off
+
+```ini
+[netclass]
+#enabled = true
+#path =                       ; AS number and name files; empty = detections/networks
+ranges = /geoip/ranges        ; absolute; a directory of range files or one file
+#type_db = /geoip/GeoIP2-Anonymous-IP.mmdb
+#names = true                 ; words in the AS owner's name
+```
+
+Check the files with `python -m agents netclass --validate`: it lists each file and what
+loaded from it (AS numbers, names, ranges), and exits non-zero when a file or entry is
+refused. Changed, added and removed files are picked up within about a minute without a
+restart.
+
+### Where it shows
+
+- On each new triage record, with the place (`src_geo.netclass`). An older record gets a
+  class when shown, from its stored AS number.
+- In the console, a glyph and a short label after the place wherever a source's place is
+  shown: Records, the record page (a **Network** line with the provider and the file and
+  entry it came from), Activity, approvals and lists, and the Map's feed and source panel.
+  Each class has its own glyph shape (for example ☁ cloud, ▤ hosting, ◐ VPN or proxy,
+  ◉ Tor exit, ⌂ residential ISP, ⌖ research scanner, ? unknown); the label is the text
+  alternative and the colour only repeats it.
+- Records has a **Network** chip row and the Map a **Network** filter (see
+  [Records](#records) and [Map](#map)).
+- The digest's Who line adds `network: Cloud provider (Example Cloud)` (not for
+  `unknown`).
+- A source in a research scanner's published network reads as a research scanner under
+  [What this is](#what-this-is) when no stronger match applies.
+
 ## Reverse DNS of a source
 
 Triage can store each record's reverse-DNS name, and match it against `rdns` indicators
@@ -1549,6 +1678,8 @@ protocol, judgement, honeytoken use, source, country and text.
 - **What this is** is a row of chips above the list, one per identity class with its
   number of records (for example `Tool 12`, see [What this is](#what-this-is)). The row is
   shown once some record has an identity, or while its filter is on.
+- **Network** is the next row: one chip per network class of the sources, with its
+  glyph and number of records (see [What kind of network](#what-kind-of-network)).
 - **Signals** is the row below it: frameworks (for example `ARTEX 4`), then the most
   common ATT&CK techniques, then behaviours and indicators, each with the number of
   records it selects. **More** shows the rest of the chips. The row is absent while no
@@ -1562,10 +1693,11 @@ protocol, judgement, honeytoken use, source, country and text.
   means the record matched that framework's indicator, as on the record page. It is
   shown for context and never changes the judgement or the blocklist.
 - Each row shows its record's identity label beside the judgement, once.
-- The same filters are on `/api/records`: `identity` (a class), `framework` (a name, any
-  case), `technique` (an ATT&CK id) and `signal` (a behaviour or indicator id). Each answer
-  carries `facets`: the identity classes, frameworks, techniques and signals of the
-  matching records with their counts, and each item's `signals.identity`.
+- The same filters are on `/api/records`: `identity` (a class), `net` (a network class),
+  `framework` (a name, any case), `technique` (an ATT&CK id) and `signal` (a behaviour or
+  indicator id). Each answer carries `facets`: the identity classes, network classes
+  (`networks`), frameworks, techniques and signals of the matching records with their
+  counts, and each item's `signals.identity` and `geo.netclass`.
 
 ### What this is
 
@@ -1579,7 +1711,7 @@ indicator matches. The first class that applies wins:
 | `behaviour` | another behaviour rule matched | the rule's label up to its first colon (`Agentic reconnaissance`) |
 | `framework` | an indicator naming a framework matched | `ARTEX-like` |
 | `tool` | an indicator of a scanner tool or client library matched | the tool (`sqlmap`, `SIPVicious`, `Go SSH library`) |
-| `research` | an indicator of an internet-measurement scanner matched | `Censys research scanner` |
+| `research` | an indicator of an internet-measurement scanner matched, or else the source is in a research scanner's published network ([network class](#what-kind-of-network) `scanner`) | `Censys research scanner` |
 | `unidentified` | none of these | `Unidentified` |
 
 Within a class the strongest match decides (confidence, then count). The record page puts
@@ -1717,6 +1849,11 @@ times and service names in text.
   counters still count every event. The source panel shows the latest record's label.
   `/api/map` takes the same `identity` parameter and answers each source's `identity` and
   the `identities` counts.
+- **Network** narrows the feed and the sources the same way by the sources' network
+  class, and each option shows how many sources in the window have it. Feed rows and the
+  source panel show the class. `/api/map` takes `net` and answers each item's and source's
+  `net` and the `networks` counts; a source past the console's per-answer lookup limit has
+  no class and is left out while the filter is on.
 - Select a source to inspect it, then open its Activity history. You can also open a feed
   row with the keyboard. Service filters apply to the event feed and moving dots. Source
   markers summarize every service seen in the selected window.

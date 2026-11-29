@@ -48,6 +48,17 @@
     ["behaviour", "Behaviour"], ["framework", "Framework-like"], ["tool", "Tool"],
     ["research", "Research scanner"], ["unidentified", "Unidentified"]];
   const IDENTITY_CLASSES = IDENTITIES.map(([key]) => key);
+  // What kind of network a source is on (agents/netclass.py): the class, its words, and a
+  // text glyph whose shape tells the classes apart (colour only repeats it). Fixed text;
+  // the server's answer only picks a row.
+  const NETCLASSES = [["cloud", "Cloud provider", "\u2601\uFE0E"], ["hosting", "Hosting / data centre", "\u25A4"],
+    ["vpn", "VPN or proxy", "\u25D0"], ["tor", "Tor exit", "\u25C9"], ["cdn", "Content network", "\u2756"],
+    ["isp", "Residential ISP", "\u2302"], ["mobile", "Mobile carrier", "\u25AF"], ["business", "Business", "\u25A5"],
+    ["education", "Education / research", "\u270E\uFE0E"], ["government", "Government", "\u2696\uFE0E"],
+    ["scanner", "Research scanner", "\u2316"], ["unknown", "Unknown", "?"]];
+  const NETCLASS_KEYS = NETCLASSES.map(([key]) => key);
+  const NET_BASIS = { range: "an operator range file", type_db: "a database type field",
+    asn: "the AS number list", name: "a word in the network owner's name", none: "nothing matched" };
   const ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
   const COMPACT_TIME_RE = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/;
   const SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
@@ -523,7 +534,32 @@
   // text comes from a database file, so it is a text node like everything else.
   function geoText(geo) {
     const short = str(obj(geo).short);
-    return short ? el("span", { cls: "muted", text: " · " + short }) : null;
+    const net = netNode(obj(geo).netclass);
+    if (!short && !net) return null;
+    return el("span", "geo", short ? el("span", { cls: "muted", text: " · " + short }) : null, net ? [" ", net] : null);
+  }
+
+  // The network class of an address (the server's geo.netclass): a glyph and a short label,
+  // with the provider when asked. The glyph is hidden from screen readers; the label is the
+  // text alternative. The provider comes from a data file or a database, so it is a text
+  // node; the title is fixed text.
+  function netNode(value, withProvider) {
+    const v = obj(value);
+    const hit = NETCLASSES.find(([key]) => key === v.class);
+    if (!hit) return null;
+    const conf = ["low", "medium", "high"].includes(v.confidence) ? v.confidence : "";
+    const basis = NET_BASIS[v.basis] || "";
+    const said = "Network: " + hit[1] + (conf ? ", " + conf + " confidence" : "") + (basis ? ", from " + basis : "");
+    const provider = withProvider ? str(v.provider).slice(0, 64) : "";
+    return el("span", { cls: "net net-" + hit[0], attrs: { title: said } },
+      el("span", { cls: "net-icon", text: hit[2], attrs: { "aria-hidden": "true" } }),
+      el("span", { cls: "net-label", text: hit[1] }),
+      provider ? el("span", { cls: "net-provider", text: " · " + provider }) : null);
+  }
+
+  function netName(key) {
+    const hit = NETCLASSES.find(([k]) => k === key);
+    return hit ? hit[1] : key;
   }
 
   // The scenario site a request named (``[[sites]]``), as small muted text after the
@@ -1736,11 +1772,13 @@
     const technique = (params.get("technique") || "").trim().toUpperCase();
     const signal = (params.get("signal") || "").trim();
     const identity = (params.get("identity") || "").trim();
+    const net = (params.get("net") || "").trim();
     return {
       framework: FRAMEWORK_RE.test(framework) ? framework : "",
       technique: TECHNIQUE_RE.test(technique) ? technique : "",
       signal: SIGNAL_RE.test(signal) ? signal : "",
       identity: IDENTITY_CLASSES.includes(identity) ? identity : "",
+      net: NETCLASS_KEYS.includes(net) ? net : "",
     };
   }
 
@@ -1798,6 +1836,14 @@
     if (f.identity) ids.add("identity", f.identity, identityName(f.identity), 0, "chip-id", identityName(f.identity));
     // Every record unidentified says nothing; the row stays while its filter is on.
     if (!f.identity && ids.chips.every((c) => c.value === "unidentified")) ids.chips.length = 0;
+    const nets = make();
+    for (const x of arr(fx.networks).map(obj)) {
+      if (NETCLASS_KEYS.includes(x.class)) {
+        const hit = NETCLASSES.find(([k]) => k === x.class);
+        nets.add("net", x.class, hit[2] + " " + hit[1], x.records, "chip-net", "Records from a source on: " + hit[1]);
+      }
+    }
+    if (f.net) nets.add("net", f.net, netName(f.net), 0, "chip-net", netName(f.net));
     const sig = make();
     for (const x of arr(fx.frameworks).map(obj)) {
       if (FRAMEWORK_RE.test(str(x.name))) sig.add("framework", x.name, x.name, x.records, "chip-fw",
@@ -1817,6 +1863,7 @@
       if (f[param]) sig.add(param, f[param], f[param], 0, param === "framework" ? "chip-fw" : "", f[param]);
     }
     drawChips(boxes.identity, "What this is", ids.chips, f, ui.identity, ["identity"], Infinity);
+    drawChips(boxes.net, "Network", nets.chips, f, ui.net, ["net"], Infinity);
     drawChips(boxes.signals, "Signals", sig.chips, f, ui.signals, ["framework", "technique", "signal"], SIGNAL_CHIPS);
     chipFocus = "";
   }
@@ -1873,7 +1920,7 @@
     const f = recordFilters(route.params);
     const page = pageParam(route.params, "page");
     const active = Boolean(f.kind || f.protocol || f.judgement || f.honeytoken || f.src || f.country || f.q ||
-      f.framework || f.technique || f.signal || f.identity);
+      f.framework || f.technique || f.signal || f.identity || f.net);
 
     const select = (name, label, options) => {
       const s = el("select", { attrs: { name: name } },
@@ -1919,7 +1966,7 @@
       next.protocol = next.protocol.toLowerCase();
       next.country = next.country.toUpperCase();
       Object.assign(next, { framework: f.framework, technique: f.technique, signal: f.signal,
-        identity: f.identity });
+        identity: f.identity, net: f.net });
       if (next.country && !COUNTRY_RE.test(next.country)) {
         countryInput.setCustomValidity("Two letters, the country's ISO code (DE, US, ...).");
         form.reportValidity();
@@ -1939,12 +1986,12 @@
       box.hidden = true;
       return box;
     };
-    const boxes = { identity: chipRow("What this is"), signals: chipRow("Signals") };
-    const ui = { identity: { more: false, key: "" }, signals: { more: false, key: "" } };
+    const boxes = { identity: chipRow("What this is"), net: chipRow("Network"), signals: chipRow("Signals") };
+    const ui = { identity: { more: false, key: "" }, net: { more: false, key: "" }, signals: { more: false, key: "" } };
     const results = section("Records", { flush: true });
     main.append(pageHead("Records"),
       intro("Triaged sessions and campaigns: what each source did and how serious it looks. Open one for the detail."),
-      filterSection, boxes.identity, boxes.signals, results.node);
+      filterSection, boxes.identity, boxes.net, boxes.signals, results.node);
 
     const query = Object.assign({}, f, { page: page, per: PER_PAGE, sort: f.sort || "newest" });
     return {
@@ -2027,6 +2074,8 @@
         r.unverified_source === true ? el("span", { cls: "muted", text: " (may be forged)" }) : null)),
       data.geo && str(obj(data.geo).short) ? fact("Where", el("span", "wrap", str(obj(data.geo).short),
         el("span", { cls: "muted", text: data.geo_stored === true ? " (when recorded)" : " (looked up now)" }))) : null,
+      data.geo && obj(data.geo).netclass ? fact("Network", el("span", "wrap", netNode(obj(data.geo).netclass, true),
+        str(obj(obj(data.geo).netclass).source) ? el("span", { cls: "muted", text: " (" + str(obj(obj(data.geo).netclass).source).slice(0, 120) + ")" }) : null)) : null,
       data.geo && str(obj(data.geo).rdns) ? fact("Host name", el("span", "wrap", mono(str(obj(data.geo).rdns)),
         el("span", { cls: "muted", text: " (reverse DNS, forward-confirmed)" }))) : null,
       data.shodan ? fact("Shodan", shodanNode(data.shodan,
@@ -4040,6 +4089,7 @@
     if (m.off.size) params.set("off", [...m.off].join(","));
     if (m.onlyFw) params.set("frameworks", "1");
     if (m.identity) params.set("identity", m.identity);
+    if (m.net) params.set("net", m.net);
     return "#/map?" + params.toString();
   }
 
@@ -4053,6 +4103,8 @@
     m.onlyFw = route.params.get("frameworks") === "1";
     const ident = route.params.get("identity") || "";
     m.identity = IDENTITY_CLASSES.includes(ident) ? ident : "";
+    const net = route.params.get("net") || "";
+    m.net = NETCLASS_KEYS.includes(net) ? net : "";
     setTitle(wall ? "Live activity" : "Map");
     m.counters = el("div", "map-counters");
     m.list = el("ol", { cls: "map-feed-list", attrs: { "aria-label": "Events, newest first" } });
@@ -4110,6 +4162,16 @@
         restart();
       });
       const idField = el("label", "field map-field", el("span", { text: "What this is" }), m.idSelect);
+      // What kind of network the sources are on: narrows the feed and the sources too.
+      m.netSelect = el("select", { attrs: { name: "net" } },
+        [["", "Any"]].concat(NETCLASSES.map(([key, words, glyph]) => [key, glyph + " " + words]))
+          .map(([value, text]) => el("option", { attrs: { value: value }, text: text })));
+      m.netSelect.value = m.net;
+      m.netSelect.addEventListener("change", () => {
+        m.net = NETCLASS_KEYS.includes(m.netSelect.value) ? m.netSelect.value : "";
+        restart();
+      });
+      const netField = el("label", "field map-field", el("span", { text: "Network" }), m.netSelect);
       const winGroup = segmented(MAP_WINDOWS, m.win, (value) => {
         m.win = value;
         [...winGroup.children].forEach((b, i) => b.setAttribute("aria-pressed", String(MAP_WINDOWS[i][0] === value)));
@@ -4140,7 +4202,7 @@
       m.fwToggle.setAttribute("aria-pressed", String(m.onlyFw));
       m.fwToggle.hidden = true;
       main.append(pageHead("Map", display), intro("Explore recent activity by source and service."),
-        el("div", "map-tools", m.status, winGroup, idField, hideField, pause, m.fwToggle), m.note, m.counters, layout);
+        el("div", "map-tools", m.status, winGroup, idField, netField, hideField, pause, m.fwToggle), m.note, m.counters, layout);
       addMapControls(m);
       m.breakdown = el("div", "stack");
       stage.append(m.detail, m.key, m.legend, el("details", "map-breakdown",
@@ -4283,7 +4345,21 @@
   }
 
   function mapQuery(m, params) {
-    return m.identity ? Object.assign(params, { identity: m.identity }) : params;
+    if (m.identity) Object.assign(params, { identity: m.identity });
+    return m.net ? Object.assign(params, { net: m.net }) : params;
+  }
+
+  // The network options with the number of sources of each class in the window.
+  function syncNetworks(m, list) {
+    if (!m.netSelect) return;
+    const counts = new Map(arr(list).map(obj).filter((x) => NETCLASS_KEYS.includes(x.class))
+      .map((x) => [x.class, Number(x.sources) || 0]));
+    for (const opt of m.netSelect.options) {
+      if (!opt.value) continue;
+      const hit = NETCLASSES.find(([k]) => k === opt.value);
+      const n = counts.get(opt.value);
+      opt.textContent = hit[2] + " " + hit[1] + (n ? " (" + num(n) + ")" : "");
+    }
   }
 
   // The identity options with the number of sources of each class in the window.
@@ -4305,6 +4381,7 @@
       judgement: str(o.judgement), service: str(o.service), last: parseTime(o.last || o.time),
       identity: IDENTITY_CLASSES.includes(id.class) && id.class !== "unidentified" ? str(id.label).slice(0, 60) : "",
       frameworks: arr(o.frameworks).filter((f) => typeof f === "string" && FRAMEWORK_RE.test(f)).slice(0, 3),
+      net: NETCLASS_KEYS.includes(obj(o.net).class) ? obj(o.net) : null,
       lat: p.length === 2 && p.every(Number.isFinite) ? p[0] : null,
       lon: p.length === 2 && p.every(Number.isFinite) ? p[1] : null };
   }
@@ -4315,6 +4392,7 @@
     m.cursor = Number.isSafeInteger(d.newest) ? d.newest : null;
     m.logId = str(d.log_id);
     syncIdentities(m, d.identities);
+    syncNetworks(m, d.networks);
     const sensor = obj(d.sensor);
     const at = arr(sensor.point);
     m.sensor = at.length === 2 && at.every(Number.isFinite) ? {
@@ -4345,7 +4423,7 @@
       m.flights = [];
       m.rows.clear();
       if (m.list) m.list.replaceChildren();
-    } else if (m.identity && d.sources_complete === true) {
+    } else if ((m.identity || m.net) && d.sources_complete === true) {
       // A filtered answer that lists every source of the class: one it leaves out has
       // changed class, and its events, trips and feed rows go with it. A list cut at its
       // cap says nothing about the sources it leaves out, so those are kept as below.
@@ -4633,7 +4711,8 @@
         !wall ? el("span", { cls: "map-kind", text: kindLabel(it.kind) }) : null,
         !wall && it.outcome ? outcomeBadge(it.outcome) : null),
       el("div", "map-row-where", el("span", { text: place }),
-        !m.hide ? el("span", { cls: "mono muted", text: src }) : null),
+        !m.hide ? el("span", { cls: "mono muted", text: src }) : null,
+        !wall ? netNode(obj(it.net).class ? it.net : m.sources.get(src)?.net) : null),
       !m.hide ? el("div", { cls: "map-row-what mono", text: str(it.summary) }) : null);
     if (!m.hide && ADDRESS_RE.test(src)) {
       li.tabIndex = 0;
@@ -4661,6 +4740,7 @@
     const text = [m.hide ? s.place || "Unlocated" : s.src, s.judgement || "Untriaged",
       s.last ? relative(s.last, Date.now()) : "Age unknown", s.service, plural(s.events, "event", "events"),
       ...(s.identity ? ["latest record: " + s.identity] : []),
+      ...(s.net ? ["network: " + netName(s.net.class) + (str(s.net.provider) ? " (" + str(s.net.provider).slice(0, 64) + ")" : "")] : []),
       ...s.frameworks.map((f) => "latest record matched an " + f + " indicator")].join(" · ");
     if (!m.detail.firstChild) {
       m.detail.append(el("span"));

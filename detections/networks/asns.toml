@@ -1,0 +1,705 @@
+# AS numbers and the kind of network each one is: clouds, hosting companies, a VPN operator,
+# content networks, research scanners, and large access and mobile carriers. Triage and the
+# console read the source's AS number from the [geoip] network database and look it up here
+# (agents/netclass.py), offline. Each entry names the page that states who runs the AS: its
+# PeeringDB record, its registry record, or the operator's own page.
+#
+# An access carrier's AS (class isp) carries home connections and some business lines; a
+# cloud's main AS can also carry the company's own services. Range files and database type
+# fields, when an operator supplies them, are more specific and win over this file.
+# A class here is a fact about where traffic comes from. It never changes a record's
+# judgement and never puts a source on the blocklist.
+
+[[networks]]
+asn = 37963
+class = "cloud"
+provider = "Alibaba Cloud"
+confidence = "high"
+sources = ["https://www.peeringdb.com/asn/37963", "https://www.alibabacloud.com/"]
+checked = "2026-11-29"
+notes = "PeeringDB: Alibaba (China), type Content."
+
+[[networks]]
+asn = 45102
+class = "cloud"
+provider = "Alibaba Cloud"
+confidence = "high"
+sources = ["https://www.peeringdb.com/asn/45102", "https://www.alibabacloud.com/"]
+checked = "2026-11-29"
+notes = "PeeringDB: Alibaba, type Content."
+
+[[networks]]
+asn = 8987
+class = "cloud"
+provider = "Amazon Web Services"
+confidence = "high"
+sources = ["https://stat.ripe.net/AS8987", "https://aws.amazon.com/"]
+checked = "2026-11-29"
+notes = "Registry record: GOVCLOUD - Amazon."
+
+[[networks]]
+asn = 14618
+class = "cloud"
+provider = "Amazon Web Services"
+confidence = "high"
+sources = ["https://www.peeringdb.com/asn/14618", "https://aws.amazon.com/"]
+checked = "2026-11-29"
+notes = "PeeringDB: Amazon AES."
+
+[[networks]]
+asn = 16509
+class = "cloud"
+provider = "Amazon Web Services"
+confidence = "high"
+sources = ["https://www.peeringdb.com/asn/16509", "https://aws.amazon.com/"]
+checked = "2026-11-29"
+notes = "PeeringDB: Amazon.com, type Enterprise."
+
+[[networks]]
+asn = 15169
+class = "cloud"
+provider = "Google"
+confidence = "medium"
+sources = ["https://www.peeringdb.com/asn/15169", "https://cloud.google.com/"]
+checked = "2026-11-29"
+notes = "PeeringDB: Google LLC, type Content. Google's main network: Google Cloud and Google's own services."
+
+[[networks]]
+asn = 19527
+class = "cloud"
+provider = "Google Cloud"
+confidence = "high"
+sources = ["https://www.peeringdb.com/asn/19527", "https://cloud.google.com/"]
+checked = "2026-11-29"
+notes = "PeeringDB: Google LLC AS19527, type Content."
+
+[[networks]]
+asn = 396982
+class = "cloud"
+provider = "Google Cloud"
+confidence = "high"
+sources = ["https://www.peeringdb.com/asn/396982", "https://cloud.google.com/"]
+checked = "2026-11-29"
+notes = "PeeringDB: Google Cloud."
+
+[[networks]]
+asn = 55990
+class = "cloud"
+provider = "Huawei Cloud"
+confidence = "high"
+sources = ["https://www.peeringdb.com/asn/55990", "https://www.huaweicloud.com"]
+checked = "2026-11-29"
+notes = "PeeringDB: Huawei Cloud(China), type Content."
+
+[[networks]]
+asn = 136907
+class = "cloud"
+provider = "Huawei Cloud"
+confidence = "high"
+sources = ["https://www.peeringdb.com/asn/136907", "https://www.huaweicloud.com"]
+checked = "2026-11-29"
+notes = "PeeringDB: Huawei Cloud Global, type Content."
+
+[[networks]]
+asn = 36351
+class = "cloud"
+provider = "IBM Cloud"
+confidence = "high"
+sources = ["https://www.peeringdb.com/asn/36351", "https://www.ibm.com/cloud"]
+checked = "2026-11-29"
+notes = "PeeringDB: SoftLayer Technologies, Inc. (an IBM Company), type Content."
+
+[[networks]]
+asn = 8075
+class = "cloud"
+provider = "Microsoft Azure"
+confidence = "medium"
+sources = ["https://www.peeringdb.com/asn/8075", "https://azure.microsoft.com/"]
+checked = "2026-11-29"
+notes = "PeeringDB: Microsoft, type Content. Microsoft's main network: Azure and Microsoft's own services."
+
+[[networks]]
+asn = 31898
+class = "cloud"
+provider = "Oracle Cloud"
+confidence = "high"
+sources = ["https://www.peeringdb.com/asn/31898", "https://cloud.oracle.com"]
+checked = "2026-11-29"
+notes = "PeeringDB: Oracle Cloud Infrastructure, type Content."
+
+[[networks]]
+asn = 45090
+class = "cloud"
+provider = "Tencent Cloud"
+confidence = "high"
+sources = ["https://www.peeringdb.com/asn/45090", "https://www.tencentcloud.com/"]
+checked = "2026-11-29"
+notes = "PeeringDB: Tencent-CN, type Content."
+
+[[networks]]
+asn = 132203
+class = "cloud"
+provider = "Tencent Cloud"
+confidence = "high"
+sources = ["https://www.peeringdb.com/asn/132203", "https://www.tencentcloud.com/"]
+checked = "2026-11-29"
+notes = "PeeringDB: Tencent Global, type Content."
+
+[[networks]]
+asn = 210644
+class = "hosting"
+provider = "Aeza"
+confidence = "high"
+sources = ["https://www.peeringdb.com/asn/210644", "https://aeza.net"]
+checked = "2026-11-29"
+notes = "PeeringDB: Aéza, type NSP."
+
+[[networks]]
+asn = 63949
+class = "hosting"
+provider = "Akamai Connected Cloud (Linode)"
+confidence = "high"
+sources = ["https://www.peeringdb.com/asn/63949", "https://www.linode.com/"]
+checked = "2026-11-29"
+notes = "PeeringDB: Linode AS63949, type Content."
+
+[[networks]]
+asn = 10439
+class = "hosting"
+provider = "CARI.net"
+confidence = "medium"
+sources = ["https://www.peeringdb.com/asn/10439", "https://www.fiberalley.com"]
+checked = "2026-11-29"
+notes = "PeeringDB: CARI.net - Fiber Alley Data Centers."
+
+[[networks]]
+asn = 62240
+class = "hosting"
+provider = "Clouvider"
+confidence = "high"
+sources = ["https://www.peeringdb.com/asn/62240", "https://www.clouvider.com"]
+checked = "2026-11-29"
+notes = "PeeringDB: Clouvider, type Content."
+
+[[networks]]
+asn = 36352
+class = "hosting"
+provider = "ColoCrossing"
+confidence = "high"
+sources = ["https://www.peeringdb.com/asn/36352", "https://www.colocrossing.com"]
+checked = "2026-11-29"
+notes = "PeeringDB: ColoCrossing, type NSP."
+
+[[networks]]
+asn = 51167
+class = "hosting"
+provider = "Contabo"
+confidence = "high"
+sources = ["https://www.peeringdb.com/asn/51167", "https://www.contabo.com"]
+checked = "2026-11-29"
+notes = "PeeringDB: Contabo, type Content."
+
+[[networks]]
+asn = 14061
+class = "hosting"
+provider = "DigitalOcean"
+confidence = "high"
+sources = ["https://www.peeringdb.com/asn/14061", "https://www.digitalocean.com"]
+checked = "2026-11-29"
+notes = "PeeringDB: DigitalOcean, type Content."
+
+[[networks]]
+asn = 62567
+class = "hosting"
+provider = "DigitalOcean"
+confidence = "high"
+sources = ["https://www.peeringdb.com/asn/62567", "https://www.digitalocean.com"]
+checked = "2026-11-29"
+notes = "PeeringDB: DigitalOcean (Private Network Interconnect), type Content."
+
+[[networks]]
+asn = 26496
+class = "hosting"
+provider = "GoDaddy"
+confidence = "high"
+sources = ["https://www.peeringdb.com/asn/26496", "https://www.godaddy.com/"]
+checked = "2026-11-29"
+notes = "PeeringDB: GoDaddy, type Content."
+
+[[networks]]
+asn = 24940
+class = "hosting"
+provider = "Hetzner"
+confidence = "high"
+sources = ["https://www.peeringdb.com/asn/24940", "https://www.hetzner.com"]
+checked = "2026-11-29"
+notes = "PeeringDB: Hetzner Online, type Content."
+
+[[networks]]
+asn = 213230
+class = "hosting"
+provider = "Hetzner"
+confidence = "high"
+sources = ["https://www.peeringdb.com/asn/213230", "https://www.hetzner.com"]
+checked = "2026-11-29"
+notes = "PeeringDB: Hetzner Online Cloud 2, type Content."
+
+[[networks]]
+asn = 47583
+class = "hosting"
+provider = "Hostinger"
+confidence = "high"
+sources = ["https://www.peeringdb.com/asn/47583", "https://www.hostinger.com/"]
+checked = "2026-11-29"
+notes = "PeeringDB: Hostinger International, type Content."
+
+[[networks]]
+asn = 8560
+class = "hosting"
+provider = "IONOS"
+confidence = "high"
+sources = ["https://www.peeringdb.com/asn/8560", "https://www.ionos.com"]
+checked = "2026-11-29"
+notes = "PeeringDB: IONOS SE, type NSP."
+
+[[networks]]
+asn = 16265
+class = "hosting"
+provider = "Leaseweb"
+confidence = "high"
+sources = ["https://www.peeringdb.com/asn/16265", "https://www.leaseweb.com"]
+checked = "2026-11-29"
+notes = "PeeringDB: LeaseWeb Network, type Content."
+
+[[networks]]
+asn = 28753
+class = "hosting"
+provider = "Leaseweb"
+confidence = "high"
+sources = ["https://www.peeringdb.com/asn/28753", "https://www.leaseweb.com"]
+checked = "2026-11-29"
+notes = "PeeringDB: LeaseWeb Germany / FRA-01, type Content."
+
+[[networks]]
+asn = 30633
+class = "hosting"
+provider = "Leaseweb"
+confidence = "high"
+sources = ["https://www.peeringdb.com/asn/30633", "https://www.leaseweb.com"]
+checked = "2026-11-29"
+notes = "PeeringDB: LeaseWeb USA / WDC-02, type Content."
+
+[[networks]]
+asn = 60781
+class = "hosting"
+provider = "Leaseweb"
+confidence = "high"
+sources = ["https://www.peeringdb.com/asn/60781", "https://www.leaseweb.com"]
+checked = "2026-11-29"
+notes = "PeeringDB: LeaseWeb Netherlands / AMS-01, type Content."
+
+[[networks]]
+asn = 9009
+class = "hosting"
+provider = "M247"
+confidence = "high"
+sources = ["https://www.peeringdb.com/asn/9009"]
+checked = "2026-11-29"
+notes = "PeeringDB: M247 Global, type NSP."
+
+[[networks]]
+asn = 46606
+class = "hosting"
+provider = "Newfold Digital (Endurance)"
+confidence = "medium"
+sources = ["https://www.peeringdb.com/asn/46606"]
+checked = "2026-11-29"
+notes = "PeeringDB: Endurance International Group, Inc, type Content."
+
+[[networks]]
+asn = 16276
+class = "hosting"
+provider = "OVHcloud"
+confidence = "high"
+sources = ["https://www.peeringdb.com/asn/16276", "https://www.ovhcloud.com"]
+checked = "2026-11-29"
+notes = "PeeringDB: OVHcloud, type Content."
+
+[[networks]]
+asn = 40676
+class = "hosting"
+provider = "Psychz Networks"
+confidence = "high"
+sources = ["https://www.peeringdb.com/asn/40676", "https://www.psychz.net"]
+checked = "2026-11-29"
+notes = "PeeringDB: Psychz Networks, type Content."
+
+[[networks]]
+asn = 12876
+class = "hosting"
+provider = "Scaleway"
+confidence = "high"
+sources = ["https://www.peeringdb.com/asn/12876", "https://www.scaleway.com"]
+checked = "2026-11-29"
+notes = "PeeringDB: Scaleway, type Content."
+
+[[networks]]
+asn = 20473
+class = "hosting"
+provider = "Vultr"
+confidence = "high"
+sources = ["https://www.peeringdb.com/asn/20473", "https://www.vultr.com/"]
+checked = "2026-11-29"
+notes = "PeeringDB: The Constant Company, type NSP."
+
+[[networks]]
+asn = 62371
+class = "vpn"
+provider = "Proton"
+confidence = "medium"
+sources = ["https://www.peeringdb.com/asn/62371", "https://protonvpn.com/"]
+checked = "2026-11-29"
+notes = "PeeringDB: Proton AG, type Enterprise. Proton runs Proton VPN; addresses here may also be Proton's other services."
+
+[[networks]]
+asn = 16625
+class = "cdn"
+provider = "Akamai"
+confidence = "high"
+sources = ["https://stat.ripe.net/AS16625", "https://www.akamai.com/"]
+checked = "2026-11-29"
+notes = "Registry record: AKAMAI-AS - Akamai Technologies, Inc.."
+
+[[networks]]
+asn = 20940
+class = "cdn"
+provider = "Akamai"
+confidence = "high"
+sources = ["https://www.peeringdb.com/asn/20940", "https://www.akamai.com/"]
+checked = "2026-11-29"
+notes = "PeeringDB: Akamai Technologies, type Content."
+
+[[networks]]
+asn = 200325
+class = "cdn"
+provider = "Bunny.net"
+confidence = "high"
+sources = ["https://www.peeringdb.com/asn/200325", "https://bunny.net"]
+checked = "2026-11-29"
+notes = "PeeringDB: Bunny.net, type Content."
+
+[[networks]]
+asn = 60068
+class = "cdn"
+provider = "CDN77 (DataCamp)"
+confidence = "high"
+sources = ["https://www.peeringdb.com/asn/60068"]
+checked = "2026-11-29"
+notes = "PeeringDB: CDN77, type Content."
+
+[[networks]]
+asn = 13335
+class = "cdn"
+provider = "Cloudflare"
+confidence = "high"
+sources = ["https://www.peeringdb.com/asn/13335", "https://www.cloudflare.com"]
+checked = "2026-11-29"
+notes = "PeeringDB: Cloudflare, type Content."
+
+[[networks]]
+asn = 209242
+class = "cdn"
+provider = "Cloudflare"
+confidence = "high"
+sources = ["https://www.peeringdb.com/asn/209242", "https://www.cloudflare.com/"]
+checked = "2026-11-29"
+notes = "PeeringDB: Cloudflare London."
+
+[[networks]]
+asn = 15133
+class = "cdn"
+provider = "Edgecast"
+confidence = "high"
+sources = ["https://www.peeringdb.com/asn/15133", "https://www.edgecast.io/"]
+checked = "2026-11-29"
+notes = "PeeringDB: Edgecast - AS15133, type Content."
+
+[[networks]]
+asn = 54113
+class = "cdn"
+provider = "Fastly"
+confidence = "high"
+sources = ["https://www.peeringdb.com/asn/54113", "https://www.fastly.com"]
+checked = "2026-11-29"
+notes = "PeeringDB: Fastly, Inc., type Content."
+
+[[networks]]
+asn = 398324
+class = "scanner"
+provider = "Censys"
+confidence = "high"
+sources = ["https://www.peeringdb.com/asn/398324", "https://docs.censys.com/docs/opt-out-of-data-collection"]
+checked = "2026-11-29"
+notes = "PeeringDB: Censys. Censys lists AS398324 as one of its scanning networks."
+
+[[networks]]
+asn = 398705
+class = "scanner"
+provider = "Censys"
+confidence = "high"
+sources = ["https://docs.censys.com/docs/opt-out-of-data-collection", "https://stat.ripe.net/AS398705"]
+checked = "2026-11-29"
+notes = "Censys lists AS398705 as one of its scanning networks; the registry record names CENSYS-ARIN-02 - Censys, Inc.."
+
+[[networks]]
+asn = 398722
+class = "scanner"
+provider = "Censys"
+confidence = "high"
+sources = ["https://docs.censys.com/docs/opt-out-of-data-collection", "https://stat.ripe.net/AS398722"]
+checked = "2026-11-29"
+notes = "Censys lists AS398722 as one of its scanning networks; the registry record names CENSYS-ARIN-03 - Censys, Inc.."
+
+[[networks]]
+asn = 7018
+class = "isp"
+provider = "AT&T"
+confidence = "medium"
+sources = ["https://www.peeringdb.com/asn/7018"]
+checked = "2026-11-29"
+notes = "PeeringDB: AT&T US - 7018, type NSP. An access network: most of its addresses are home connections, some are business lines."
+
+[[networks]]
+asn = 2856
+class = "isp"
+provider = "BT"
+confidence = "medium"
+sources = ["https://www.peeringdb.com/asn/2856"]
+checked = "2026-11-29"
+notes = "PeeringDB: BTnet (BT's UK IP Network - AS2856), type NSP. An access network: most of its addresses are home connections, some are business lines."
+
+[[networks]]
+asn = 9498
+class = "isp"
+provider = "Bharti Airtel"
+confidence = "medium"
+sources = ["https://www.peeringdb.com/asn/9498"]
+checked = "2026-11-29"
+notes = "PeeringDB: Bharti Airtel Limited, type NSP. An access network: most of its addresses are home connections, some are business lines."
+
+[[networks]]
+asn = 11427
+class = "isp"
+provider = "Charter Spectrum"
+confidence = "medium"
+sources = ["https://www.peeringdb.com/asn/11427", "https://www.spectrum.com/"]
+checked = "2026-11-29"
+notes = "PeeringDB: Charter Communications (11427), type Cable/DSL/ISP. An access network: most of its addresses are home connections, some are business lines."
+
+[[networks]]
+asn = 20001
+class = "isp"
+provider = "Charter Spectrum"
+confidence = "medium"
+sources = ["https://www.peeringdb.com/asn/20001", "https://www.spectrum.com"]
+checked = "2026-11-29"
+notes = "PeeringDB: Charter Communications (20001), type Cable/DSL/ISP. An access network: most of its addresses are home connections, some are business lines."
+
+[[networks]]
+asn = 20115
+class = "isp"
+provider = "Charter Spectrum"
+confidence = "medium"
+sources = ["https://www.peeringdb.com/asn/20115", "https://www.spectrum.com"]
+checked = "2026-11-29"
+notes = "PeeringDB: Charter Communications, type Cable/DSL/ISP. An access network: most of its addresses are home connections, some are business lines."
+
+[[networks]]
+asn = 4134
+class = "isp"
+provider = "China Telecom"
+confidence = "medium"
+sources = ["https://www.peeringdb.com/asn/4134"]
+checked = "2026-11-29"
+notes = "PeeringDB: China Telecom, type NSP. An access network: most of its addresses are home connections, some are business lines."
+
+[[networks]]
+asn = 4837
+class = "isp"
+provider = "China Unicom"
+confidence = "medium"
+sources = ["https://www.peeringdb.com/asn/4837", "https://www.chinaunicom.cn/"]
+checked = "2026-11-29"
+notes = "PeeringDB: China Unicom, type NSP. An access network: most of its addresses are home connections, some are business lines."
+
+[[networks]]
+asn = 7922
+class = "isp"
+provider = "Comcast"
+confidence = "medium"
+sources = ["https://www.peeringdb.com/asn/7922", "https://corporate.comcast.com/"]
+checked = "2026-11-29"
+notes = "PeeringDB: Comcast, type Cable/DSL/ISP. An access network: most of its addresses are home connections, some are business lines."
+
+[[networks]]
+asn = 22773
+class = "isp"
+provider = "Cox"
+confidence = "medium"
+sources = ["https://www.peeringdb.com/asn/22773"]
+checked = "2026-11-29"
+notes = "PeeringDB: Cox Communications, type Cable/DSL/ISP. An access network: most of its addresses are home connections, some are business lines."
+
+[[networks]]
+asn = 3320
+class = "isp"
+provider = "Deutsche Telekom"
+confidence = "medium"
+sources = ["https://www.peeringdb.com/asn/3320", "https://wholesale.telekom.com"]
+checked = "2026-11-29"
+notes = "PeeringDB: Deutsche Telekom, type NSP. An access network: most of its addresses are home connections, some are business lines."
+
+[[networks]]
+asn = 1136
+class = "isp"
+provider = "KPN"
+confidence = "medium"
+sources = ["https://www.peeringdb.com/asn/1136", "https://www.kpn.com"]
+checked = "2026-11-29"
+notes = "PeeringDB: KPN NL, type NSP. An access network: most of its addresses are home connections, some are business lines."
+
+[[networks]]
+asn = 4766
+class = "isp"
+provider = "KT (Korea Telecom)"
+confidence = "medium"
+sources = ["https://www.peeringdb.com/asn/4766"]
+checked = "2026-11-29"
+notes = "PeeringDB: KT Corporation (Korea Telecom), type Cable/DSL/ISP. An access network: most of its addresses are home connections, some are business lines."
+
+[[networks]]
+asn = 4713
+class = "isp"
+provider = "NTT OCN"
+confidence = "medium"
+sources = ["https://www.peeringdb.com/asn/4713", "https://www.ntt.com/en/index.html"]
+checked = "2026-11-29"
+notes = "PeeringDB: NTT Communications Corporation (OCN), type NSP. An access network: most of its addresses are home connections, some are business lines."
+
+[[networks]]
+asn = 3215
+class = "isp"
+provider = "Orange France"
+confidence = "medium"
+sources = ["https://www.peeringdb.com/asn/3215", "https://wholesale.orange.com/france/fr/"]
+checked = "2026-11-29"
+notes = "PeeringDB: Orange France, type Cable/DSL/ISP. An access network: most of its addresses are home connections, some are business lines."
+
+[[networks]]
+asn = 12389
+class = "isp"
+provider = "Rostelecom"
+confidence = "medium"
+sources = ["https://www.peeringdb.com/asn/12389", "https://www.company.rt.ru/en/"]
+checked = "2026-11-29"
+notes = "PeeringDB: Rostelecom, type NSP. An access network: most of its addresses are home connections, some are business lines."
+
+[[networks]]
+asn = 3352
+class = "isp"
+provider = "Telefonica Spain"
+confidence = "medium"
+sources = ["https://www.peeringdb.com/asn/3352"]
+checked = "2026-11-29"
+notes = "PeeringDB: Telefonica de España, type Cable/DSL/ISP. An access network: most of its addresses are home connections, some are business lines."
+
+[[networks]]
+asn = 701
+class = "isp"
+provider = "Verizon"
+confidence = "medium"
+sources = ["https://www.peeringdb.com/asn/701", "https://www.verizon.com/business/"]
+checked = "2026-11-29"
+notes = "PeeringDB: Verizon, type NSP. An access network: most of its addresses are home connections, some are business lines."
+
+[[networks]]
+asn = 5089
+class = "isp"
+provider = "Virgin Media"
+confidence = "medium"
+sources = ["https://www.peeringdb.com/asn/5089"]
+checked = "2026-11-29"
+notes = "PeeringDB: Virgin Media, type Cable/DSL/ISP. An access network: most of its addresses are home connections, some are business lines."
+
+[[networks]]
+asn = 3209
+class = "isp"
+provider = "Vodafone Germany"
+confidence = "medium"
+sources = ["https://www.peeringdb.com/asn/3209"]
+checked = "2026-11-29"
+notes = "PeeringDB: Vodafone Germany, type Cable/DSL/ISP. An access network: most of its addresses are home connections, some are business lines."
+
+[[networks]]
+asn = 20057
+class = "mobile"
+provider = "AT&T Mobility"
+confidence = "high"
+sources = ["https://stat.ripe.net/AS20057"]
+checked = "2026-11-29"
+notes = "Registry record: ATT-MOBILITY-LLC-AS20057 - AT&T Enterprises, LLC."
+
+[[networks]]
+asn = 9808
+class = "mobile"
+provider = "China Mobile"
+confidence = "high"
+sources = ["https://www.peeringdb.com/asn/9808"]
+checked = "2026-11-29"
+notes = "PeeringDB: China Mobile Communications Group Co., Ltd., type NSP."
+
+[[networks]]
+asn = 56040
+class = "mobile"
+provider = "China Mobile"
+confidence = "high"
+sources = ["https://stat.ripe.net/AS56040"]
+checked = "2026-11-29"
+notes = "Registry record: CMNET-GuangDong-AP - China Mobile communications corporation."
+
+[[networks]]
+asn = 55836
+class = "mobile"
+provider = "Reliance Jio"
+confidence = "high"
+sources = ["https://www.peeringdb.com/asn/55836"]
+checked = "2026-11-29"
+notes = "PeeringDB: Reliance Jio Infocomm NLD Network, type Cable/DSL/ISP."
+
+[[networks]]
+asn = 21928
+class = "mobile"
+provider = "T-Mobile US"
+confidence = "high"
+sources = ["https://www.peeringdb.com/asn/21928"]
+checked = "2026-11-29"
+notes = "PeeringDB: T-Mobile USA, type Cable/DSL/ISP."
+
+[[networks]]
+asn = 6167
+class = "mobile"
+provider = "Verizon Wireless"
+confidence = "medium"
+sources = ["https://www.peeringdb.com/asn/6167"]
+checked = "2026-11-29"
+notes = "PeeringDB: Verizon Business AS6167. Verizon's wireless network (Cellco Partnership)."
+
+[[networks]]
+asn = 22394
+class = "mobile"
+provider = "Verizon Wireless"
+confidence = "high"
+sources = ["https://www.peeringdb.com/asn/22394"]
+checked = "2026-11-29"
+notes = "PeeringDB: CELLCO."
+

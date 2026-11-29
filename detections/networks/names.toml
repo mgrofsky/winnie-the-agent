@@ -1,0 +1,72 @@
+# Words that, found whole in the AS owner's name the [geoip] network database gives,
+# suggest a class when nothing more specific applies (agents/netclass.py). Low confidence:
+# an owner name is the registrant's own text. Matching is on whole words without case, so
+# "cloud" matches "Example Cloud Ltd" and never "Cloudflare".
+
+[[names]]
+keyword = "hosting"
+class = "hosting"
+
+[[names]]
+keyword = "datacenter"
+class = "hosting"
+
+[[names]]
+keyword = "datacentre"
+class = "hosting"
+
+[[names]]
+keyword = "data center"
+class = "hosting"
+
+[[names]]
+keyword = "data centre"
+class = "hosting"
+
+[[names]]
+keyword = "colocation"
+class = "hosting"
+
+[[names]]
+keyword = "dedicated"
+class = "hosting"
+
+[[names]]
+keyword = "vps"
+class = "hosting"
+
+[[names]]
+keyword = "servers"
+class = "hosting"
+
+[[names]]
+keyword = "cloud"
+class = "cloud"
+
+[[names]]
+keyword = "vpn"
+class = "vpn"
+
+[[names]]
+keyword = "proxy"
+class = "vpn"
+
+[[names]]
+keyword = "university"
+class = "education"
+
+[[names]]
+keyword = "college"
+class = "education"
+
+[[names]]
+keyword = "school"
+class = "education"
+
+[[names]]
+keyword = "mobile"
+class = "mobile"
+
+[[names]]
+keyword = "government"
+class = "government"

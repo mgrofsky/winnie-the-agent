@@ -18,6 +18,7 @@ import datetime
 import json
 import sys
 import uuid
+from typing import Optional
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -30,7 +31,7 @@ from agents.addresses import public_for_tests  # noqa: E402
 from agents.playbooks import Playbook  # noqa: E402
 from agents.respond import approve, queue_enforce_action, reject  # noqa: E402
 from agents.source_state import SourceState, new_entry  # noqa: E402
-from agents.triage import CredentialStats, GeoInfo, Ioc, TriageRecord  # noqa: E402
+from agents.triage import CredentialStats, GeoInfo, Ioc, NetClass, TriageRecord  # noqa: E402
 from agents.ui.api import ApiPaths  # noqa: E402
 from listeners.events import EventWriter  # noqa: E402
 
@@ -142,14 +143,38 @@ MAP_SERVICES = [("ssh", 22), ("http", 8080), ("telnet", 23), ("ftp", 21), ("redi
                 ("sip", 5060), ("mysql", 3306), ("smtp", 25)]
 
 
+# Network classes for the console lab: several kinds, and a hostile provider name that must
+# show as text.
+LAB_NETS = {
+    "198.51.100.7": NetClass(klass="cloud", provider="Example Cloud", basis="asn",
+                             source="asns.toml AS64500", confidence="high"),
+    "198.51.100.8": NetClass(klass="business", provider="Example Corp", basis="type_db",
+                             source="ent.mmdb user_type=business", confidence="medium"),
+    "203.0.113.14": NetClass(klass="scanner", provider="Example Measurement", basis="range",
+                             source="scanner-example.txt 203.0.113.14/32", confidence="medium"),
+    "198.51.100.20": NetClass(klass="isp", provider="Example Broadband", basis="asn",
+                              source="asns.toml AS64501", confidence="medium"),
+    "198.51.100.21": NetClass(klass="hosting", provider=SCRIPT, basis="name",
+                              source="names.toml keyword hosting", confidence="low"),
+    "203.0.113.10": NetClass(klass="vpn", provider="Example VPN", basis="type_db",
+                             source="anon.mmdb is_anonymous_vpn", confidence="medium"),
+    "203.0.113.11": NetClass(klass="tor", provider="Tor", basis="range",
+                             source="exit-addresses 203.0.113.11", confidence="high"),
+    "203.0.113.12": NetClass(klass="mobile", provider="Example Mobile", basis="asn",
+                             source="asns.toml AS64502", confidence="high"),
+    "203.0.113.13": NetClass(klass="unknown"),
+}
+
+
 class FakeGeo:
     """``GeoLookup``'s shape (``lookup``, ``point``, ``enabled``) over ``MAP_PLACES``."""
 
     enabled = True
     attribution = ""
 
-    def __init__(self, places: dict = MAP_PLACES) -> None:
+    def __init__(self, places: dict = MAP_PLACES, nets: Optional[dict] = None) -> None:
         self.places = places
+        self.nets = nets or {}     # address -> NetClass, for the network-class answers
 
     def __call__(self, address):
         return self.lookup(address)
@@ -159,7 +184,7 @@ class FakeGeo:
         if hit is None:
             return None
         return GeoInfo(country_code=hit[0], country=hit[1], city=hit[2], asn=64500,
-                       as_org="Example Hosting")
+                       as_org="Example Hosting", netclass=self.nets.get(address))
 
     def point(self, address):
         hit = self.places.get(address) if isinstance(address, str) else None

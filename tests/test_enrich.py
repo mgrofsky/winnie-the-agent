@@ -205,8 +205,10 @@ def test_no_section_or_no_paths_is_off(caplog):
     caplog.set_level(logging.INFO, logger="agents.enrich")
     geo = enrich.from_config(configparser.ConfigParser())
     assert not geo.enabled and geo("8.8.8.8") is None
-    assert [r.getMessage() for r in caplog.records] == \
-        ["IP lookup: off: no database path set in [geoip]"]
+    messages = [r.getMessage() for r in caplog.records]
+    assert len(messages) == 1
+    assert messages[0].startswith("IP lookup: off: no database path set in [geoip]; "
+                                  "network class on: asns.toml")
 
 
 def test_missing_package_is_off(tmp_path, monkeypatch, caplog):
