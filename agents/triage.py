@@ -1690,8 +1690,8 @@ def campaign_findings(c: Campaign, indicators: Optional[IndicatorSet],
     """The indicator matches (full client counter compared with the entries for the
     campaign's protocol, every kept request, each address, the source's confirmed host
     names) and behaviour matches of a campaign: rules over its requests and, with
-    ``ledger``, rules over its source's evidence across services in a window overlapping
-    the campaign's first and last event. Never raises: a failure is logged and matches
+    ``ledger``, rules over its source's evidence across services (stages and client
+    families) in a window overlapping the campaign's first and last event. Never raises: a failure is logged and matches
     nothing."""
     matched: list[IndicatorMatch] = []
     found: list[BehaviourMatch] = []
@@ -1705,6 +1705,7 @@ def campaign_findings(c: Campaign, indicators: Optional[IndicatorSet],
             found = rules.evaluate(c.requests)
             if ledger is not None:
                 found += rules.evaluate_chain(ledger, c.src_ip, c.first_seen, c.last_seen)
+                found += rules.evaluate_mix(ledger, c.src_ip, c.first_seen, c.last_seen)
     except Exception as exc:  # noqa: BLE001 - a rule bug must not stop triage
         log.error("findings for %s failed: %s", c.campaign_id, type(exc).__name__)
     return matched, found
@@ -1730,6 +1731,25 @@ def _stage_text(stages: list) -> str:
     return f"{_plural(len(stages), 'stage')}: {', '.join(parts)} UTC"
 
 
+def _family_text(families: list, count: int) -> str:
+    """One plain phrase for a client mix match's families, as in "3 client families: Go
+    net/http (http), Go SSH library (ssh), SIPVicious (sip)"."""
+    parts = [f"{f.name} ({', '.join(f.services) or 'unknown'})" for f in families]
+    more = count - len(families)
+    if more > 0:
+        parts.append(f"{more} more")
+    word = "client family" if count == 1 else "client families"
+    return f"{count} {word}: {', '.join(parts)}"
+
+
+def _match_text(b) -> str:
+    if b.stages:
+        return _stage_text(b.stages)
+    if b.families:
+        return _family_text(b.families, b.count)
+    return f"count {b.count}"
+
+
 def findings_lines(r: TriageRecord) -> list[str]:
     """Short lines for the record's behaviour and indicator matches. A behaviour on a
     record that also matched an indicator naming a framework is described as like that
@@ -1737,7 +1757,7 @@ def findings_lines(r: TriageRecord) -> list[str]:
     frameworks = sorted({m.framework for m in r.indicator_matches if m.framework})
     like = ", ".join(f"{f}-like" for f in frameworks)
     out = [f"{b.label}{f' ({like})' if like else ''}: {b.confidence} confidence, "
-           f"{_stage_text(b.stages) if b.stages else f'count {b.count}'}"
+           f"{_match_text(b)}"
            for b in r.behaviours]
     out += [f"indicator {m.label}: {m.confidence} confidence, {_plural(m.count, 'hit')}"
             for m in r.indicator_matches]
@@ -1827,11 +1847,12 @@ def run_triage(log_path: os.PathLike | str, reports_dir: os.PathLike | str, llm:
     no model call, even when the call cap is reached or the model is unavailable; those
     records count toward neither cap. The store is saved at the end (not on a dry run).
 
-    With a ``service_chain`` rule, every line read adds its source's stage evidence to the
-    ledger in the state directory (``chain_ledger.json``, ``agents.chain``), which is saved
-    before the cursor moves (not on a dry run); campaigns then wait at least the rule's
-    window past their hour, so the ledger holds the evidence after their last event when
-    they are evaluated. A ``ledger`` passed in is used in place of the stored one (the
+    With a ``service_chain`` or ``client_mix`` rule, every line read adds its source's
+    evidence to the ledger in the state directory (``chain_ledger.json``, ``agents.chain``),
+    which is saved before the cursor moves (not on a dry run); campaigns then wait at least
+    the rule's window past their hour, so the ledger holds the evidence after their last
+    event when they are evaluated. A ``client_mix`` rule also needs ``indicators``: the
+    families of each client string are the indicator entries it matches. A ``ledger`` passed in is used in place of the stored one (the
     read-only report passes an empty one without caps). ``on_record`` is called with each
     record (also on a dry run).
 
@@ -1844,13 +1865,16 @@ def run_triage(log_path: os.PathLike | str, reports_dir: os.PathLike | str, llm:
     reports_dir = Path(reports_dir)
     state = Path(state_dir) if state_dir else reports_dir / "state"
     cursor = Cursor(state / "triage_cursor.json")
-    chain_rules = rules.chain_rules() if isinstance(rules, RuleSet) else []
+    ledger_rules = (rules.chain_rules() + rules.mix_rules()) if isinstance(rules, RuleSet) \
+        else []
     ledger_path = state / LEDGER_FILE
-    if not chain_rules:
+    if not ledger_rules:
         ledger = None
     elif ledger is None:
         ledger = chain.load(ledger_path)
-    grace = max([CAMPAIGN_GRACE_MINUTES] + [-(-r.window_seconds // 60) for r in chain_rules])
+    if ledger is not None and indicators is not None and rules.mix_rules():
+        ledger.families = chain.ClientFamilies(indicators)
+    grace = max([CAMPAIGN_GRACE_MINUTES] + [-(-r.window_seconds // 60) for r in ledger_rules])
     before = Cursor.sample(log_path)              # the file this run is about to read
     parsed = parse_log(log_path, window_minutes=window_minutes,
                        start_offset=cursor.start_offset(log_path), ledger=ledger)

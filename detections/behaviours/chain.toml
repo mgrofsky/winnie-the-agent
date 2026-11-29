@@ -1,8 +1,9 @@
-# A behaviour rule across services: one source's sweep, enumeration, probing and
-# authentication evidence, from every trap and the SSH honeypot, inside one window.
-# Thresholds are set here; each count is exact up to 16 per minute. A match is shown on the
-# source's campaign records and can be used in a playbook condition. It never changes the
-# record's judgement, never reaches the blocklist and does not ask the model for a narrative.
+# Behaviour rules across services, over one source's evidence from every trap and the SSH
+# honeypot inside one window: its sweep, enumeration, probing and authentication stages, and
+# the known client families it presented. Thresholds are set here; each count is exact up
+# to 16 per minute. A match is shown on the source's campaign records and can be used in a
+# playbook condition. It never changes the record's judgement, never reaches the blocklist
+# and does not ask the model for a narrative.
 
 [[rules]]
 id = "cross-service-chain"
@@ -16,3 +17,14 @@ sweep_min_ports = 3
 enum_min_paths = 10
 probe_min_requests = 2
 auth_min_attempts = 3
+
+[[rules]]
+id = "client-family-mix"
+kind = "client_mix"
+label = "several known client families from one source: a hint, as one address can be shared by several clients"
+confidence = "low"
+description = "Three or more distinct client families inside ten minutes, each named by a tool or framework indicator that matched a user agent, SSH identification string or client value the source sent. A gateway, a proxy or a cloud function pool can put several clients behind one address."
+notes = "Research-scanner entries do not count: they name the measurement project that announces itself, not a client tool. The Go HTTP default (Go net/http) and the Go SSH default (Go SSH library) are two families, so one Go program speaking HTTP and SSH presents both."
+window_seconds = 600
+min_families = 3
+classes = ["framework", "tool"]

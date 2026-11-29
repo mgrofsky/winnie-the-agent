@@ -1,12 +1,18 @@
-"""Per-source stage evidence across services, for the ``service_chain`` behaviour rule.
+"""Per-source evidence across services, for the ``service_chain`` and ``client_mix``
+behaviour rules.
 
 Parsing the log (``agents.sessions.parse_log`` with a ``Ledger``) records, per source
-(``ip_key``: an IPv4 address or an IPv6 /64) and per minute, four kinds of evidence:
+(``ip_key``: an IPv4 address or an IPv6 /64) and per minute, these kinds of evidence:
 
 - ``sweep``: destination ports the source connected to, on any service;
 - ``enumeration``: distinct HTTP paths it requested (the path without the query);
 - ``probing``: HTTP requests carrying an injection or traversal marker (``MARKERS``);
-- ``authentication``: authentication attempts on any service.
+- ``authentication``: authentication attempts on any service;
+- ``client``: the known client families of the client strings it sent (an HTTP or SIP user
+  agent, an SSH identification string, another trap's client value), recorded only when
+  the ledger has a ``ClientFamilies`` index. A family is the tool or framework name of an
+  indicator entry that matched the string; each item is the family's short hash with the
+  service in its low four bits.
 
 Only events whose source is verified count: TCP, or UDP that completed a nonce round trip,
 the same test the campaign code uses. Every item is a short stable hash of the event's own
@@ -15,8 +21,14 @@ lines twice, in any order or split across runs, gives the same ledger. When a se
 it keeps its smallest values, which is again independent of order.
 
 Triage keeps the ledger in the state directory between runs and evaluates a record of a
-source against it: the rule matches when some window of ``window_seconds`` (whole minutes)
-that overlaps the record's span holds at least ``min_stages`` stages at their thresholds.
+source against it: ``service_chain`` matches when some window of ``window_seconds`` (whole
+minutes) that overlaps the record's span holds at least ``min_stages`` stages at their
+thresholds; ``client_mix`` when such a window holds at least ``min_families`` families of
+the rule's indicator classes.
+
+The stored file is version 1. Client evidence is kept under its own top-level ``clients``
+key (``{source: {minute: entry}}``, each minute also present in ``sources``), so a reader
+that knows only the four stages loads the rest of the file unchanged.
 """
 
 from __future__ import annotations
@@ -30,7 +42,7 @@ import logging
 import os
 import tempfile
 from pathlib import Path
-from typing import Optional
+from typing import Iterable, Optional
 from urllib.parse import unquote, unquote_plus
 
 log = logging.getLogger("agents.chain")
@@ -38,17 +50,24 @@ log = logging.getLogger("agents.chain")
 UTC = datetime.timezone.utc
 STAGES = ("sweep", "enumeration", "probing", "authentication")
 _KEY = {"sweep": "s", "enumeration": "e", "probing": "p", "authentication": "a"}
+CLIENT = "client"
+CLIENT_KEY = "c"
+_KEYS = {**_KEY, CLIENT: CLIENT_KEY}
 # Services, in a fixed order: a stage's services are stored as a bit mask over this tuple,
 # so new names are only ever appended.
 SERVICES = ("ssh", "sip", "ftp", "telnet", "postgres", "mysql", "mssql", "redis", "smtp",
             "http", "mllp", "s3")
 _BIT = {name: 1 << i for i, name in enumerate(SERVICES)}
+# A client item is a family's hash shifted left by FAMILY_SHIFT, with the service's index in
+# SERVICES (OTHER_SERVICE for any other) in the low bits, so SERVICES stays under 15 names.
+FAMILY_SHIFT = 4
+OTHER_SERVICE = (1 << FAMILY_SHIFT) - 1
 
-# Bounds. A slot is one minute of one source: per stage at most ITEMS_PER_SLOT items (port
-# numbers or 32-bit hashes), a service mask and the first and last second. Worst case per
-# slot is about 0.8 KB of JSON and about 4 KB of memory, so MAX_TOTAL_SLOTS caps the file
-# near 10 MB and memory near 50 MB; a source sending thousands of attempts a minute costs one
-# slot (at most 64 integers) per minute.
+# Bounds. A slot is one minute of one source: per evidence kind at most ITEMS_PER_SLOT items
+# (port numbers or hashes), a service mask and the first and last second. Worst case per
+# slot, with client evidence, is about 0.9 KB of JSON and about 4.3 KB of memory, so
+# MAX_TOTAL_SLOTS caps the file near 11 MB and memory near 52 MB; a source sending thousands
+# of attempts a minute costs one slot (at most 80 integers) per minute.
 SLOT_SECONDS = 60
 ITEMS_PER_SLOT = 16
 MAX_SLOTS_PER_SOURCE = 360            # six hours of minutes with activity
@@ -58,6 +77,8 @@ RETENTION_SECONDS = 6 * 3600          # more than the 120-minute SSH idle time p
 MAX_FILE_BYTES = 24 << 20
 HASH_BYTES = 4
 MAX_TEXT = 2048                       # characters of a path, query or body checked for markers
+CLIENT_MAX = 200                      # characters of a client string, as campaigns keep it
+FAMILY_CACHE_MAX = 4096               # client strings remembered per run, then started over
 
 # Lower-cased substrings, checked with ``in`` against the path, query and logged body before
 # and after one percent-decode. A coarse list: each is rare in ordinary requests.
@@ -122,6 +143,69 @@ def _iso(epoch: int) -> str:
     return datetime.datetime.fromtimestamp(epoch, UTC).isoformat()
 
 
+def family_key(name: str) -> str:
+    """A family name as families compare: trimmed and case-folded."""
+    return name.strip().casefold()
+
+
+def family_hash(name: str) -> int:
+    return short_hash("client-family", family_key(name))
+
+
+def family_item(fhash: int, service: str) -> int:
+    """The ledger item for a family seen on a service."""
+    index = SERVICES.index(service) if service in _BIT else OTHER_SERVICE
+    return (fhash << FAMILY_SHIFT) | index
+
+
+class ClientFamilies:
+    """The client families of an indicator set (``agents.indicators.IndicatorSet``): every
+    entry for a client string (``user_agent``, ``sip_user_agent``, ``ssh_client``,
+    ``client``) whose family is its framework name (an entry of class ``framework``) or its
+    tool name. Entries naming neither have no family. Two entries with the same name, after
+    trimming and case-folding, are one family. ``resolve`` remembers at most
+    FAMILY_CACHE_MAX strings and starts over when full."""
+
+    def __init__(self, indicators: object) -> None:
+        from agents.indicators import CLIENT_TYPES
+
+        self.entries: list[tuple[object, int]] = []
+        self.names: dict[int, str] = {}
+        self.classes: dict[int, set[str]] = {}
+        for ind in getattr(indicators, "entries", ()):
+            if ind.type not in CLIENT_TYPES and ind.type != "client":
+                continue
+            name = (ind.framework if ind.cls == "framework" and ind.framework else ind.tool)
+            name = name.strip()
+            if not name:
+                continue
+            fhash = family_hash(name)
+            self.names.setdefault(fhash, name)
+            self.classes.setdefault(fhash, set()).add(ind.cls)
+            self.entries.append((ind, fhash))
+        self._cache: dict[tuple[str, str], tuple[int, ...]] = {}
+
+    def allowed(self, classes: Iterable[str]) -> dict[int, str]:
+        """Family hash to name, for the families with an entry of one of ``classes``."""
+        want = set(classes)
+        return {h: self.names[h] for h, cls in self.classes.items() if cls & want}
+
+    def resolve(self, protocol: str, value: str) -> tuple[int, ...]:
+        """The family hashes of the entries for ``protocol`` that match ``value``."""
+        from agents.indicators import _for_protocol, _hit
+
+        key = (protocol, value)
+        found = self._cache.get(key)
+        if found is not None:
+            return found
+        found = tuple(sorted({h for ind, h in self.entries
+                              if _for_protocol(ind, protocol) and _hit(ind, value)}))
+        if len(self._cache) >= FAMILY_CACHE_MAX:
+            self._cache.clear()
+        self._cache[key] = found
+        return found
+
+
 def _add_item(items: list, item: int) -> None:
     """Insert into a sorted list that keeps the ITEMS_PER_SLOT smallest values."""
     i = bisect.bisect_left(items, item)
@@ -136,14 +220,17 @@ def _add_item(items: list, item: int) -> None:
 
 class Ledger:
     """The bounded per-source evidence: ``sources[key] = {"seen": epoch, "slots": {minute:
-    {stage key: [items, service mask, first second, last second]}}}``."""
+    {kind key: [items, service mask, first second, last second]}}}``."""
 
-    def __init__(self, bounded: bool = True) -> None:
+    def __init__(self, bounded: bool = True,
+                 families: Optional[ClientFamilies] = None) -> None:
         """``bounded=False`` lifts the source and slot caps while recording, for a read-only
-        pass over a whole log whose records are all evaluated after the last line."""
+        pass over a whole log whose records are all evaluated after the last line. With
+        ``families``, client strings add ``client`` evidence."""
         self.sources: dict[str, dict] = {}
         self.slots = 0
         self.bounded = bounded
+        self.families = families
 
     # ---- recording -----------------------------------------------------------------------
 
@@ -162,9 +249,9 @@ class Ledger:
         if slot is None:
             slot = src["slots"][minute] = {}
             self.slots += 1
-        entry = slot.get(_KEY[stage])
+        entry = slot.get(_KEYS[stage])
         if entry is None:
-            entry = slot[_KEY[stage]] = [[], 0, second, second]
+            entry = slot[_KEYS[stage]] = [[], 0, second, second]
         _add_item(entry[0], item)
         entry[1] |= _BIT.get(service, 0)
         entry[2] = min(entry[2], second)
@@ -188,6 +275,12 @@ class Ledger:
             self.add(ip, ts, "sweep", port, service)
         task = rec.get("task_name")
         stamp = rec.get("timestamp")
+        if self.families is not None and (protocol != "ssh"
+                                          or rec.get("message") == "SSH client version"):
+            client = rec.get("client")
+            if isinstance(client, str) and client:
+                for fhash in self.families.resolve(protocol, client[:CLIENT_MAX]):
+                    self.add(ip, ts, CLIENT, family_item(fhash, service), service)
         if protocol == "ssh":
             message = rec.get("message")
             if message in ("Authentication success", "Authentication failed"):
@@ -251,27 +344,58 @@ class Ledger:
         """The stages met in the earliest window with the most stages, among windows of
         ``window_seconds`` (whole minutes) overlapping [first, last]; None when no window
         holds ``min_stages``. Each stage: name, first and last time, count, services."""
-        key = source_key(src_ip)
-        src = self.sources.get(key) if key else None
-        if src is None or not src["slots"]:
-            return None
-        width = max(1, window_seconds // SLOT_SECONDS)
-        lo, hi = _epoch(first) // SLOT_SECONDS, _epoch(last) // SLOT_SECONDS
-        minutes = sorted(src["slots"])
-        # A window starting before its first slot with evidence holds no more than the one
-        # starting at that slot (or at the record's last minute), so only those are tried.
-        starts = sorted({m for m in minutes if lo - width + 1 <= m <= hi} | {hi})
         best: Optional[list[dict]] = None
-        for start in starts:
-            met = self._stages(src["slots"], minutes, start, start + width - 1, thresholds)
+        for slots, inside in self._windows(src_ip, first, last, window_seconds):
+            met = self._stages(slots, inside, thresholds)
             if best is None or len(met) > len(best):
                 best = met
         return best if best is not None and len(best) >= min_stages else None
 
+    def best_families(self, src_ip: str, first: datetime.datetime,
+                      last: datetime.datetime, window_seconds: int, allowed: dict[int, str],
+                      min_families: int) -> Optional[list[dict]]:
+        """The families in the earliest window with the most families of ``allowed`` (hash
+        to name), among windows as in ``best_window``; None when no window holds
+        ``min_families``. Each family: name and services, sorted by name."""
+        best: Optional[dict[int, int]] = None
+        for slots, inside in self._windows(src_ip, first, last, window_seconds):
+            seen: dict[int, int] = {}
+            for minute in inside:
+                entry = slots[minute].get(CLIENT_KEY)
+                for item in entry[0] if entry else ():
+                    fhash, index = item >> FAMILY_SHIFT, item & OTHER_SERVICE
+                    if fhash in allowed:
+                        seen[fhash] = seen.get(fhash, 0) | (
+                            1 << index if index < len(SERVICES) else 0)
+            if best is None or len(seen) > len(best):
+                best = seen
+        if best is None or len(best) < min_families:
+            return None
+        out = [{"name": allowed[h],
+                "services": [s for i, s in enumerate(SERVICES) if mask & (1 << i)]}
+               for h, mask in best.items()]
+        return sorted(out, key=lambda f: (family_key(f["name"]), f["name"]))
+
+    def _windows(self, src_ip: str, first: datetime.datetime, last: datetime.datetime,
+                 window_seconds: int):
+        """(slots, minutes with evidence inside) for each window of ``window_seconds`` (whole
+        minutes) overlapping [first, last] that can hold the most evidence. A window
+        starting before its first slot with evidence holds no more than the one starting at
+        that slot (or at the record's last minute), so only those are tried."""
+        key = source_key(src_ip)
+        src = self.sources.get(key) if key else None
+        if src is None or not src["slots"]:
+            return
+        width = max(1, window_seconds // SLOT_SECONDS)
+        lo, hi = _epoch(first) // SLOT_SECONDS, _epoch(last) // SLOT_SECONDS
+        minutes = sorted(src["slots"])
+        for start in sorted({m for m in minutes if lo - width + 1 <= m <= hi} | {hi}):
+            end = start + width - 1
+            yield src["slots"], minutes[bisect.bisect_left(minutes, start):
+                                        bisect.bisect_right(minutes, end)]
+
     @staticmethod
-    def _stages(slots: dict, minutes: list, start: int, end: int,
-                thresholds: dict[str, int]) -> list[dict]:
-        inside = minutes[bisect.bisect_left(minutes, start):bisect.bisect_right(minutes, end)]
+    def _stages(slots: dict, inside: list, thresholds: dict[str, int]) -> list[dict]:
         met = []
         for stage in STAGES:
             items: set[int] = set()
@@ -317,10 +441,22 @@ class Ledger:
         self.trim()
 
     def to_json(self) -> dict:
-        return {"version": 1, "sources": {
-            key: {"seen": src["seen"],
-                  "slots": {str(m): slot for m, slot in sorted(src["slots"].items())}}
-            for key, src in sorted(self.sources.items())}}
+        """The stored form. Client evidence goes under ``clients`` (only when there is
+        some), and its minutes stay in ``sources``, empty when they hold nothing else."""
+        sources, clients = {}, {}
+        for key, src in sorted(self.sources.items()):
+            slots, held = {}, {}
+            for m, slot in sorted(src["slots"].items()):
+                slots[str(m)] = {k: v for k, v in slot.items() if k != CLIENT_KEY}
+                if CLIENT_KEY in slot:
+                    held[str(m)] = slot[CLIENT_KEY]
+            sources[key] = {"seen": src["seen"], "slots": slots}
+            if held:
+                clients[key] = held
+        out: dict = {"version": 1, "sources": sources}
+        if clients:
+            out["clients"] = clients
+        return out
 
     @classmethod
     def from_json(cls, raw: object) -> "Ledger":
@@ -342,19 +478,38 @@ class Ledger:
                         or not set(slot) <= set(_KEY.values()):
                     raise ValueError("bad slot")
                 for entry in slot.values():
-                    if not (isinstance(entry, list) and len(entry) == 4
-                            and isinstance(entry[0], list) and len(entry[0]) <= ITEMS_PER_SLOT
-                            and all(_int(i) for i in entry[0]) and _int(entry[1])
-                            and _int(entry[2]) and _int(entry[3])
-                            and 0 <= entry[2] <= entry[3] < SLOT_SECONDS):
-                        raise ValueError("bad entry")
-                    entry[0] = sorted(set(entry[0]))
+                    _check_entry(entry)
                 slots[int(minute)] = slot
             out.sources[key] = {"seen": src["seen"], "slots": slots}
             out.slots += len(slots)
         if out.slots > MAX_TOTAL_SLOTS:
             raise ValueError("too many slots")
+        clients = raw.get("clients", {})
+        if not isinstance(clients, dict):
+            raise ValueError("bad clients")
+        for key, held in clients.items():
+            src = out.sources.get(key)
+            if src is None or not isinstance(held, dict):
+                raise ValueError("bad clients")
+            for minute, entry in held.items():
+                slot = src["slots"].get(int(minute)) if isinstance(minute, str) \
+                    and minute.isdigit() and len(minute) <= 10 else None
+                if slot is None:
+                    raise ValueError("bad clients")
+                _check_entry(entry)
+                slot[CLIENT_KEY] = entry
         return out
+
+
+def _check_entry(entry: object) -> None:
+    """Refuse an entry out of shape; sort and deduplicate its items."""
+    if not (isinstance(entry, list) and len(entry) == 4
+            and isinstance(entry[0], list) and len(entry[0]) <= ITEMS_PER_SLOT
+            and all(_int(i) for i in entry[0]) and _int(entry[1])
+            and _int(entry[2]) and _int(entry[3])
+            and 0 <= entry[2] <= entry[3] < SLOT_SECONDS):
+        raise ValueError("bad entry")
+    entry[0] = sorted(set(entry[0]))
 
 
 def _int(value: object) -> bool:

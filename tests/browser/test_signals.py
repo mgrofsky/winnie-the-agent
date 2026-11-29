@@ -1,9 +1,10 @@
 """Signals in Chromium: the chip row on Records, its filters in the route hash, the framework
 badge on a row, the map's framework ring entry and "only" toggle, and hostile labels shown as
-text."""
+text, and a client mix match's families listed as text."""
 
 from __future__ import annotations
 
+import datetime
 import json
 import re
 
@@ -305,3 +306,28 @@ def test_a_filtered_map_drops_a_source_whose_latest_record_changed_class(signed_
     assert asked and all("identity=tool" in u for u in asked)
     assert any("after=" in u for u in asked)
     assert seen.problems() == []
+
+
+def test_a_client_mix_match_lists_its_families_as_text(signed_in, lab):
+    from agents.behaviours import BehaviourMatch, ClientFamily
+
+    page, _ = signed_in
+    hostile = "<svg onload=\"window.__winnie_xss=1\">"
+    families = [ClientFamily(name=hostile, services=["http"]),
+                ClientFamily(name="Go SSH library", services=["ssh"]),
+                ClientFamily(name="SIPVicious", services=["sip"])]
+    match = BehaviourMatch(id="client-family-mix", kind="client_mix",
+                           label="several known client families from one source",
+                           confidence="low", count=4, families=families)
+    record = _record("campaign-http-203_0_113_41-mix", "campaign", "http", "203.0.113.41",
+                     lab.tree.now - datetime.timedelta(minutes=4), "BENIGN",
+                     behaviours=[match])
+    triage.write_record(record, lab.tree.reports)
+    page.goto(f"{lab.base_url}/#/records/{record.id}")
+    page.wait_for_load_state("networkidle")
+    item = page.locator("li").filter(has_text="several known client families")
+    expect(item.first).to_contain_text("low confidence · 4 client families")
+    listed = page.get_by_role("list", name="Client families").locator("li")
+    expect(listed).to_have_text([hostile + ": on http", "Go SSH library: on ssh",
+                                 "SIPVicious: on sip", "1 more"])
+    assert_nothing_injected(page)

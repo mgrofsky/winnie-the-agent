@@ -360,6 +360,15 @@ enumeration, injection or traversal probing, and authentication attempts on any 
 Its thresholds and the evidence it keeps are in
 [detections/README.md](../detections/README.md#behaviour-rules).
 
+`chain.toml` also adds `client-family-mix` (`client_mix`, low confidence): one source that,
+inside ten minutes, presents three or more known client families on any service, each named
+by a tool or framework indicator that matched a user agent, SSH identification string or
+client value it sent. For example, `sqlmap/1.8`, a nuclei user agent and `SSH-2.0-Go` from
+`203.0.113.41` inside ten minutes are three families (sqlmap, nuclei, Go SSH library). One
+address can be shared by several clients (a gateway, a proxy, a cloud function pool), so
+the label calls it a hint. Research-scanner entries do not count, and the Go HTTP default
+and the Go SSH default are two families.
+
 `artex.toml` holds the request data of one public tool, with each rule's `sources` linking
 the tool's file at a pinned commit:
 
@@ -383,8 +392,8 @@ label says another client could send them. The trap logs a HEAD request with met
 
 Scanners, uptime monitors and other clients share the `single-get-probes` shape, so it is
 labelled "probe shape" and a match of it alone does not ask the model for a narrative; the
-other five rules in `recon.toml` do. Matches of the `artex.toml` rules and
-`cross-service-chain` do not ask for one either.
+other five rules in `recon.toml` do. Matches of the `artex.toml` rules,
+`cross-service-chain` and `client-family-mix` do not ask for one either.
 
 The labels of the `recon.toml` rules say "agentic reconnaissance". On a record that also matched an
 indicator naming a framework, a behaviour is described as like it ("ARTEX-like"), never as

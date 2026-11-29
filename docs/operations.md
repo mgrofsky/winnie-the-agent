@@ -235,7 +235,7 @@ Everything runs without any model configured:
 | Event log | `frontend`: `/data/ssh_log.log` | no |
 | Quarantine | `frontend` | no, but capped per file, per source and in total |
 | Learned replies (attacker command text and model replies) | `frontend`: `/data/learned_replies.json` | capped at `[llm] learned_max_entries`; `python -m agents learned --clear` empties it |
-| Cross-service evidence for the `service_chain` rule (per source and minute: ports, path, probe and attempt hashes) | `agentdata`: `/agents/state/chain_ledger.json` | yes: six hours, at most 6,000 sources and 12,000 source-minutes; an unreadable or oversized file starts empty |
+| Cross-service evidence for the `service_chain` and `client_mix` rules (per source and minute: ports, path, probe and attempt hashes, client family hashes) | `agentdata`: `/agents/state/chain_ledger.json` | yes: six hours, at most 6,000 sources and 12,000 source-minutes; an unreadable or oversized file starts empty |
 | Stored triage analyses (attacker command templates and model answers) | `agentdata`: `/agents/state/triage_analyses.json` | capped at `[agents] analysis_reuse_max_entries` (5,000); entries expire after `analysis_reuse_days` (30); `python -m agents analyses --clear` empties it |
 | Triage session and campaign records | `agentdata`: `/agents/reports/sessions/`, `/agents/reports/campaigns/` | yes, after `[agents] record_retention_days` (90) |
 | Digests | `agentdata`: `/agents/reports/daily/` | no |
