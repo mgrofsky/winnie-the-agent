@@ -574,6 +574,19 @@ stale_hours = 48
 # one; DB-IP Lite (CC BY 4.0) asks for "IP Geolocation by DB-IP" with a link to db-ip.com.
 #attribution = IP Geolocation by DB-IP (db-ip.com)
 
+# What kind of network each source address is on (cloud, hosting, VPN, Tor exit, residential
+# ISP, mobile, research scanner, ...), decided offline: no web lookup, no DNS. On by default
+# with the shipped AS number list (detections/networks/), which needs the [geoip] asn_db.
+# Optional, operator-supplied: a directory of range files (cloud range lists, the Tor exit
+# list, plain lists with a class) and a MaxMind-format file with type fields. See
+# docs/operations.md, "What kind of network".
+#[netclass]
+#enabled = true
+#path =                       ; AS number and name files; empty = detections/networks
+#ranges = /geoip/ranges       ; absolute; a directory of range files or one file
+#type_db = /geoip/GeoIP2-Anonymous-IP.mmdb
+#names = true                 ; words in the AS owner's name, low confidence
+
 # Optional reverse DNS of each triage record's source address (python -m agents triage; also
 # run-all). One PTR query through the system resolver, then a forward lookup of the name;
 # the name is kept only when the forward answer holds the same address. The name is shown

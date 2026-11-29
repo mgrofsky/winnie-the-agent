@@ -1,5 +1,5 @@
 """CLI: python -m agents {triage,respond,digest,tune,detect,ship,run-all,queue,approve,reject,unblock,
-enforce,playbooks,ui,stix,learned,analyses,behaviours}.
+enforce,playbooks,ui,stix,learned,analyses,behaviours,netclass}.
 
 Directories:
 - ``--data-dir``: the front-ends' data directory (log, sensor seed). Only read here, except
@@ -336,6 +336,22 @@ def _analyses_store(cp: ConfigParser, state: Path, llm):
                                   reuse.max_entries)
 
 
+def _netclass(cp: ConfigParser, validate: bool = False) -> dict:
+    """``netclass``: the network-class data and range files ``[netclass]`` names, what
+    loaded from each, and the files or entries refused. Reads only; with ``--validate`` a
+    refused file is an error."""
+    from agents.netclass import ConfigError, NetSettings, check
+
+    try:
+        settings = NetSettings.from_config(cp)
+    except ConfigError as exc:
+        return {"error": str(exc)}
+    out = check(settings)
+    if validate and out["errors"]:
+        out["error"] = f"{len(out['errors'])} file(s) or entries refused"
+    return out
+
+
 def _run(argv=None, rotation: Optional[dict] = None) -> dict:
     """Parse args and run the requested agents. Returns a summary dict (also used by tests).
     ``rotation``, when given, is filled with what ``log_rotation_status`` needs."""
@@ -343,7 +359,7 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
     parser.add_argument("command", choices=["triage", "respond", "digest", "tune", "detect",
                                             "ship", "run-all", "queue", "approve", "reject", "unblock",
                                             "enforce", "playbooks", "ui", "stix", "learned",
-                                            "analyses", "behaviours"])
+                                            "analyses", "behaviours", "netclass"])
     parser.add_argument("target", nargs="?", help="approval id for approve / reject; address "
                                                   "or network for unblock; address for enforce")
     parser.add_argument("--log", help="honeypot JSON-lines log (default: [honeypot] log_file)")
@@ -388,7 +404,8 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
     parser.add_argument("--forget", default=None, metavar="ID",
                         help="learned, analyses: drop one entry")
     parser.add_argument("--clear", action="store_true", help="learned, analyses: drop every entry")
-    parser.add_argument("--validate", action="store_true", help="playbooks: validate all files")
+    parser.add_argument("--validate", action="store_true",
+                        help="playbooks, netclass: validate all files")
     parser.add_argument("--sample", type=int, default=5, metavar="N",
                         help="behaviours: record ids listed per identity class (default 5)")
     parser.add_argument("--rdns", action="store_true",
@@ -456,6 +473,9 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
     if args.command == "behaviours":
         results["behaviours"] = _behaviours(cp, log_path, sample=args.sample,
                                             use_rdns=args.rdns)
+        return results
+    if args.command == "netclass":
+        results["netclass"] = _netclass(cp, validate=args.validate)
         return results
     if args.command == "playbooks":
         from agents.playbooks import load_playbooks, tier_of

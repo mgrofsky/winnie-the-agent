@@ -32,7 +32,7 @@ for entry in (ROOT, TESTS):
     if str(entry) not in sys.path:
         sys.path.insert(0, str(entry))
 
-from ui_fixture import FakeGeo, Tree, build_tree  # noqa: E402
+from ui_fixture import LAB_NETS, FakeGeo, Tree, build_tree  # noqa: E402
 
 from agents.addresses import public_for_tests  # noqa: E402
 from agents.ui.api import Api  # noqa: E402
@@ -72,7 +72,7 @@ def start(root: Path | str, port: int = 0, token: str = "",
     try:
         tree = build_tree(root, now)
         token = token or secrets.token_urlsafe(32)
-        api = Api(tree.api_paths(), cache_seconds=0, operator=OPERATOR, geo=FakeGeo(),
+        api = Api(tree.api_paths(), cache_seconds=0, operator=OPERATOR, geo=FakeGeo(nets=LAB_NETS),
                   sensor="fixture", map_home=(40.7, -74.0), map_label="Lab sensor")
         server = build_server(UiSettings(bind="127.0.0.1", port=port, token=token,
                                          actions=True, operator=OPERATOR), api)

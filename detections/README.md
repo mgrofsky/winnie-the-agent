@@ -94,8 +94,11 @@ file that does not validate is left out whole and logged. Shipped files:
 - `ssh-clients.toml`: the SSH identification strings of Go `x/crypto/ssh` (also zgrab2's
   default), libssh, libssh2, Paramiko, AsyncSSH, JSch and Nmap's host-key script, class
   `tool`. Most are libraries used by ordinary software too: a match names the library.
-- `research-scanners.toml`: Censys's published user agent and driftnet.io's
-  `internet-measurement.com` host names, class `research`.
+- `research-scanners.toml`: Censys's published user agent, driftnet.io's
+  `internet-measurement.com` host names and the Internet Census Group's
+  `internet-census.org` host names (each from the operator's page), and two user agents
+  a SANS Internet Storm Center diary recorded from Net Systems Research and ipip.net (low
+  confidence, a third party's log), class `research`.
 
 Every shipped entry cites the tool's source at a release tag or commit, or the operator's
 own page.
@@ -104,11 +107,34 @@ Each record also gets one identity built from its matches, the first that applie
 order: `chain` (a `service_chain` behaviour), `probe` (a `single_probe` behaviour),
 `behaviour` (any other behaviour rule), `framework` (an indicator naming a framework),
 `tool` (an indicator of class `tool` with a `tool` name), `research` (an indicator of
-class `research`), else `unidentified`. The label comes from the match: the framework name
+class `research`, or else a source in a research scanner's published network: network
+class `scanner`, below), else `unidentified`. The label comes from the match: the framework name
 with "-like", the entry's `tool`, or the rule label up to its first colon. A `tool` entry
 without a `tool` name, such as a reconnaissance path, stays in the findings and gives no
 identity. See [operations.md](../docs/operations.md#what-this-is). Client strings are trivially changed, so client entries are low confidence. Add
 your own entries, including addresses, in another file.
+
+## Network classes
+
+`detections/networks/*.toml` say what kind of network a source address is on (cloud,
+hosting, VPN, Tor exit, content network, residential ISP, mobile carrier, business,
+education, government, research scanner, or unknown). Triage stores the class with the
+source's place and the console shows it; it is decided offline and never changes a
+record's judgement or reaches the blocklist. `[netclass] path` points at other files.
+How the class is decided, the optional range files and database type fields, and the
+precedence are in [operations.md](../docs/operations.md#what-kind-of-network).
+
+- `asns.toml`: `[[networks]]` entries of `asn`, `class`, `provider` (up to 64 characters),
+  `confidence`, `sources` (https pages that state who runs the AS), `checked` (the day
+  the source was read) and `notes`. The shipped file has 77 AS numbers: 15 cloud, 23
+  hosting, 8 content network, 3 research scanner (Censys), 1 VPN (Proton), 20 residential
+  ISP and 7 mobile, each checked against its PeeringDB or registry record, and the Censys
+  ones against Censys's own page. An AS number repeated across files keeps the first.
+- `names.toml`: `[[names]]` entries of `keyword` (lower-case words) and `class`, matched
+  as whole words in the AS owner's name, low confidence.
+
+Check them with `python -m agents netclass --validate`. A file that does not validate is
+left out whole and logged.
 
 ## Behaviour rules
 

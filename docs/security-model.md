@@ -60,7 +60,10 @@ this with a host firewall as well (see [operations.md](operations.md#egress-cont
 The optional `[geoip]` lookup (country, city and network owner of a source address) reads
 `.mmdb` files on disk and makes no network call: no web lookup and no DNS, so it adds no
 egress and tells no third party which addresses touched the sensor. Reverse DNS is a
-separate switch, `[rdns]`, off by default (see the outbound list below). The files are
+separate switch, `[rdns]`, off by default (see the outbound list below). The network
+class (`[netclass]`: cloud, hosting, VPN, Tor exit, ...) is decided the same way, from the
+shipped AS number list and files the operator puts on disk, and is display only: it never
+changes a judgement or reaches a blocklist. The files are
 third-party content and are treated as data: names are stripped of control and format characters and clipped, the country code must be two capital letters
 and the AS number a 32-bit integer or they are dropped, the console shows them only as
 text nodes, and the digest puts them in code spans. A missing, corrupt or replaced file

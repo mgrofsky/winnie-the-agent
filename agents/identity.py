@@ -10,7 +10,9 @@ The first class that applies wins, in this order:
    "Agentic reconnaissance").
 4. ``framework``: an indicator of class ``framework`` ("ARTEX-like").
 5. ``tool``: an indicator of class ``tool`` with a tool name ("sqlmap", "Go SSH library").
-6. ``research``: an indicator of class ``research`` ("Censys research scanner").
+6. ``research``: an indicator of class ``research`` ("Censys research scanner"), or else a
+   source address in a research scanner's published network (network class ``scanner``,
+   ``agents.netclass``: the operator's AS numbers or range list), named by its provider.
 7. ``unidentified``: none of these.
 
 Within a class the strongest match decides: highest confidence, then highest count, then
@@ -60,10 +62,11 @@ def _clip(text: str) -> str:
 
 
 def identity(behaviours: Iterable, indicator_matches: Iterable,
-             kinds: Optional[Mapping[str, str]] = None) -> dict:
+             kinds: Optional[Mapping[str, str]] = None, netclass=None) -> dict:
     """``{"class": ..., "label": ...}`` for a record's ``behaviours`` and
-    ``indicator_matches``. ``kinds`` maps rule ids to kinds for matches written before
-    matches carried their kind. Never raises on well-formed matches."""
+    ``indicator_matches``, and its source's network class (``netclass``, a
+    ``triage.NetClass`` or None). ``kinds`` maps rule ids to kinds for matches written
+    before matches carried their kind. Never raises on well-formed matches."""
     behaviours = list(behaviours)
     matches = list(indicator_matches)
     frameworks = [m for m in matches if _cls(m) == "framework" and m.framework]
@@ -90,9 +93,14 @@ def identity(behaviours: Iterable, indicator_matches: Iterable,
     if research:
         name = getattr(_strongest(research), "tool", "") or "Internet-measurement"
         return {"class": "research", "label": _clip(f"{name} research scanner")}
+    if getattr(netclass, "klass", None) == "scanner":
+        name = getattr(netclass, "provider", "") or "Internet-measurement"
+        return {"class": "research", "label": _clip(f"{name} research scanner")}
     return dict(UNIDENTIFIED)
 
 
 def of_record(record, kinds: Optional[Mapping[str, str]] = None) -> dict:
     """The identity of a ``TriageRecord``."""
-    return identity(record.behaviours, record.indicator_matches, kinds)
+    geo = getattr(record, "src_geo", None)
+    return identity(record.behaviours, record.indicator_matches, kinds,
+                    getattr(geo, "netclass", None))

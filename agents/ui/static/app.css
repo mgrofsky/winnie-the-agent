@@ -1187,6 +1187,35 @@ td .badge.fw { margin-inline-start: var(--s2); }
 .identity { color: var(--text-muted); font-size: 0.85em; white-space: nowrap; }
 .identity-line { font-weight: 600; }
 .chip-id[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+/* What kind of network a source is on: a glyph (its shape names the class) and a short
+   label. The colour repeats the class and is never the only cue. */
+.net {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--s2);
+  padding: 0 var(--s2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--text-muted);
+  font-size: 0.85em;
+  white-space: nowrap;
+}
+.net-icon { font-family: var(--font-ui); font-size: 1.25em; line-height: 1; color: var(--net, var(--text-muted)); }
+.net-provider { color: var(--text-faint); white-space: normal; }
+.net-cloud { --net: #8fc8ff; }
+.net-hosting { --net: #c9a7ff; }
+.net-vpn { --net: #ffd469; }
+.net-tor { --net: #ff958f; }
+.net-cdn { --net: #7fe0d4; }
+.net-isp { --net: #8be0a4; }
+.net-mobile { --net: #b8e07f; }
+.net-business { --net: #ffba93; }
+.net-education { --net: #f0b8e0; }
+.net-government { --net: #d5c6d8; }
+.net-scanner { --net: #a0d8ff; }
+.net-unknown { --net: var(--text-faint); border-style: dashed; }
+.chip-net[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.map-row-where .net { margin-inline-start: var(--s2); }
 
 .filters {
   display: flex;

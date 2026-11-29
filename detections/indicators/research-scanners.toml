@@ -30,3 +30,42 @@ confidence = "medium"
 sources = ["https://internet-measurement.com/"]
 reported = "2026-11-28"
 notes = "driftnet.io states that internet-measurement.com is used to discover and measure exposed services and that its traffic comes from that domain and its published address ranges. Matched only on a forward-confirmed reverse-DNS name, which the domain's owner controls."
+
+[[indicators]]
+id = "research-rdns-internet-census"
+type = "rdns"
+match = "suffix"
+value = "internet-census.org"
+class = "research"
+label = "Research scanner: Internet Census Group (internet-census.org host name)"
+tool = "Internet Census Group"
+confidence = "medium"
+sources = ["https://www.internet-census.org/home.html"]
+reported = "2026-11-29"
+notes = "The Internet Census Group says to confirm its scanners by a reverse-DNS lookup that ends in internet-census.org (its example is sh-chi-us-gp1-wk101.internet-census.org) followed by a forward lookup that returns the same address. Matched only on a forward-confirmed reverse-DNS name."
+
+[[indicators]]
+id = "research-ua-netsystemsresearch"
+type = "user_agent"
+match = "prefix"
+value = "NetSystemsResearch studies"
+class = "research"
+label = "Research scanner: Net Systems Research (user agent seen by SANS ISC)"
+tool = "Net Systems Research"
+confidence = "low"
+sources = ["https://isc.sans.edu/diary/27400"]
+reported = "2026-11-29"
+notes = "Source is a third party's log, not the operator: a SANS Internet Storm Center diary shows the user agent 'NetSystemsResearch studies the availability of various services across the internet. Our website is netsystemsresearch.com'. Anyone can send the same string."
+
+[[indicators]]
+id = "research-ua-ipip-banner"
+type = "user_agent"
+match = "prefix"
+value = "HTTP Banner Detection (https://security.ipip.net)"
+class = "research"
+label = "Research scanner: ipip.net (user agent seen by SANS ISC)"
+tool = "ipip.net"
+confidence = "low"
+sources = ["https://isc.sans.edu/diary/27400"]
+reported = "2026-11-29"
+notes = "Source is a third party's log, not the operator: a SANS Internet Storm Center diary shows the user agent 'HTTP Banner Detection (https://security.ipip.net)'. Anyone can send the same string."

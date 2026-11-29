@@ -23,7 +23,7 @@ from collections import Counter
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Annotated, Callable, Iterable, Mapping, Optional
+from typing import Annotated, Callable, Iterable, Literal, Mapping, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
@@ -153,6 +153,56 @@ GEO_SHORT_MAX = 160
 DAY_PATTERN = r"^(\d{4}-\d{2}-\d{2})?$"
 
 
+# What kind of network a source address is on (``agents.netclass``), decided offline from
+# data files. A fact about where the traffic comes from, shown beside the place; it never
+# changes a judgement or reaches a blocklist.
+NETCLASS_CLASSES = ("cloud", "hosting", "vpn", "tor", "cdn", "isp", "mobile", "business",
+                    "education", "government", "scanner", "unknown")
+NETCLASS_LABELS = {"cloud": "Cloud provider", "hosting": "Hosting / data centre",
+                   "vpn": "VPN or proxy", "tor": "Tor exit", "cdn": "Content network",
+                   "isp": "Residential ISP", "mobile": "Mobile carrier",
+                   "business": "Business", "education": "Education / research",
+                   "government": "Government", "scanner": "Research scanner",
+                   "unknown": "Unknown"}
+NETCLASS_PROVIDER_MAX = 64
+NETCLASS_SOURCE_MAX = 120
+NetClassName = Literal["cloud", "hosting", "vpn", "tor", "cdn", "isp", "mobile", "business",
+                       "education", "government", "scanner", "unknown"]
+
+
+class NetClass(BaseModel):
+    """One network class: the class, the named provider when known, how it was decided
+    (``basis``: an operator range file, a database type field, the AS number file, a word
+    in the AS owner's name, or nothing matched), which file and entry (``source``) and a
+    confidence."""
+    model_config = ConfigDict(extra="forbid", validate_by_name=True, validate_by_alias=True,
+                              serialize_by_alias=True)
+    klass: NetClassName = Field(alias="class")
+    provider: str = Field(default="", max_length=NETCLASS_PROVIDER_MAX)
+    basis: Literal["range", "type_db", "asn", "name", "none"] = "none"
+    source: str = Field(default="", max_length=NETCLASS_SOURCE_MAX,
+                        pattern=r"^[\x20-\x7e]*$")
+    confidence: Literal["low", "medium", "high"] = "low"
+
+    @field_validator("provider")
+    @classmethod
+    def _provider(cls, v: str) -> str:
+        if any(not c.isprintable() for c in v):
+            raise ValueError("provider has a control or format character")
+        return v
+
+    @property
+    def label(self) -> str:
+        return NETCLASS_LABELS[self.klass]
+
+
+def netclass_short(n: Optional[NetClass]) -> str:
+    """``Cloud provider (Amazon Web Services)``, ``Unknown``, or empty."""
+    if n is None:
+        return ""
+    return f"{n.label} ({n.provider})" if n.provider else n.label
+
+
 class GeoInfo(Strict):
     # A non-global address (private, loopback, ...) is labelled here without a lookup.
     note: str = Field(default="", max_length=GEO_NOTE_MAX)
@@ -167,11 +217,15 @@ class GeoInfo(Strict):
     network_built: str = Field(default="", pattern=DAY_PATTERN)
     # The source's forward-confirmed reverse-DNS name (``agents.rdns``), when looked up.
     rdns: Optional[str] = Field(default=None, max_length=253)
+    # What kind of network the address is on (``NetClass``); absent with the classifier
+    # off, for a non-global address, and on records written before it existed.
+    netclass: Optional[NetClass] = None
 
     @property
     def empty(self) -> bool:
         return not (self.note or self.country_code or self.country or self.region
-                    or self.city or self.asn is not None or self.as_org or self.rdns)
+                    or self.city or self.asn is not None or self.as_org or self.rdns
+                    or self.netclass is not None)
 
 
 def geo_short(g: Optional[GeoInfo]) -> str:
@@ -194,8 +248,8 @@ def geo_view(g: Optional[GeoInfo]) -> Optional[dict]:
     """What a reader shows: the short form, the country code and the stored fields."""
     if g is None or g.empty:
         return None
-    return {"short": geo_short(g), **g.model_dump(mode="json", exclude={"rdns"}
-                                                   if g.rdns is None else None)}
+    skip = {k for k in ("rdns", "netclass") if getattr(g, k) is None}
+    return {"short": geo_short(g), **g.model_dump(mode="json", exclude=skip or None)}
 
 
 # ---- what Shodan InternetDB knows about a source address -----------------------------------
@@ -950,6 +1004,9 @@ def record_facts(r: TriageRecord) -> dict[str, list[str]]:
     else:
         place = geo_short(r.src_geo)
         who.append(f"{r.src_ip} · {place}" if place else r.src_ip)
+        net = r.src_geo.netclass if r.src_geo is not None else None
+        if net is not None and net.klass != "unknown":
+            who.append(f"network: {netclass_short(net)}")
         if r.unverified_source:
             who.append("address unverified")
     if r.src_address_count > 1:
@@ -1522,12 +1579,13 @@ def _safe_filename(record_id: str) -> str:
 def write_record(record: TriageRecord, reports_dir: Path) -> Path:
     sub = "sessions" if record.kind == "session" else "campaigns"
     path = reports_dir / sub / f"{_safe_filename(record.id)}.json"
-    # Without a lookup the file is exactly as before; rdns is left out until it is set.
+    # Without a lookup the file is exactly as before; rdns and netclass are left out until
+    # they are set.
     exclude: dict = {}
     if record.src_geo is None:
         exclude["src_geo"] = True
-    elif record.src_geo.rdns is None:
-        exclude["src_geo"] = {"rdns"}
+    elif unset := {k for k in ("rdns", "netclass") if getattr(record.src_geo, k) is None}:
+        exclude["src_geo"] = unset
     if record.src_shodan is None:
         exclude["src_shodan"] = True
     if not record.sites:
@@ -1541,8 +1599,11 @@ GeoLookupFn = Callable[[str], Optional[GeoInfo]]
 
 def with_geo(record: TriageRecord, geo: Optional[GeoLookupFn]) -> TriageRecord:
     """``record`` with ``src_geo`` filled from ``geo`` when it has none and the lookup
-    answers (the aggregated unverified record has no one address). Never raises."""
-    if geo is None or record.src_geo is not None or record.src_ip == UNVERIFIED_SOURCE:
+    answers (the aggregated unverified record has no one address), or with its stored
+    ``src_geo`` given a network class when it was written without one. Never raises."""
+    stored = record.src_geo
+    if geo is None or record.src_ip == UNVERIFIED_SOURCE or \
+            (stored is not None and (stored.netclass is not None or stored.note)):
         return record
     try:
         found = geo(record.src_ip)
@@ -1550,6 +1611,11 @@ def with_geo(record: TriageRecord, geo: Optional[GeoLookupFn]) -> TriageRecord:
         found = None
     if found is None or found.empty:
         return record
+    if stored is not None:
+        if found.netclass is None:
+            return record
+        return record.model_copy(update={"src_geo": stored.model_copy(
+            update={"netclass": found.netclass})})
     return record.model_copy(update={"src_geo": found})
 
 
