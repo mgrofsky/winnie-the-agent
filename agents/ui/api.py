@@ -925,6 +925,9 @@ class Api:
     # the sensor. Without a position it is drawn at ``MAP_HOME_DEFAULT``.
     map_home: Optional[tuple[float, float]] = None
     map_label: str = ""
+    # Each configured behaviour rule's kind by id, for matches written before they carried
+    # their kind; without it the rule files under ``detections`` are read.
+    rule_kinds: Optional[dict] = None
 
     def __post_init__(self) -> None:
         self._sightings = SightingsReader(self.sightings.file(self.paths.state), self.sightings)
@@ -947,7 +950,8 @@ class Api:
         self._alarm_lock = threading.Lock()
         self._alarm: tuple[float, object] = (float("-inf"), None)
         self._judged: tuple[object, dict, dict, dict] = (None, {}, {}, {})
-        self._rule_kinds = _rule_kinds(p.detections / "behaviours")
+        self._rule_kinds = dict(self.rule_kinds) if self.rule_kinds \
+            else _rule_kinds(p.detections / "behaviours")
         self._routes: list[tuple[re.Pattern, Callable]] = [
             (re.compile(r"overview"), self.overview),
             (re.compile(r"records"), self.records),

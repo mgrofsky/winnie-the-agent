@@ -189,7 +189,7 @@ def _ui(args, cp: ConfigParser, base: Path, *, data_dir: Path, reports: Path, st
               connectors=lambda: runtime.respond_connectors(cp, state),
               sensor=sensor_label(cp), sightings=sightings, geo=geo,
               shodan=internetdb_reader(cp, state), indicators=indicators_from_config(cp),
-              map_home=map_home, map_label=map_label)
+              map_home=map_home, map_label=map_label, rule_kinds=_rule_kinds(cp))
     try:
         serve(settings, api)
     except (ValueError, OSError) as exc:

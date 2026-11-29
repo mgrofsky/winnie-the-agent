@@ -1041,3 +1041,22 @@ def test_the_record_page_and_findings_carry_the_identity(api, tree, signals):
     plain = ok(api, f"/api/records/{tree.ids['session_a']}")
     assert plain["identity"] == {"class": "unidentified", "label": "Unidentified"}
     assert "findings" not in plain
+
+
+def test_configured_rule_kinds_name_an_old_match_of_a_custom_rule(tree):
+    from agents.behaviours import BehaviourMatch
+
+    at = tree.now - datetime.timedelta(minutes=5)
+    old = BehaviourMatch(id="my-probe-rule", label="probe shape: custom", confidence="low",
+                         count=3)                       # written before matches had a kind
+    record = ui_fixture._record("campaign-http-203_0_113_82-old", "campaign", "http",
+                                "203.0.113.82", at, "BENIGN", behaviours=[old])
+    triage.write_record(record, tree.reports)
+    shipped = Api(tree.api_paths(), cache_seconds=0)
+    assert ok(shipped, f"/api/records/{record.id}")["identity"]["class"] == "behaviour"
+    configured = Api(tree.api_paths(), cache_seconds=0,
+                     rule_kinds={"my-probe-rule": "single_probe"})
+    assert ok(configured, f"/api/records/{record.id}")["identity"] == {
+        "class": "probe", "label": "Single-GET prober"}
+    assert [i["id"] for i in ok(configured, "/api/records", identity="probe")["items"]] == [
+        record.id]
