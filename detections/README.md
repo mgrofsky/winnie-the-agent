@@ -62,8 +62,10 @@ Matching is plain string comparison; no regular expression is built from these f
 file that does not validate is left out whole and logged. `agentic-frameworks.toml` ships
 the ARTEX user agents `artex-enrich/` and `norma/` (medium) and `ReconProbe/1.0` (low), and
 low-confidence paths and queries one report listed from the same activity. Those carry no
-framework, since any scanner may request them. User agents are trivially changed. Add your
-own entries, including addresses, in another file.
+framework, since any scanner may request them. `scanner-tooling.toml` ships the fixed user
+agents of Nmap's scripting engine, Hydra, sqlmap, ffuf, httpx and older nuclei releases,
+each low confidence with no framework: a match says "scanner tooling". User agents are
+trivially changed. Add your own entries, including addresses, in another file.
 
 ## Behaviour rules
 

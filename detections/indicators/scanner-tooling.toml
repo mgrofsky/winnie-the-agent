@@ -1,0 +1,82 @@
+# User agents that common scanner tools send unless told otherwise, with where each is set.
+#
+# These carry no framework: a match says "scanner tooling", not who is running it. Each one
+# is shared by anyone running the tool and is changed with one option, so every entry is
+# low confidence. A match is shown on the triage record and can be used in a playbook
+# condition; it never changes the record's judgement or reaches the blocklist.
+
+[[indicators]]
+id = "scanner-ua-nmap-nse"
+type = "user_agent"
+match = "exact"
+value = "Mozilla/5.0 (compatible; Nmap Scripting Engine; https://nmap.org/book/nse.html)"
+label = "Scanner tooling: Nmap Scripting Engine HTTP library"
+confidence = "low"
+sources = ["https://github.com/nmap/nmap/blob/v7.992/nselib/http.lua#L160"]
+reported = "2026-11-28"
+notes = "The NSE http library sets this user agent unless the http.useragent script argument is given; individual scripts can set their own. Trivially changed and shared by anyone running Nmap scripts."
+
+[[indicators]]
+id = "scanner-ua-hydra"
+type = "user_agent"
+match = "contains"
+value = "(Hydra"
+label = "Scanner tooling: THC Hydra HTTP modules"
+confidence = "low"
+sources = [
+    "https://github.com/vanhauser-thc/thc-hydra/blob/v9.9/hydra-http.c#L110",
+    "https://github.com/vanhauser-thc/thc-hydra/blob/v9.9/hydra-http-form.c#L1649-L1685",
+]
+reported = "2026-11-28"
+notes = "hydra-http.c sends Mozilla/4.0 (Hydra); hydra-http-form.c sends Mozilla/5.0 (Hydra), Mozilla/5.0 (Hydra Proxy) and Mozilla 5.0 (Hydra Proxy Auth). This entry matches all four. Trivially changed with a custom header and shared by anyone running Hydra."
+
+[[indicators]]
+id = "scanner-ua-sqlmap"
+type = "user_agent"
+match = "prefix"
+value = "sqlmap/"
+label = "Scanner tooling: sqlmap"
+confidence = "low"
+sources = ["https://github.com/sqlmapproject/sqlmap/blob/1.10/lib/core/settings.py#L22-L28"]
+reported = "2026-11-28"
+notes = "sqlmap sends sqlmap/<version>#<stable or dev> (https://sqlmap.org) by default (VERSION_STRING, DEFAULT_USER_AGENT). --random-agent and --user-agent change it. Shared by anyone running sqlmap."
+
+[[indicators]]
+id = "scanner-ua-ffuf"
+type = "user_agent"
+match = "prefix"
+value = "Fuzz Faster U Fool"
+label = "Scanner tooling: ffuf"
+confidence = "low"
+sources = ["https://github.com/ffuf/ffuf/blob/v2.3.0/pkg/runner/simple.go#L204"]
+reported = "2026-11-28"
+notes = "ffuf sends Fuzz Faster U Fool v<version> unless a User-Agent header is given. Trivially changed and shared by anyone running ffuf."
+
+[[indicators]]
+id = "scanner-ua-httpx"
+type = "user_agent"
+match = "exact"
+value = "httpx - Open-source project (github.com/projectdiscovery/httpx)"
+label = "Scanner tooling: ProjectDiscovery httpx (fixed user agent)"
+confidence = "low"
+sources = [
+    "https://github.com/projectdiscovery/httpx/blob/v1.12.0/common/httpx/option.go#L95",
+    "https://github.com/projectdiscovery/httpx/blob/v1.12.0/runner/options.go#L536",
+]
+reported = "2026-11-28"
+notes = "httpx sends a random browser user agent by default (-random-agent defaults to true); this fixed string is sent only when that is turned off. Trivially changed and shared by anyone running httpx."
+
+[[indicators]]
+id = "scanner-ua-nuclei-legacy"
+type = "user_agent"
+match = "exact"
+value = "Nuclei - Open-source project (github.com/projectdiscovery/nuclei)"
+label = "Scanner tooling: ProjectDiscovery nuclei (older releases)"
+confidence = "low"
+sources = [
+    "https://github.com/projectdiscovery/nuclei/blob/v2.3.0/v2/pkg/protocols/http/build_request.go#L185",
+    "https://github.com/projectdiscovery/nuclei/blob/v2.3.4/v2/pkg/protocols/http/build_request.go#L185",
+    "https://github.com/projectdiscovery/nuclei/blob/v2.3.5/v2/pkg/protocols/http/build_request.go#L186",
+]
+reported = "2026-11-28"
+notes = "Nuclei v2.3.0 to v2.3.4 send this fixed user agent; from v2.3.5 on, nuclei sends a random browser user agent. Trivially changed and shared by anyone running those releases."

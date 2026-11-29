@@ -14,9 +14,12 @@ value = "artex-enrich/"
 framework = "ARTEX"
 label = "ARTEX default user agent (asset enrichment)"
 confidence = "medium"
-sources = ["https://www.microsoft.com/en-us/security/blog/2026/11/25/what-defenders-need-to-know-artex-agentic-ai-framework-threat-actors-abuse/"]
+sources = [
+    "https://www.microsoft.com/en-us/security/blog/2026/11/25/what-defenders-need-to-know-artex-agentic-ai-framework-threat-actors-abuse/",
+    "https://github.com/jiwoochris/artex-global/blob/06b36d7219244c5e2b6467394f60eca160c785cf/enrich/enrich.go",
+]
 reported = "2026-11-25"
-notes = "Microsoft lists artex-enrich/* as sent with a short GET to each newly discovered web asset, without following redirects. Microsoft says threat actors using ARTEX can and do vary the user agent string."
+notes = "Microsoft lists artex-enrich/* as sent with a short GET to each newly discovered web asset, without following redirects. Microsoft says threat actors using ARTEX can and do vary the user agent string. A public fork of the ARTEX source sets artex-enrich/1.0 on the enrichment probe's single GET."
 
 [[indicators]]
 id = "artex-ua-norma"
@@ -29,9 +32,10 @@ confidence = "medium"
 sources = [
     "https://www.microsoft.com/en-us/security/blog/2026/11/25/what-defenders-need-to-know-artex-agentic-ai-framework-threat-actors-abuse/",
     "https://www.wiz.io/blog/artex-in-the-wild-storm-0940-expands-targeting-of-it-and-software-vendors",
+    "https://github.com/jiwoochris/artex-global/blob/06b36d7219244c5e2b6467394f60eca160c785cf/docs/defense-en.md",
 ]
 reported = "2026-11-25"
-notes = "Microsoft lists norma/* as sent by the agents' built-in web-fetch tool. Wiz lists norma/0.4 and notes that many user agents in its list are not unique to this actor. Microsoft says threat actors using ARTEX can and do vary the user agent string."
+notes = "Microsoft lists norma/* as sent by the agents' built-in web-fetch tool. Wiz lists norma/0.4 and notes that many user agents in its list are not unique to this actor. Microsoft says threat actors using ARTEX can and do vary the user agent string. The defense notes in a public fork of the ARTEX source say the worker's WebFetch tool, through the norma SDK, sends norma/0.4, shared with any tool built on that SDK."
 
 [[indicators]]
 id = "artex-ua-reconprobe"
