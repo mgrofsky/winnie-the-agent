@@ -302,6 +302,7 @@ SHIPPED_EXAMPLES = {
     "sip-ua-sipsak": ("sip", "sipsak 0.9.8.1"),
     "ssh-client-go": ("ssh", "SSH-2.0-Go"),
     "ssh-client-libssh": ("ssh", "SSH-2.0-libssh_0.11.5"),
+    "ssh-client-libssh-old": ("ssh", "SSH-2.0-libssh-0.2"),
     "ssh-client-libssh2": ("ssh", "SSH-2.0-libssh2_1.11.1"),
     "ssh-client-paramiko": ("ssh", "SSH-2.0-paramiko_3.5.1"),
     "ssh-client-asyncssh": ("ssh", "SSH-2.0-AsyncSSH_2.24.2"),
@@ -340,3 +341,15 @@ def test_host_name_validation():
                 "a b.example", "a\n.example", "a." + "b" * 64, ("a." * 127) + "example",
                 None, 7):
         assert host_name(bad) is None, bad
+
+
+def test_each_libssh_form_matches_only_its_own_entry():
+    s = load_indicators()
+
+    def ids(value):
+        return {m.id for m in s.match(Counter({value: 1}), [], protocol="ssh")}
+
+    assert ids("SSH-2.0-libssh-0.2") == {"ssh-client-libssh-old"}
+    assert ids("SSH-2.0-libssh-0.7.3") == {"ssh-client-libssh-old"}
+    assert ids("SSH-2.0-libssh_0.11.5") == {"ssh-client-libssh"}
+    assert ids("SSH-2.0-libssh2_1.11.1") == {"ssh-client-libssh2"}
