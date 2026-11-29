@@ -281,6 +281,8 @@ The first shipped file, `agentic-frameworks.toml`:
 |---|---|---|---|---|
 | `artex-ua-enrich` | user agent, prefix | `artex-enrich/` | medium | Microsoft, 2026-11-25; public ARTEX fork |
 | `artex-ua-norma` | user agent, prefix | `norma/` | medium | Microsoft, 2026-11-25; Wiz; public ARTEX fork |
+| `artex-ua-assessment` | user agent, prefix | `ARTEX-Assessment/` | medium | ARTEX source (BaaRai continuation) |
+| `artex-ua-spa-api-recon` | user agent, contains | `(spa-api-recon` | medium | ARTEX source (BaaRai continuation) |
 | `artex-ua-reconprobe` | user agent, exact | `ReconProbe/1.0` | low | Wiz, 2026-10-22 |
 | `recon-env-js` | path, exact | `/env.js` | low | Wiz, 2026-10-22 |
 | `recon-assets-config-json` | path, exact | `/assets/config.json` | low | Wiz, 2026-10-22 |
@@ -291,16 +293,18 @@ The first shipped file, `agentic-frameworks.toml`:
 | `recon-password-reset-token` | path, contains | `/GeneratePasswordResetToken` | low | Wiz, 2026-10-22 |
 | `recon-forgot-password` | path, exact | `/forgot_password` | low | Wiz, 2026-10-22 |
 
-The three user agents carry the framework ARTEX. User agents are trivially changed, and
-the reports say so: Microsoft says threat actors using ARTEX can and do vary them, and Wiz
-says many in its list are not unique to this actor. The paths and queries carry no
-framework, since any scanner may request them. No port, request rate or address ships as
-an indicator.
+The five user agents carry the framework ARTEX. `ARTEX-Assessment/` is the label an
+operator turns on for an authorized assessment, per task and per listed origin;
+`(spa-api-recon` is fixed in the API reconnaissance skill's scripts. User agents are
+trivially changed, and the reports say so: Microsoft says threat actors using ARTEX can
+and do vary them, and Wiz says many in its list are not unique to this actor. The paths
+and queries carry no framework, since any scanner may request them. No port, request rate
+or address ships as an indicator.
 
-The second shipped file, `scanner-tooling.toml`, holds the user agents scanner tools send
-unless told otherwise. Each is a user agent entry with no framework, low confidence and a
-label starting "Scanner tooling:", and its source is the line in the tool's own code at a
-release tag:
+The second shipped file, `scanner-tooling.toml`, holds the user agents scanner tools, HTTP
+client libraries and headless browsers send unless told otherwise. Each is a user agent
+entry with no framework and low confidence, and its source is the line in the tool's own
+code at a release tag or commit:
 
 | id | match | value |
 |---|---|---|
@@ -310,9 +314,14 @@ release tag:
 | `scanner-ua-ffuf` | prefix | `Fuzz Faster U Fool` |
 | `scanner-ua-httpx` | exact | `httpx - Open-source project (github.com/projectdiscovery/httpx)` |
 | `scanner-ua-nuclei-legacy` | exact | `Nuclei - Open-source project (github.com/projectdiscovery/nuclei)` |
+| `client-ua-headless-chrome` | contains | `HeadlessChrome/` |
+| `client-ua-go-http` | prefix | `Go-http-client/` |
+| `client-ua-python-requests` | prefix | `python-requests/` |
 
 Each tool's own option changes the string, and current httpx and nuclei releases send a
-random browser user agent by default; the `notes` key of each entry says which. To drop
+random browser user agent by default; the `notes` key of each entry says which. Go's
+`net/http`, Python `requests` and headless Chromium are used by ordinary software as much
+as by scanners: a match names the client. To drop
 these matches, remove the file or point `[indicators] path` at a directory without it.
 
 To add your own entries, including addresses, put another `.toml` file beside the shipped

@@ -1,9 +1,11 @@
-# User agents that common scanner tools send unless told otherwise, with where each is set.
+# User agents that common scanner tools, HTTP client libraries and headless browsers send
+# unless told otherwise, with where each is set.
 #
-# These carry no framework: a match says "scanner tooling", not who is running it. Each one
-# is shared by anyone running the tool and is changed with one option, so every entry is
-# low confidence. A match is shown on the triage record and can be used in a playbook
-# condition; it never changes the record's judgement or reaches the blocklist.
+# These carry no framework: a match says which tool or library sent the request, not who is
+# running it. Each one is shared by anyone running the tool and is changed with one option,
+# and the client libraries and headless browser are used by ordinary software too, so every
+# entry is low confidence. A match is shown on the triage record and can be used in a
+# playbook condition; it never changes the record's judgement or reaches the blocklist.
 
 [[indicators]]
 id = "scanner-ua-nmap-nse"
@@ -122,3 +124,45 @@ confidence = "low"
 sources = ["https://github.com/LeakIX/l9tcpid/blob/v1.1.1/httpbanner.go#L44"]
 reported = "2026-11-28"
 notes = "l9tcpid sends User-Agent: l9tcpid/<version> in its HTTP banner request (v1.1.0 at release v1.1.1). LeakIX runs it for its index, and anyone can run the open source tool."
+
+[[indicators]]
+id = "client-ua-headless-chrome"
+type = "user_agent"
+match = "contains"
+value = "HeadlessChrome/"
+label = "Headless browser: Chromium headless"
+tool = "Headless Chrome"
+confidence = "low"
+sources = [
+    "https://github.com/chromium/chromium/blob/4874e10e7e05f48c4d7924d3bcd23b18424775a5/headless/lib/browser/headless_browser_impl.cc#L72-L73",
+    "https://github.com/chromium/chromium/blob/4874e10e7e05f48c4d7924d3bcd23b18424775a5/headless/lib/browser/headless_browser_impl.cc#L98-L100",
+]
+reported = "2026-11-29"
+notes = "Chromium's headless browser builds its default user agent from the product name HeadlessChrome and its version, in place of Chrome. Browser automation (Playwright, Puppeteer, Selenium) shows it unless a user agent is set. Shared by test suites, monitoring, link previews and crawlers alike."
+
+[[indicators]]
+id = "client-ua-go-http"
+type = "user_agent"
+match = "prefix"
+value = "Go-http-client/"
+label = "HTTP client library: Go net/http"
+tool = "Go net/http"
+confidence = "low"
+sources = [
+    "https://github.com/golang/go/blob/go1.26.11/src/net/http/request.go#L545",
+    "https://github.com/golang/go/blob/go1.26.11/src/net/http/h2_bundle.go#L7435",
+]
+reported = "2026-11-29"
+notes = "Go's net/http client sends Go-http-client/1.1, or Go-http-client/2.0 over HTTP/2, unless the request sets a User-Agent header. Shared by a great many Go programs, scanners and ordinary software alike."
+
+[[indicators]]
+id = "client-ua-python-requests"
+type = "user_agent"
+match = "prefix"
+value = "python-requests/"
+label = "HTTP client library: Python requests"
+tool = "python-requests"
+confidence = "low"
+sources = ["https://github.com/psf/requests/blob/v2.34.2/src/requests/utils.py#L942-L948"]
+reported = "2026-11-29"
+notes = "requests sends python-requests/<version> in its default headers unless the session or request sets a User-Agent. Shared by a great many Python scripts and ordinary software alike."
