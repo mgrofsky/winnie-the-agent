@@ -574,6 +574,18 @@ stale_hours = 48
 # one; DB-IP Lite (CC BY 4.0) asks for "IP Geolocation by DB-IP" with a link to db-ip.com.
 #attribution = IP Geolocation by DB-IP (db-ip.com)
 
+# Optional reverse DNS of each triage record's source address (python -m agents triage; also
+# run-all). One PTR query through the system resolver, then a forward lookup of the name;
+# the name is kept only when the forward answer holds the same address. The name is shown
+# on the record and matched by rdns indicators. Private and reserved addresses are never
+# looked up. Answers are cached in the state directory (rdns_cache.json).
+#[rdns]
+#enabled = false
+#timeout_seconds = 3
+#max_lookups_per_run = 100
+#cache_hours = 24
+#cache_entries = 20000
+
 # Optional sightings fetch (python -m agents ship; also run-all), at most once per
 # interval_minutes. kind = s3: GetObject of exactly one key; kind = https: GET. The local
 # file is replaced only by a copy that passes the checks.

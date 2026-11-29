@@ -852,6 +852,35 @@ once a minute and switch to the new copy without a restart. Overwriting the file
 works too but can give odd answers for up to a minute, so prefer the rename. On AWS the
 host has no path to fetch these files; see the deployment README.
 
+## Reverse DNS of a source
+
+Triage can store each record's reverse-DNS name, and match it against `rdns` indicators
+such as the host names a research scanner's operator publishes. It is off by default. Turn
+it on in `SSH/config.ini`:
+
+```ini
+[rdns]
+enabled = true
+#timeout_seconds = 3          ; per query, at most 10
+#max_lookups_per_run = 100    ; queries per triage run; cached answers do not count
+#cache_hours = 24             ; how long an answer (or no answer) is reused
+#cache_entries = 20000        ; cache size cap
+```
+
+For each record's source address, triage makes one PTR query through the system resolver,
+then resolves the name forward. The name is kept only when the forward answer holds the
+same address: whoever controls an address controls its PTR record, and the forward lookup
+shows the name's owner agrees. Private, reserved and unverified UDP sources are never
+looked up, and a name must be a valid host name of at most 253 characters. Answers,
+including empty ones, are cached in `rdns_cache.json` in the state directory; a cache file
+that does not load is replaced by an empty one and logged. A failed or slow query leaves
+the record without a name.
+
+The confirmed name is stored on the record (`src_geo.rdns`) and shown with the address on
+the record page. This is an outbound DNS flow from the agents container; allow DNS from it
+in your egress rules when you turn this on (see
+[security-model.md](security-model.md#response-and-outbound-rules)).
+
 ## What Shodan already knows about a source
 
 The console can show what Shodan's public InternetDB already holds about an interesting

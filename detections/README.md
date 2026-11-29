@@ -45,27 +45,61 @@ Nothing here is deployed, sent, or enforced automatically.
 ## Indicator lists
 
 `detections/indicators/*.toml` hold indicator entries that triage matches against each
-campaign; `[indicators] enabled` and `path` in `config.ini` turn them off or point at other
-files. Each `[[indicators]]` entry has:
+campaign and SSH session; `[indicators] enabled` and `path` in `config.ini` turn them off or
+point at other files. Each `[[indicators]]` entry has:
 
 | Key | Values |
 |---|---|
 | `id` | lower-case letters, digits, `.`, `_`, `-`; unique across files |
-| `type` | `user_agent`, `path`, `query` (path and query joined by `?`), `ipv4`, `ipv6` |
-| `match` | `exact`, `prefix` or `contains` (addresses: `exact` only); user agents compare without case |
+| `type` | what the value is compared with (below) |
+| `protocol` | with `type = "client"` only: `ftp`, `telnet`, `postgres`, `mysql`, `redis`, `smtp`, `mssql` or `mllp` |
+| `match` | `exact`, `prefix` or `contains`; `suffix` for `rdns`; addresses `exact` only |
 | `value` | up to 200 characters |
-| `framework`, `label` | what the entry stands for |
+| `class` | `framework`, `tool` or `research` (optional, below) |
+| `framework`, `tool`, `label` | the framework, a short tool or operator name (up to 40 characters), and a longer label |
 | `confidence` | `low`, `medium` or `high` |
 | `sources`, `reported`, `notes` | the https pages that state the fact, the report date, and each source's own qualification |
 
+Types, each compared with one kind of value so an entry for one service never matches
+another service's client:
+
+| `type` | Compared with |
+|---|---|
+| `user_agent` | the HTTP `User-Agent` of HTTP and S3 campaigns |
+| `sip_user_agent` | the SIP `User-Agent` of SIP campaigns |
+| `ssh_client` | the client's SSH identification string (`SSH-2.0-...`) on SSH campaigns and sessions |
+| `client` | the client value of the trap named by `protocol`: MySQL connection attributes (`program_name`, `_client_name`, `_client_version`), the PostgreSQL `application_name`, the MSSQL application name and client interface, the SMTP `HELO`/`EHLO` name |
+| `path`, `query` | an HTTP request's path, or its path and query joined by `?` |
+| `ipv4`, `ipv6` | a source address |
+| `rdns` | the source's forward-confirmed reverse-DNS name (`[rdns]`, see [operations.md](../docs/operations.md#reverse-dns-of-a-source)): `exact`, or `suffix` on a label boundary (`scan.example` matches `a.scan.example` and `scan.example`, never `evilscan.example`) |
+
+Client values and host names compare without case; paths and queries compare exactly. The
+class says what a match stands for: `framework` (an agent framework), `tool` (scanner or
+attack tooling, including SSH client libraries) or `research` (an internet-measurement
+scanner whose operator publishes how its traffic identifies itself). An entry without
+`class` is `framework` when it names a framework and `tool` otherwise. Each match on a
+record carries its class and tool name.
+
 Matching is plain string comparison; no regular expression is built from these files. A
-file that does not validate is left out whole and logged. `agentic-frameworks.toml` ships
-the ARTEX user agents `artex-enrich/` and `norma/` (medium) and `ReconProbe/1.0` (low), and
-low-confidence paths and queries one report listed from the same activity. Those carry no
-framework, since any scanner may request them. `scanner-tooling.toml` ships the fixed user
-agents of Nmap's scripting engine, Hydra, sqlmap, ffuf, httpx and older nuclei releases,
-each low confidence with no framework: a match says "scanner tooling". User agents are
-trivially changed. Add your own entries, including addresses, in another file.
+file that does not validate is left out whole and logged. Shipped files:
+
+- `agentic-frameworks.toml`: the ARTEX user agents `artex-enrich/` and `norma/` (medium)
+  and `ReconProbe/1.0` (low), and low-confidence paths and queries one report listed from
+  the same activity. The paths carry no framework, since any scanner may request them.
+- `scanner-tooling.toml`: the fixed HTTP user agents of Nmap's scripting engine, Hydra,
+  sqlmap, ffuf, httpx, older nuclei releases, zgrab2 and LeakIX's `l9explore` and
+  `l9tcpid`, class `tool`.
+- `sip-tooling.toml`: the SIP user agents of SIPVicious (`friendly-scanner`), sippts
+  (`pplsip`) and sipsak, class `tool`.
+- `ssh-clients.toml`: the SSH identification strings of Go `x/crypto/ssh` (also zgrab2's
+  default), libssh, libssh2, Paramiko, AsyncSSH, JSch and Nmap's host-key script, class
+  `tool`. Most are libraries used by ordinary software too: a match names the library.
+- `research-scanners.toml`: Censys's published user agent and driftnet.io's
+  `internet-measurement.com` host names, class `research`.
+
+Every shipped entry cites the tool's source at a release tag or commit, or the operator's
+own page. Client strings are trivially changed, so client entries are low confidence. Add
+your own entries, including addresses, in another file.
 
 ## Behaviour rules
 

@@ -1,0 +1,108 @@
+# SSH identification strings (the SSH-2.0-... line a client sends first) of SSH client
+# libraries and scanner tools, with where each is set. An ssh_client entry is compared only
+# with the identification string of SSH campaigns and sessions.
+#
+# Most of these are libraries used by ordinary software as well as by guessing and scanning
+# tools: a match names the library, not the purpose. Every entry is low confidence.
+
+[[indicators]]
+id = "ssh-client-go"
+type = "ssh_client"
+match = "exact"
+value = "SSH-2.0-Go"
+label = "SSH client library: Go x/crypto/ssh (also the zgrab2 SSH default)"
+tool = "Go SSH library"
+confidence = "low"
+sources = [
+    "https://github.com/golang/crypto/blob/v0.59.0/ssh/transport.go#L305",
+    "https://github.com/golang/crypto/blob/v0.59.0/ssh/client.go#L123-L127",
+    "https://github.com/zmap/zgrab2/blob/v1.0.0/modules/ssh.go#L20",
+]
+reported = "2026-11-28"
+notes = "Go's x/crypto/ssh client sends SSH-2.0-Go unless ClientConfig.ClientVersion is set; zgrab2's SSH module uses the same default (--client changes it). Shared by many Go programs, scanners and ordinary tools alike."
+
+[[indicators]]
+id = "ssh-client-libssh"
+type = "ssh_client"
+match = "prefix"
+value = "SSH-2.0-libssh_"
+label = "SSH client library: libssh"
+tool = "libssh"
+confidence = "low"
+sources = [
+    "https://github.com/libssh/libssh-mirror/blob/libssh-0.11.5/include/libssh/priv.h#L211",
+]
+reported = "2026-11-28"
+notes = "libssh clients send SSH-2.0-libssh_<version>, set at build time. Shared by ordinary software built on the library as well as by guessing tools."
+
+[[indicators]]
+id = "ssh-client-libssh2"
+type = "ssh_client"
+match = "prefix"
+value = "SSH-2.0-libssh2_"
+label = "SSH client library: libssh2"
+tool = "libssh2"
+confidence = "low"
+sources = [
+    "https://github.com/libssh2/libssh2/blob/libssh2-1.11.1/include/libssh2.h#L251-L253",
+]
+reported = "2026-11-28"
+notes = "libssh2 sends SSH-2.0-libssh2_<version> unless the program calls libssh2_session_banner_set. Shared by ordinary software built on the library (curl among them) as well as by guessing tools."
+
+[[indicators]]
+id = "ssh-client-paramiko"
+type = "ssh_client"
+match = "prefix"
+value = "SSH-2.0-paramiko_"
+label = "SSH client library: Paramiko (Python)"
+tool = "Paramiko"
+confidence = "low"
+sources = [
+    "https://github.com/paramiko/paramiko/blob/0e9ccb91e0f9a68f2587233d523ad7fe46e730fe/paramiko/transport.py#L168-L169",
+    "https://github.com/paramiko/paramiko/blob/0e9ccb91e0f9a68f2587233d523ad7fe46e730fe/paramiko/transport.py#L489",
+]
+reported = "2026-11-28"
+notes = "Paramiko sends SSH-<protocol>-paramiko_<version>; a program can replace local_version. Shared by ordinary software built on the library (automation tools among them) as well as by Python guessing scripts."
+
+[[indicators]]
+id = "ssh-client-asyncssh"
+type = "ssh_client"
+match = "prefix"
+value = "SSH-2.0-AsyncSSH_"
+label = "SSH client library: AsyncSSH (Python)"
+tool = "AsyncSSH"
+confidence = "low"
+sources = [
+    "https://github.com/ronf/asyncssh/blob/v2.24.2/asyncssh/connection.py#L614",
+    "https://github.com/ronf/asyncssh/blob/v2.24.2/asyncssh/connection.py#L1554",
+]
+reported = "2026-11-28"
+notes = "AsyncSSH sends SSH-2.0-AsyncSSH_<version> unless the client_version option is given. Shared by ordinary software built on the library."
+
+[[indicators]]
+id = "ssh-client-jsch"
+type = "ssh_client"
+match = "prefix"
+value = "SSH-2.0-JSCH_"
+label = "SSH client library: JSch (Java, mwiede fork)"
+tool = "JSch"
+confidence = "low"
+sources = [
+    "https://github.com/mwiede/jsch/blob/jsch-2.28.8/src/main/java/com/jcraft/jsch/Session.java#L88",
+]
+reported = "2026-11-28"
+notes = "The maintained JSch fork sends SSH-2.0-JSCH_<version> unless Session.setClientVersion is called. Shared by ordinary software built on the library (Java build and deployment tools among them)."
+
+[[indicators]]
+id = "ssh-client-nmap-hostkey"
+type = "ssh_client"
+match = "exact"
+value = "SSH-2.0-Nmap-SSH2-Hostkey"
+label = "Scanner tooling: Nmap ssh2 NSE library (host key fetch)"
+tool = "Nmap"
+confidence = "low"
+sources = [
+    "https://github.com/nmap/nmap/blob/v7.992/nselib/ssh2.lua#L214",
+]
+reported = "2026-11-28"
+notes = "The Nmap ssh2 NSE library sends this fixed string when it fetches a server's host key (ssh-hostkey and related scripts). Shared by anyone running those scripts."

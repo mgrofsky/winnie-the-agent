@@ -59,9 +59,9 @@ this with a host firewall as well (see [operations.md](operations.md#egress-cont
 
 The optional `[geoip]` lookup (country, city and network owner of a source address) reads
 `.mmdb` files on disk and makes no network call: no web lookup and no DNS, so it adds no
-egress and tells no third party which addresses touched the sensor. Reverse DNS is not
-done. The files are third-party content and are treated as data: names are stripped of
-control and format characters and clipped, the country code must be two capital letters
+egress and tells no third party which addresses touched the sensor. Reverse DNS is a
+separate switch, `[rdns]`, off by default (see the outbound list below). The files are
+third-party content and are treated as data: names are stripped of control and format characters and clipped, the country code must be two capital letters
 and the AS number a 32-bit integer or they are dropped, the console shows them only as
 text nodes, and the digest puts them in code spans. A missing, corrupt or replaced file
 turns the lookup off or changes what is shown; it cannot raise into the agents or the
@@ -307,6 +307,23 @@ authentication only and are never rendered into a prompt.
     and what keeps it to InternetDB is that the exporter, the only process allowed, has the
     host fixed in code and checks the certificate. Code execution inside the exporter could
     use those addresses to reach other sites on that CDN; it could already reach S3.
+- **Reverse DNS of sources.** One more outbound flow for the agents process, off by default
+  (`[rdns]`, see [operations.md](operations.md#reverse-dns-of-a-source)). Triage asks the
+  system resolver for the PTR name of each record's verified, global unicast source
+  address, then resolves that name forward, and keeps the name only when the forward
+  answer holds the same address. It runs in the agents container, never in a honeypot
+  container.
+  - *What it carries.* DNS queries to the resolver the agents container is configured
+    with: the source address (as a PTR query) and the name it returned. The resolver, and
+    the authoritative servers it asks, learn which addresses the sensor is looking at; the
+    operator of a source's reverse zone can see that its address was looked up.
+  - *Bounds.* A timeout per query (3 seconds by default), a cap on queries per run, a
+    cache in the state directory with a time to live and a size cap, names validated as
+    host names of at most 253 characters, private and reserved addresses never looked up,
+    unverified UDP sources never looked up. A failed query is an empty answer.
+  - *What it changes.* The name is shown on the record and matched by `rdns` indicators;
+    like every indicator match it never changes the judgement, blocklist or exports. On a
+    host with egress rules, allow DNS from the agents container only when this is on.
 - **Indicators to OTX.** One more outbound destination, off by default and dry by default
   even when enabled (`[connector.otx]`, see
   [operations.md](operations.md#indicators-to-otx); on AWS `OtxSubmit`). It is the only

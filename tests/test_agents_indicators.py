@@ -103,7 +103,8 @@ def test_matches_are_strongest_first_and_carry_no_provenance():
                                                      confidence="medium", framework="FW")])
     got = s.match(Counter({"a": 9, "b": 1}), [])
     assert [m.id for m in got] == ["strong", "weak"]
-    assert got[0].model_dump() == {"id": "strong", "framework": "FW", "label": "probe",
+    assert got[0].model_dump() == {"id": "strong", "framework": "FW", "tool": "",
+                                   "class": "framework", "label": "probe",
                                    "confidence": "medium", "count": 1}
     assert s.provenance("strong")["sources"] == SRC and s.provenance("gone") is None
 
@@ -159,7 +160,8 @@ def test_config_turns_it_off_or_points_at_other_files(tmp_path):
 
 
 SCANNER_IDS = {"scanner-ua-nmap-nse", "scanner-ua-hydra", "scanner-ua-sqlmap",
-               "scanner-ua-ffuf", "scanner-ua-httpx", "scanner-ua-nuclei-legacy"}
+               "scanner-ua-ffuf", "scanner-ua-httpx", "scanner-ua-nuclei-legacy",
+               "scanner-ua-zgrab", "scanner-ua-l9explore", "scanner-ua-l9tcpid"}
 
 
 def test_shipped_directory_loads_every_file_with_no_errors():
@@ -208,3 +210,133 @@ def test_each_scanner_tool_string_matches_its_entry(ua, expected):
 ])
 def test_a_plain_browser_user_agent_matches_no_shipped_entry(ua):
     assert load_indicators().match(Counter({ua: 1}), []) == []
+
+
+# ---- client types, classes and host names ---------------------------------------------------
+
+def test_each_client_type_matches_only_its_own_service():
+    s = IndicatorSet([
+        ind(id="http-ua", value="friendly-scanner"),
+        ind(id="sip-ua", type="sip_user_agent", value="friendly-scanner"),
+        ind(id="ssh-go", type="ssh_client", value="SSH-2.0-Go"),
+        ind(id="my-cli", type="client", protocol="mysql", match="prefix", value="mysql "),
+    ])
+    clients = Counter({"friendly-scanner": 3, "SSH-2.0-Go": 2, "mysql 8.0": 1})
+    by = {p: {m.id for m in s.match(clients, [], protocol=p)}
+          for p in ("http", "s3", "sip", "ssh", "mysql", "postgres")}
+    assert by == {"http": {"http-ua"}, "s3": {"http-ua"}, "sip": {"sip-ua"},
+                  "ssh": {"ssh-go"}, "mysql": {"my-cli"}, "postgres": set()}
+    # A caller with no protocol keeps the old behaviour: user agents only.
+    assert {m.id for m in s.match(clients, [])} == {"http-ua"}
+
+
+@pytest.mark.parametrize("bad", [
+    {"type": "client"},                                   # protocol missing
+    {"type": "user_agent", "protocol": "mysql"},          # protocol on a non-client type
+    {"type": "client", "protocol": "http"},               # HTTP has its own type
+    {"match": "suffix"},                                  # suffix only for rdns
+    {"type": "rdns", "match": "prefix", "value": "a.example"},
+    {"type": "rdns", "value": "not a host"},
+    {"type": "rdns", "match": "suffix", "value": "example"},   # one label matches too much
+    {"type": "rdns", "value": "a" * 64 + ".example"},
+    {"class": "vendor"},
+    {"tool": "x" * 41},
+])
+def test_new_keys_are_validated(bad):
+    with pytest.raises(ValidationError):
+        ind(**bad)
+
+
+def test_class_defaults_from_the_framework_and_can_be_given():
+    assert ind().cls == "tool"
+    assert ind(framework="FW").cls == "framework"
+    assert ind(**{"class": "research"}).cls == "research"
+    m = IndicatorSet([ind(**{"class": "research"}, tool="Op")]).match(
+        Counter({"Probe/1.0": 1}), [])[0]
+    assert m.cls == "research" and m.tool == "Op"
+    assert m.model_dump(mode="json")["class"] == "research"
+
+
+def test_old_matches_without_class_still_validate():
+    from agents.indicators import IndicatorMatch
+    old = IndicatorMatch.model_validate({"id": "x-1", "framework": "FW", "label": "l",
+                                         "confidence": "low", "count": 1})
+    assert old.klass is None and old.cls == "framework" and old.tool == ""
+    assert IndicatorMatch.model_validate({"id": "x-1", "label": "l", "confidence": "low",
+                                          "count": 1}).cls == "tool"
+
+
+def test_rdns_suffix_matches_on_a_label_boundary_without_case():
+    s = IndicatorSet([ind(id="sfx", type="rdns", match="suffix",
+                          value=".scan.example"),
+                      ind(id="ex", type="rdns", value="probe.scan.example")])
+    def got(name):
+        return {m.id for m in s.match(Counter(), [], names=[name])}
+    assert got("a.scan.example") == {"sfx"}
+    assert got("PROBE.Scan.Example.") == {"sfx", "ex"}
+    assert got("scan.example") == {"sfx"}
+    assert got("evilscan.example") == set()
+    assert got("a.scan.example.evil.example") == set()
+    assert got("bad name") == set() and got("a\x00.scan.example") == set()
+
+
+def test_rdns_entries_never_compare_with_clients():
+    s = IndicatorSet([ind(id="sfx", type="rdns", match="suffix", value="scan.example")])
+    assert s.match(Counter({"a.scan.example": 1}), [], protocol="http") == []
+
+
+def test_every_shipped_entry_has_a_class_and_a_tool_or_framework_name():
+    for e in load_indicators().entries:
+        assert e.cls in ("framework", "tool", "research")
+        if e.cls == "research":
+            assert e.tool, e.id
+        if e.type in ("sip_user_agent", "ssh_client", "client", "rdns"):
+            assert e.tool, e.id
+        for url in e.sources:
+            assert "/blob/main/" not in url and "/blob/master/" not in url, url
+
+
+SHIPPED_EXAMPLES = {
+    "sip-ua-sipvicious": ("sip", "friendly-scanner"),
+    "sip-ua-sippts": ("sip", "pplsip"),
+    "sip-ua-sipsak": ("sip", "sipsak 0.9.8.1"),
+    "ssh-client-go": ("ssh", "SSH-2.0-Go"),
+    "ssh-client-libssh": ("ssh", "SSH-2.0-libssh_0.11.5"),
+    "ssh-client-libssh2": ("ssh", "SSH-2.0-libssh2_1.11.1"),
+    "ssh-client-paramiko": ("ssh", "SSH-2.0-paramiko_3.5.1"),
+    "ssh-client-asyncssh": ("ssh", "SSH-2.0-AsyncSSH_2.24.2"),
+    "ssh-client-jsch": ("ssh", "SSH-2.0-JSCH_2.28.8"),
+    "ssh-client-nmap-hostkey": ("ssh", "SSH-2.0-Nmap-SSH2-Hostkey"),
+    "scanner-ua-zgrab": ("http", "Mozilla/5.0 zgrab/0.x"),
+    "scanner-ua-l9explore": ("http", "l9explore/1.2.2"),
+    "scanner-ua-l9tcpid": ("http", "l9tcpid/v1.1.0"),
+    "research-ua-censys": ("http",
+                           "Mozilla/5.0 (compatible; CensysInspect/1.1; +https://about.censys.io/)"),
+}
+
+
+@pytest.mark.parametrize("ind_id", sorted(SHIPPED_EXAMPLES))
+def test_shipped_client_entries_match_their_own_example_and_no_other_service(ind_id):
+    s = load_indicators()
+    protocol, value = SHIPPED_EXAMPLES[ind_id]
+    assert ind_id in {m.id for m in s.match(Counter({value: 1}), [], protocol=protocol)}
+    for other in ("http", "sip", "ssh", "mysql"):
+        if other != protocol and not (protocol == "http" and other == "s3"):
+            assert ind_id not in {m.id for m in s.match(Counter({value: 1}), [],
+                                                        protocol=other)}
+
+
+def test_shipped_rdns_entry_matches_a_confirmed_name_under_its_domain():
+    s = load_indicators()
+    got = {m.id for m in s.match(Counter(), [], names=["a.b.internet-measurement.com"])}
+    assert got == {"research-rdns-internet-measurement"}
+    assert s.match(Counter(), [], names=["internet-measurement.com.evil.example"]) == []
+
+
+def test_host_name_validation():
+    from agents.indicators import host_name
+    assert host_name("A.Example.") == "a.example"
+    for bad in ("", "example", "a..example", "-a.example", "a-.example", "é.example",
+                "a b.example", "a\n.example", "a." + "b" * 64, ("a." * 127) + "example",
+                None, 7):
+        assert host_name(bad) is None, bad

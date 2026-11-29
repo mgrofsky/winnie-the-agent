@@ -126,10 +126,12 @@ class MySSHServer(asyncssh.SSHServer):
 
     def connection_made(self, conn: asyncssh.SSHServerConnection) -> None:
         conn.set_extra_info(winnie_session_id=self.session_id)
+        self._conn = conn
         self.log_extra = get_session_log_extra(conn, self.session_id)
         logger.info("SSH connection received", extra=self.log_extra)
 
     def connection_lost(self, exc: Optional[Exception]) -> None:
+        agent_hooks.log_ssh_client(self, logger)
         if exc:
             logger.error('SSH connection error', extra=merge_log_extra(self.log_extra, error=str(exc)))
             if not isinstance(exc, ConnectionLost):
@@ -142,6 +144,7 @@ class MySSHServer(asyncssh.SSHServer):
 
     def begin_auth(self, username: str) -> bool:
         _refresh_accounts()  # agent layer: pick up config/overlay account changes
+        agent_hooks.log_ssh_client(self, logger)
         if accounts.get(username) != '':
             logger.info("User attempting to authenticate", extra=merge_log_extra(self.log_extra, username=username))
             return True

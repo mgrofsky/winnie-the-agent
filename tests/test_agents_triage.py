@@ -842,3 +842,109 @@ def test_a_record_without_sites_has_no_sites_key_and_old_records_load(tmp_path):
     raw["sites"] = ["alpha"]
     path.write_text(json.dumps(raw))
     assert load_records(reports)[0].sites == ["alpha"]
+
+
+# ---- client values of every service, and reverse DNS ----------------------------------------
+
+def _ssh_base(sid, ip):
+    return {"level": "INFO", "task_name": sid, "src_ip": ip, "src_port": 50000,
+            "dst_ip": "10.0.0.5", "dst_port": 22, "sensor_name": "t", "sensor_protocol": "ssh"}
+
+
+def _with_client(recs, sid, ip, client="SSH-2.0-Go"):
+    from agent_fakes import ts
+    line = dict(_ssh_base(sid, ip), timestamp=ts(0.05), message="SSH client version",
+                client=client)
+    return recs[:1] + [line] + recs[1:]
+
+
+def test_a_sip_campaign_matches_its_sip_user_agent_only(tmp_path):
+    from agents.indicators import load_indicators
+    recs = [trap_event("sip", "register", "192.0.2.90", f"s{i}", minutes=i,
+                       client="friendly-scanner") for i in range(3)]
+    _, reports = _run(tmp_path, recs, None, indicators=load_indicators())
+    rec = load_records(reports)[0]
+    assert [m.id for m in rec.indicator_matches] == ["sip-ua-sipvicious"]
+    assert rec.indicator_matches[0].cls == "tool"
+    assert rec.indicator_matches[0].tool == "SIPVicious"
+
+
+def test_an_http_user_agent_entry_never_matches_a_sip_campaign(tmp_path):
+    from agents.indicators import load_indicators
+    recs = [trap_event("sip", "register", "192.0.2.91", "s1", client="sqlmap/1.8#stable")]
+    _, reports = _run(tmp_path, recs, None, indicators=load_indicators())
+    assert load_records(reports)[0].indicator_matches == []
+
+
+def test_an_ssh_login_only_campaign_matches_its_client_string(tmp_path):
+    from agents.indicators import load_indicators
+    recs = _with_client(ssh_session("session-a", "192.0.2.92", []), "session-a", "192.0.2.92")
+    _, reports = _run(tmp_path, recs, None, indicators=load_indicators())
+    rec = load_records(reports)[0]
+    assert rec.kind == "campaign" and rec.clients == ["SSH-2.0-Go"]
+    assert [m.id for m in rec.indicator_matches] == ["ssh-client-go"]
+
+
+def test_an_ssh_session_matches_its_client_string(tmp_path):
+    from agents.indicators import load_indicators
+    recs = _with_client(ssh_session("session-b", "192.0.2.93", ["uname -a"]), "session-b",
+                        "192.0.2.93", client="SSH-2.0-libssh2_1.11.1")
+    _, reports = _run(tmp_path, recs, None, indicators=load_indicators())
+    rec = load_records(reports)[0]
+    assert rec.kind == "session"
+    assert [m.id for m in rec.indicator_matches] == ["ssh-client-libssh2"]
+    assert rec.indicator_matches[0].tool == "libssh2"
+
+
+def test_an_unverified_udp_source_gets_no_client_match(tmp_path):
+    from agents.indicators import load_indicators
+    recs = [trap_event("sip", "register", "192.0.2.94", f"u{i}", minutes=i, transport="udp",
+                       client="friendly-scanner", data={"nonce_verified": False})
+            for i in range(3)]
+    _, reports = _run(tmp_path, recs, None, indicators=load_indicators())
+    rec = load_records(reports)[0]
+    assert rec.unverified_source and rec.indicator_matches == []
+
+
+class _Ptr:
+    def __init__(self, names):
+        self.names = names
+        self.asked = []
+        self.saved = 0
+
+    def lookup(self, address):
+        self.asked.append(address)
+        return self.names.get(address)
+
+    def save(self):
+        self.saved += 1
+
+
+def test_a_confirmed_host_name_is_stored_and_matched(tmp_path):
+    from agents.indicators import load_indicators
+    ptr = _Ptr({"192.0.2.95": "a.internet-measurement.com"})
+    recs = [trap_event("ftp", "connection", "192.0.2.95", "f1")]
+    _, reports = _run(tmp_path, recs, None, indicators=load_indicators(), rdns=ptr)
+    rec = load_records(reports)[0]
+    assert rec.src_geo.rdns == "a.internet-measurement.com"
+    assert [m.id for m in rec.indicator_matches] == ["research-rdns-internet-measurement"]
+    assert rec.indicator_matches[0].cls == "research" and ptr.saved == 1
+
+
+def test_no_lookup_for_unverified_sources_and_none_without_the_switch(tmp_path):
+    ptr = _Ptr({})
+    recs = [trap_event("sip", "register", "192.0.2.96", "u1", transport="udp",
+                       data={"nonce_verified": False})]
+    _, reports = _run(tmp_path, recs, None, rdns=ptr)
+    assert ptr.asked == []
+    rec = load_records(reports)[0]
+    assert rec.src_geo is None
+
+
+def test_a_raising_lookup_is_never_a_triage_error(tmp_path):
+    class Boom(_Ptr):
+        def lookup(self, address):
+            raise RuntimeError("x")
+    recs = [trap_event("ftp", "connection", "192.0.2.97", "f1")]
+    out, reports = _run(tmp_path, recs, None, rdns=Boom({}))
+    assert len(out["written"]) == 1 and load_records(reports)[0].src_geo is None

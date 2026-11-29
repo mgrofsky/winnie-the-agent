@@ -181,6 +181,8 @@ class Session:
     judgement: Optional[str] = None
     closed: bool = False
     budget_events: list[str] = field(default_factory=list)
+    # The client's SSH identification string ("SSH client version"), when logged.
+    client: Optional[str] = None
     first_offset: int = 0
     last_offset: int = 0
 
@@ -405,6 +407,8 @@ def _fold_login_only(parsed: "ParsedLog", s: Session,
     camp.transports.add("tcp")
     camp.source_verified = True
     camp.span(s.first_offset, s.last_offset)
+    if s.client:
+        _bump(camp.clients, s.client)
     for _, a in auth:
         camp.attempts += 1
         _bump(camp.usernames, a.username)
@@ -510,6 +514,10 @@ def parse_log(path: os.PathLike | str, window_minutes: int = 60,
                 s.closed = True
             elif message == "Budget exceeded":
                 s.budget_events.append(_cap(rec.get("reason"), 64))
+            elif message == "SSH client version" and s.client is None:
+                client = rec.get("client")
+                if isinstance(client, str) and client:
+                    s.client = _cap(client, 200)
             continue
 
         event = rec.get("event")

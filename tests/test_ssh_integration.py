@@ -20,6 +20,7 @@ import ssh_server  # noqa: E402
 PROMPT = "guest@winnie-test:~$ "
 SESSION_LOG_MESSAGES = {
     "SSH connection received",
+    "SSH client version",
     "Authentication success",
     "User input",
     "LLM response",
@@ -175,6 +176,8 @@ async def test_non_interactive_command_runs_through_real_ssh_server(connect, log
     messages = [record["message"] for record in records]
     assert "SSH connection received" in messages
     assert "User input" in messages
+    client = [r for r in records if r["message"] == "SSH client version"]
+    assert len(client) == 1 and client[0]["client"].startswith("SSH-2.0-AsyncSSH_")
     assert "LLM response" in messages
     assert "Session summary" in messages
 
@@ -248,7 +251,8 @@ async def test_wrong_password_is_rejected(connect, log_records):
             pass
     records = await wait_for_log_messages(
         log_records,
-        {"SSH connection received", "User attempting to authenticate", "Authentication failed"},
+        {"SSH connection received", "SSH client version", "User attempting to authenticate",
+         "Authentication failed"},
     )
     auth_records = [
         record for record in records

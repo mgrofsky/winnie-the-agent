@@ -521,6 +521,41 @@ def _log(logger, message: str, log_extra: Optional[dict], **extra) -> None:
     logger.info(message, extra=merged)
 
 
+SSH_CLIENT_MAX = 255     # RFC 4253: the identification line is at most 255 characters
+
+
+def ssh_client_value(raw) -> Optional[str]:
+    """The SSH identification string a client sent (``SSH-2.0-...``), or None when it is
+    not one: printable ASCII only, at most ``SSH_CLIENT_MAX`` characters."""
+    if isinstance(raw, bytes):
+        raw = raw.decode("ascii", "replace")
+    if not isinstance(raw, str):
+        return None
+    text = raw.rstrip("\r\n")
+    if not text.startswith("SSH-") or len(text) > SSH_CLIENT_MAX:
+        return None
+    if not all(" " <= c <= "~" for c in text):
+        return None
+    return text
+
+
+def log_ssh_client(server, logger) -> None:
+    """Log the client's SSH identification string once per connection ("SSH client
+    version", key ``client``), as soon as it is known. ``server`` is the connection's
+    ``SSHServer``; its ``_conn`` is the connection. Never raises."""
+    try:
+        if getattr(server, "_client_logged", False):
+            return
+        conn = getattr(server, "_conn", None)
+        value = ssh_client_value(conn.get_extra_info("client_version")) if conn else None
+        if value is None:
+            return
+        server._client_logged = True
+        _log(logger, "SSH client version", getattr(server, "log_extra", None), client=value)
+    except Exception:  # noqa: BLE001 - logging must never take a connection down
+        return
+
+
 def session_open(session_id: str, src_ip: str, logger=None, log_extra=None) -> Optional[str]:
     """Admit a session. Returns canned text to send before closing when refused."""
     budget = _budget_or_none()
