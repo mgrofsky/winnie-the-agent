@@ -715,3 +715,38 @@ def test_open_event_log_survives_rotation_by_rename(tmp_path, ssh_module):
         handler.close()
     rotated = (tmp_path / "ssh_log.log.1").read_text()
     assert "one" in rotated and "two" in rotated
+
+
+# ---- the client's SSH identification string ------------------------------------------------
+
+def test_ssh_client_value_accepts_only_a_bounded_printable_identification():
+    from agents.hooks import ssh_client_value
+    assert ssh_client_value("SSH-2.0-Go") == "SSH-2.0-Go"
+    assert ssh_client_value(b"SSH-2.0-libssh_0.11.5\r\n") == "SSH-2.0-libssh_0.11.5"
+    for bad in ("", "HTTP/1.1", "SSH-2.0-" + "a" * 300, "SSH-2.0-a\x00b", "SSH-2.0-\x1b[31m",
+                "SSH-2.0-é", None, 7):
+        assert ssh_client_value(bad) is None, bad
+
+
+def test_log_ssh_client_logs_once_per_connection_and_never_raises(caplog):
+    import logging
+    from types import SimpleNamespace
+    from agents.hooks import log_ssh_client
+
+    lg = logging.getLogger("test.sshclient")
+    conn = SimpleNamespace(get_extra_info=lambda k: "SSH-2.0-Go" if k == "client_version" else None)
+    server = SimpleNamespace(_conn=conn, log_extra={"task_name": "session-x"})
+    with caplog.at_level(logging.INFO, logger="test.sshclient"):
+        log_ssh_client(server, lg)
+        log_ssh_client(server, lg)
+    lines = [r for r in caplog.records if r.getMessage() == "SSH client version"]
+    assert len(lines) == 1 and lines[0].client == "SSH-2.0-Go"
+    assert lines[0].task_name == "session-x"
+
+    def boom(_):
+        raise RuntimeError("x")
+    log_ssh_client(SimpleNamespace(_conn=SimpleNamespace(get_extra_info=boom)), lg)
+    log_ssh_client(SimpleNamespace(), lg)            # no connection yet
+    hostile = SimpleNamespace(_conn=SimpleNamespace(get_extra_info=lambda k: "SSH-2.0-\x00"))
+    log_ssh_client(hostile, lg)
+    assert not getattr(hostile, "_client_logged", False)

@@ -660,7 +660,9 @@ Common fields:
 
 SSH `message` values include `SSH connection received`, `User attempting to authenticate`,
 `Authentication success` / `Authentication failed` (with `username` and `password`),
-`User input` (base64 text in `details`, plus `interactive`), `LLM response` (base64 text in
+`SSH client version` (the client's identification string in `client`, printable ASCII up to
+255 characters, once per connection), `User input` (base64 text in `details`, plus
+`interactive`), `LLM response` (base64 text in
 `details`), `Session summary` (summary in `details`, `judgement` field: `BENIGN`,
 `SUSPICIOUS`, `MALICIOUS`, or `UNKNOWN` when no summary was made, for example without a
 model), `Budget exceeded`
@@ -676,7 +678,7 @@ Listener events add:
 | `event` | `connection`, `auth_attempt`, `command`, `register`, `invite`, `options`, `limit`, `error`, `close`, `notice` (about the decoy itself, such as a cut persona reply). |
 | `transport` | `tcp` or `udp`. |
 | `username`, `password` | Submitted credentials, when the protocol reveals them. |
-| `client` | Client software string (User-Agent, connect attributes). |
+| `client` | Client software string: the HTTP and S3 `User-Agent`, the SIP `User-Agent`, MySQL connection attributes (`program_name`, `_client_name`, `_client_version`, platform), the PostgreSQL `application_name`, the MSSQL application name and client interface, the SMTP `HELO`/`EHLO` name. FTP, Telnet, Redis and MLLP clients send none. |
 | `success` | `true` only for an accepted fake login or registration. |
 | `data` | Up to 32 protocol-specific keys (for example `dialed`, `high_signal`, `signal`, `reason`, `sha256`). |
 

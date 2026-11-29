@@ -1,0 +1,49 @@
+# SIP User-Agent values that SIP scanning tools send unless told otherwise, with where each
+# is set. A sip_user_agent entry is compared only with the User-Agent of SIP campaigns.
+#
+# These carry no framework: a match says "SIP scanner tooling", not who is running it. Each
+# value is shared by anyone running the tool and is copied by other scanners, so every entry
+# is low confidence. A match is shown on the triage record; it never changes the record's
+# judgement or reaches the blocklist.
+
+[[indicators]]
+id = "sip-ua-sipvicious"
+type = "sip_user_agent"
+match = "exact"
+value = "friendly-scanner"
+label = "SIP scanner tooling: SIPVicious (svmap, svwar, svcrack)"
+tool = "SIPVicious"
+confidence = "low"
+sources = [
+    "https://github.com/EnableSecurity/sipvicious/blob/v0.3.8/sipvicious/libs/svhelper.py#L583",
+    "https://github.com/EnableSecurity/sipvicious/blob/v0.3.8/sipvicious/libs/svhelper.py#L620",
+]
+reported = "2026-11-28"
+notes = "makeRequest in SIPVicious sends User-Agent: friendly-scanner by default, and svmap, svwar and svcrack use the default. Many other SIP scanners copy this value, so a match means SIPVicious or a tool imitating it."
+
+[[indicators]]
+id = "sip-ua-sippts"
+type = "sip_user_agent"
+match = "exact"
+value = "pplsip"
+label = "SIP scanner tooling: sippts"
+tool = "sippts"
+confidence = "low"
+sources = [
+    "https://github.com/Pepelux/sippts/blob/v4.2.2/src/sippts/sipscan.py#L75",
+    "https://github.com/Pepelux/sippts/blob/v4.2.2/src/sippts/lib/params.py#L558-L561",
+]
+reported = "2026-11-28"
+notes = "sippts scan, send, ping and invite send User-Agent: pplsip unless the -ua option is given. Changed with one option and shared by anyone running sippts."
+
+[[indicators]]
+id = "sip-ua-sipsak"
+type = "sip_user_agent"
+match = "prefix"
+value = "sipsak "
+label = "SIP tooling: sipsak"
+tool = "sipsak"
+confidence = "low"
+sources = ["https://github.com/nils-ohlmeier/sipsak/blob/0.9.8.1/src/sipsak.h#L121-L122"]
+reported = "2026-11-28"
+notes = "sipsak sends User-Agent: sipsak <version>. sipsak is a general SIP test tool used by administrators as well as scanners, so a match names the tool only."

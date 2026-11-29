@@ -800,6 +800,7 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
             else:
                 from agents.behaviours import from_config as rules_from_config
                 from agents.indicators import from_config as indicators_from_config
+                from agents.rdns import from_config as rdns_from_config
                 from agents.triage import run_triage
 
                 from agents.triage import MAX_RECORDS_PER_RUN, RECORD_RETENTION_DAYS
@@ -814,7 +815,8 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
                                                             RECORD_RETENTION_DAYS)),
                         geo=_geo(), shodan=_shodan(),
                         indicators=indicators_from_config(cp), rules=rules_from_config(cp),
-                        analyses_store=_analyses_store(cp, state, llm))
+                        analyses_store=_analyses_store(cp, state, llm),
+                        rdns=rdns_from_config(cp, state))
 
                 stage("triage", _triage)
         if args.command in ("respond", "run-all") and \

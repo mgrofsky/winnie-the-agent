@@ -1,0 +1,32 @@
+# Internet-measurement scanners whose operators publish how their traffic identifies itself,
+# each with the operator's own page. Class research: a match says which measurement project
+# the traffic claims to come from. A user agent is easily copied; a forward-confirmed
+# reverse-DNS name under the operator's domain needs that domain's owner to agree. A match
+# is shown on the triage record; it never changes the record's judgement or reaches the
+# blocklist.
+
+[[indicators]]
+id = "research-ua-censys"
+type = "user_agent"
+match = "contains"
+value = "CensysInspect/"
+class = "research"
+label = "Research scanner: Censys (published user agent)"
+tool = "Censys"
+confidence = "low"
+sources = ["https://docs.censys.com/docs/opt-out-of-data-collection"]
+reported = "2026-11-28"
+notes = "Censys states that its HTTP-based scans use the user agent Mozilla/5.0 (compatible; CensysInspect/1.1; +https://about.censys.io/). Anyone can send the same string; the same page lists Censys's scanning address ranges."
+
+[[indicators]]
+id = "research-rdns-internet-measurement"
+type = "rdns"
+match = "suffix"
+value = "internet-measurement.com"
+class = "research"
+label = "Research scanner: driftnet.io (internet-measurement.com host name)"
+tool = "driftnet.io"
+confidence = "medium"
+sources = ["https://internet-measurement.com/"]
+reported = "2026-11-28"
+notes = "driftnet.io states that internet-measurement.com is used to discover and measure exposed services and that its traffic comes from that domain and its published address ranges. Matched only on a forward-confirmed reverse-DNS name, which the domain's owner controls."

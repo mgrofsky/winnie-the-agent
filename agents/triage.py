@@ -31,6 +31,7 @@ from agents import analyses, chain
 from agents.analyses import AnalysisStore, Keyed
 from agents.behaviours import BehaviourMatch, RuleSet
 from agents.indicators import IndicatorMatch, IndicatorSet
+from agents.rdns import PtrLookup
 from agents.llm import (
     JsonLLM,
     LLMOutputError,
@@ -164,13 +165,13 @@ class GeoInfo(Strict):
     # Build dates (UTC day) of the location and network database files, when they say.
     location_built: str = Field(default="", pattern=DAY_PATTERN)
     network_built: str = Field(default="", pattern=DAY_PATTERN)
-    # Reverse DNS name. Nothing sets it today (it needs a live query); left for later.
+    # The source's forward-confirmed reverse-DNS name (``agents.rdns``), when looked up.
     rdns: Optional[str] = Field(default=None, max_length=253)
 
     @property
     def empty(self) -> bool:
         return not (self.note or self.country_code or self.country or self.region
-                    or self.city or self.asn is not None or self.as_org)
+                    or self.city or self.asn is not None or self.as_org or self.rdns)
 
 
 def geo_short(g: Optional[GeoInfo]) -> str:
@@ -1579,20 +1580,46 @@ def with_findings(record: TriageRecord, indicators: list[IndicatorMatch],
                                      "behaviours": list(behaviours)[:100]})
 
 
+def with_rdns(record: TriageRecord, name: Optional[str]) -> TriageRecord:
+    """``record`` with its source's confirmed host name in ``src_geo.rdns``."""
+    if not name:
+        return record
+    geo = record.src_geo or GeoInfo()
+    return record.model_copy(update={"src_geo": geo.model_copy(update={"rdns": name[:253]})})
+
+
+def session_findings(s: Session, indicators: Optional[IndicatorSet],
+                     names: Iterable[str] = ()) -> list[IndicatorMatch]:
+    """The indicator matches of an SSH session: its client identification string, its
+    source address and its source's confirmed host names. Never raises."""
+    if indicators is None:
+        return []
+    try:
+        return indicators.match(Counter({s.client: 1}) if s.client else Counter(), [],
+                                [s.src_ip], protocol=s.protocol, names=names)
+    except Exception as exc:  # noqa: BLE001 - a bad entry must not stop triage
+        log.error("findings for %s failed: %s", s.session_id, type(exc).__name__)
+        return []
+
+
 def campaign_findings(c: Campaign, indicators: Optional[IndicatorSet],
-                      rules: Optional[RuleSet], ledger: Optional[chain.Ledger] = None
+                      rules: Optional[RuleSet], ledger: Optional[chain.Ledger] = None,
+                      names: Iterable[str] = ()
                       ) -> tuple[list[IndicatorMatch], list[BehaviourMatch]]:
-    """The indicator matches (full client counter, every kept request, each address) and
-    behaviour matches of a campaign: rules over its requests and, with ``ledger``, rules
-    over its source's evidence across services in a window overlapping the campaign's
-    first and last event. Never raises: a failure is logged and matches nothing."""
+    """The indicator matches (full client counter compared with the entries for the
+    campaign's protocol, every kept request, each address, the source's confirmed host
+    names) and behaviour matches of a campaign: rules over its requests and, with
+    ``ledger``, rules over its source's evidence across services in a window overlapping
+    the campaign's first and last event. Never raises: a failure is logged and matches
+    nothing."""
     matched: list[IndicatorMatch] = []
     found: list[BehaviourMatch] = []
     if c.unverified_source:
         return matched, found
     try:
         if indicators is not None:
-            matched = indicators.match(c.clients, c.requests, c.addresses)
+            matched = indicators.match(c.clients, c.requests, c.addresses,
+                                       protocol=c.protocol, names=names)
         if rules is not None:
             found = rules.evaluate(c.requests)
             if ledger is not None:
@@ -1700,7 +1727,8 @@ def run_triage(log_path: os.PathLike | str, reports_dir: os.PathLike | str, llm:
                rules: Optional[RuleSet] = None,
                analyses_store: Optional[AnalysisStore] = None,
                on_record: Optional[Callable[[TriageRecord], None]] = None,
-               ledger: Optional[chain.Ledger] = None) -> dict:
+               ledger: Optional[chain.Ledger] = None,
+               rdns: Optional[PtrLookup] = None) -> dict:
     """Triage what finished since the last run.
 
     The cursor is saved after every item, so a crash or provider outage loses nothing.
@@ -1724,6 +1752,11 @@ def run_triage(log_path: os.PathLike | str, reports_dir: os.PathLike | str, llm:
     they are evaluated. A ``ledger`` passed in is used in place of the stored one (the
     read-only report passes an empty one without caps). ``on_record`` is called with each
     record (also on a dry run).
+
+    With ``rdns`` (``agents.rdns.PtrLookup``), each record's verified source address gets
+    one forward-confirmed PTR lookup: the name is stored in ``src_geo.rdns`` and matched by
+    ``rdns`` indicators. SSH sessions are matched by their client identification string,
+    source address and host name (``session_findings``).
     """
     reports_dir = Path(reports_dir)
     state = Path(state_dir) if state_dir else reports_dir / "state"
@@ -1805,11 +1838,14 @@ def run_triage(log_path: os.PathLike | str, reports_dir: os.PathLike | str, llm:
                 cursor.mark(s.session_id, s.last_offset, failed=True)
                 save()
             continue
+        name = _ptr(rdns, s.src_ip)
+        record = with_findings(record, session_findings(s, indicators, [name] if name else []),
+                               [])
         if on_record is not None:
             on_record(record)
         if not dry_run:
-            write_record(with_shodan(with_geo(_attribute(record, ht_sources), geo), shodan),
-                         reports_dir)
+            write_record(with_rdns(with_shodan(with_geo(_attribute(record, ht_sources), geo),
+                                               shodan), name), reports_dir)
             cursor.mark(s.session_id, s.last_offset)
             save()
         written.append(record.id)
@@ -1822,7 +1858,9 @@ def run_triage(log_path: os.PathLike | str, reports_dir: os.PathLike | str, llm:
             continue
         tokens = sorted(set(c.honeytokens) | set(_honeytokens_in(
             list(c.passwords) + list(c.usernames) + c.commands, ht_values)))
-        matched, found = campaign_findings(c, indicators, rules, ledger)
+        name = None if c.unverified_source else _ptr(rdns, c.src_ip)
+        matched, found = campaign_findings(c, indicators, rules, ledger,
+                                           [name] if name else [])
         asking = rules.narrative(found) if rules is not None and found else []
         worthy = needs_llm(c, tokens, asking)
         stored = campaign_analysis(store, c) if store is not None and worthy else None
@@ -1847,8 +1885,8 @@ def run_triage(log_path: os.PathLike | str, reports_dir: os.PathLike | str, llm:
         if on_record is not None:
             on_record(record)
         if not dry_run:
-            write_record(with_shodan(with_geo(_attribute(record, ht_sources), geo), shodan),
-                         reports_dir)
+            write_record(with_rdns(with_shodan(with_geo(_attribute(record, ht_sources), geo),
+                                               shodan), name), reports_dir)
             for cid in member_ids:
                 cursor.mark(cid, c.last_offset)
             save()
@@ -1871,11 +1909,24 @@ def run_triage(log_path: os.PathLike | str, reports_dir: os.PathLike | str, llm:
             reports_dir, retention_days, now or datetime.datetime.now(datetime.timezone.utc))
         if store is not None:
             store.save()
+        if rdns is not None:
+            rdns.save()
     return {"written": written, "dropped": dropped, "deferred": deferred, "llm_calls": calls,
             "analyses_reused": reused,
             "malformed_lines": parsed.malformed, "model_stopped": stop_reason,
             "bytes_read": parsed.end_offset - parsed.start_offset, "records_removed": removed,
             "pending_bytes": pending_bytes}
+
+
+def _ptr(rdns: Optional[PtrLookup], address: str) -> Optional[str]:
+    """The confirmed host name of ``address``, or None. Never raises."""
+    if rdns is None or address == UNVERIFIED_SOURCE:
+        return None
+    try:
+        return rdns.lookup(address)
+    except Exception as exc:  # noqa: BLE001 - a lookup failure is never a triage error
+        log.warning("reverse-DNS lookup failed: %s", type(exc).__name__)
+        return None
 
 
 def behaviour_report(log_path: os.PathLike | str, rules: Optional[RuleSet],

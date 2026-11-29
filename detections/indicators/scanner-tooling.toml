@@ -11,6 +11,7 @@ type = "user_agent"
 match = "exact"
 value = "Mozilla/5.0 (compatible; Nmap Scripting Engine; https://nmap.org/book/nse.html)"
 label = "Scanner tooling: Nmap Scripting Engine HTTP library"
+tool = "Nmap"
 confidence = "low"
 sources = ["https://github.com/nmap/nmap/blob/v7.992/nselib/http.lua#L160"]
 reported = "2026-11-28"
@@ -22,6 +23,7 @@ type = "user_agent"
 match = "contains"
 value = "(Hydra"
 label = "Scanner tooling: THC Hydra HTTP modules"
+tool = "THC Hydra"
 confidence = "low"
 sources = [
     "https://github.com/vanhauser-thc/thc-hydra/blob/v9.9/hydra-http.c#L110",
@@ -36,6 +38,7 @@ type = "user_agent"
 match = "prefix"
 value = "sqlmap/"
 label = "Scanner tooling: sqlmap"
+tool = "sqlmap"
 confidence = "low"
 sources = ["https://github.com/sqlmapproject/sqlmap/blob/1.10/lib/core/settings.py#L22-L28"]
 reported = "2026-11-28"
@@ -47,6 +50,7 @@ type = "user_agent"
 match = "prefix"
 value = "Fuzz Faster U Fool"
 label = "Scanner tooling: ffuf"
+tool = "ffuf"
 confidence = "low"
 sources = ["https://github.com/ffuf/ffuf/blob/v2.3.0/pkg/runner/simple.go#L204"]
 reported = "2026-11-28"
@@ -58,6 +62,7 @@ type = "user_agent"
 match = "exact"
 value = "httpx - Open-source project (github.com/projectdiscovery/httpx)"
 label = "Scanner tooling: ProjectDiscovery httpx (fixed user agent)"
+tool = "httpx"
 confidence = "low"
 sources = [
     "https://github.com/projectdiscovery/httpx/blob/v1.12.0/common/httpx/option.go#L95",
@@ -72,6 +77,7 @@ type = "user_agent"
 match = "exact"
 value = "Nuclei - Open-source project (github.com/projectdiscovery/nuclei)"
 label = "Scanner tooling: ProjectDiscovery nuclei (older releases)"
+tool = "nuclei"
 confidence = "low"
 sources = [
     "https://github.com/projectdiscovery/nuclei/blob/v2.3.0/v2/pkg/protocols/http/build_request.go#L185",
@@ -80,3 +86,39 @@ sources = [
 ]
 reported = "2026-11-28"
 notes = "Nuclei v2.3.0 to v2.3.4 send this fixed user agent; from v2.3.5 on, nuclei sends a random browser user agent. Trivially changed and shared by anyone running those releases."
+
+[[indicators]]
+id = "scanner-ua-zgrab"
+type = "user_agent"
+match = "prefix"
+value = "Mozilla/5.0 zgrab/"
+label = "Scanner tooling: ZMap zgrab2 HTTP module"
+tool = "zgrab2"
+confidence = "low"
+sources = ["https://github.com/zmap/zgrab2/blob/v1.0.0/modules/http/scanner.go#L54"]
+reported = "2026-11-28"
+notes = "The zgrab2 HTTP module sends Mozilla/5.0 zgrab/0.x unless --user-agent is given. zgrab2 is open source and used by research scanners and by anyone else; a match names the tool, not who runs it."
+
+[[indicators]]
+id = "scanner-ua-l9explore"
+type = "user_agent"
+match = "prefix"
+value = "l9explore/"
+label = "Scanner tooling: LeakIX l9explore"
+tool = "LeakIX l9explore"
+confidence = "low"
+sources = ["https://github.com/LeakIX/l9explore/blob/v1.3.2/explore.go#L165"]
+reported = "2026-11-28"
+notes = "l9explore sets the user agent l9explore/<version> in its HTTP requests (1.2.2 at release v1.3.2). LeakIX runs it for its index, and anyone can run the open source tool; the string is changed by editing one line."
+
+[[indicators]]
+id = "scanner-ua-l9tcpid"
+type = "user_agent"
+match = "prefix"
+value = "l9tcpid/"
+label = "Scanner tooling: LeakIX l9tcpid"
+tool = "LeakIX l9tcpid"
+confidence = "low"
+sources = ["https://github.com/LeakIX/l9tcpid/blob/v1.1.1/httpbanner.go#L44"]
+reported = "2026-11-28"
+notes = "l9tcpid sends User-Agent: l9tcpid/<version> in its HTTP banner request (v1.1.0 at release v1.1.1). LeakIX runs it for its index, and anyone can run the open source tool."
