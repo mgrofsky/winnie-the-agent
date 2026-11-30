@@ -1191,13 +1191,14 @@ def test_behaviours_reports_rule_matches_over_a_log_and_writes_nothing(tmp_path,
 def test_behaviours_report_lists_the_tool_request_rules(tmp_path, monkeypatch, capsys):
     from agent_fakes import ts
 
-    from agents.behaviours import load_rules
+    from wordlist_fixture import SYNTHETIC_PATHS, wordlist_dirs
 
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-used")
     ip = "203.0.113.92"
     old = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=2)
            ).replace(minute=5, second=0, microsecond=0)
-    paths = next(r for r in load_rules().rules if r.id == "artex-api-wordlist").paths
+    paths = SYNTHETIC_PATHS
+    rules_dir, data_dir = wordlist_dirs(tmp_path / "rules")
     events = [trap_event("http", "command", ip, f"http-w{i}", i / 600, dst_port=80,
                          data={"method": "GET", "path": p, "status": 200, "host": "web01"})
               for i, p in enumerate(paths)]
@@ -1213,10 +1214,12 @@ def test_behaviours_report_lists_the_tool_request_rules(tmp_path, monkeypatch, c
                           ).isoformat()
     log = write_log(tmp_path / "log.jsonl", events)
     cfg = tmp_path / "config.ini"
-    cfg.write_text("[honeypot]\nlog_file = log.jsonl\n")
+    cfg.write_text(f"[honeypot]\nlog_file = log.jsonl\n"
+                   f"[behaviours]\npath = {rules_dir}\ndata_path = {data_dir}\n")
     assert cli.main(["behaviours", "--log", str(log), "--config", str(cfg), "--state-dir",
                      str(tmp_path / "state"), "--reports-dir", str(tmp_path / "r")]) == 0
     report = json.loads(capsys.readouterr().out)
+    assert report["inactive_rules"] == []
     wordlist = report["rules"]["artex-api-wordlist"]
     assert (wordlist["records"], wordlist["sources"]) == (1, 1)
     assert "203_0_113_92" in wordlist["record_ids"][0]

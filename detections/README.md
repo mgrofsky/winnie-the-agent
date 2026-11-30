@@ -146,7 +146,8 @@ left out whole and logged.
 
 `detections/behaviours/*.toml` hold rules over a campaign's HTTP request sequence, and two
 kinds over a source's activity across every service; `[behaviours] enabled` and `path`
-turn them off or point at other files. Each `[[rules]]`
+turn them off or point at other files, and `data_path` names the folder of rule data files
+(default `detections/data`). Each `[[rules]]`
 entry has `id`, `kind`, `label`, `confidence`, `description`, optional `enabled`,
 `sources` and `notes`, and the kind's thresholds:
 
@@ -158,7 +159,7 @@ entry has `id`, `kind`, `label`, `confidence`, `description`, optional `enabled`
 | `recovery_probing` | `min_steps`, `min_flows` | that many username, recovery, reset or activation flow requests across that many flow kinds |
 | `marker_reuse` | `min_hits`, `other_source_only` | a per-source marker served to a source came back in a request (with `other_source_only`, from a different source) |
 | `single_probe` | `min_targets`, `max_per_target`, `follow_seconds` | at least `min_targets` targets (destination port, host name, site) each received a single GET that asked to close its connection (`conn_close`) and was the only request on it, and no target received more than `max_per_target`; a probe answered 3xx whose next request to the same host and port, within `follow_seconds`, asks for another path is followed, and neither request counts |
-| `path_set` | `paths`, `distinctive`, `min_paths`, `min_distinctive`, `window_seconds` | inside some window of `window_seconds` (1 to 3600), at least `min_paths` distinct paths of `paths` were requested, at least `min_distinctive` of them from `distinctive` (a subset of `paths`); paths match exactly and case-sensitively, one trailing slash is ignored on either side, and the query is not part of the path; at most 1,000 paths and 200 distinctive, each printable ASCII starting with `/`, at most 200 characters, without `?` or `#` |
+| `path_set` | `paths`, `distinctive`, `min_paths`, `min_distinctive`, `window_seconds` | inside some window of `window_seconds` (1 to 3600), at least `min_paths` distinct paths of `paths` were requested, at least `min_distinctive` of them from `distinctive` (a subset of `paths`); paths match exactly and case-sensitively, one trailing slash is ignored on either side, and the query is not part of the path; at most 1,000 paths and 200 distinctive, each printable ASCII starting with `/`, at most 200 characters, without `?` or `#`; or the paths from a file (see below) |
 | `ordered_sequence` | `steps`, `window_seconds`, `interleaved`, `retry_after_405` | the `steps` (2 to 16, each a `path` and one to eight upper-case `methods`) were requested in order on one host name and port, first to last inside `window_seconds` (1 to 300); with `interleaved` (the default), other requests may sit between steps; with `retry_after_405` set to a method, a request of that method for a step's path right after the step's request was answered 405 belongs to the step; paths compare as in `path_set` |
 | `service_chain` | `window_seconds`, `min_stages`, `sweep_min_ports`, `enum_min_paths`, `probe_min_requests`, `auth_min_attempts` | one source (an IPv4 address or an IPv6 /64) shows at least `min_stages` of four stages inside some window of `window_seconds` (whole minutes, 60 to 3600) that overlaps the record: `sweep` (that many destination ports, any service), `enumeration` (that many distinct HTTP paths), `probing` (that many HTTP requests with an injection or traversal marker in the path, query or logged body), `authentication` (that many attempts on any service, SSH included) |
 | `client_mix` | `window_seconds`, `min_families`, `classes` | one source (an IPv4 address or an IPv6 /64) presents at least `min_families` (2 to 16) distinct client families inside some window of `window_seconds` (whole minutes, 60 to 3600) that overlaps the record; a family is the `tool` name, or the `framework` name of a `framework` entry, of an indicator of one of `classes` (default `["framework", "tool"]`) that matched a client string the source sent: an HTTP or SIP user agent, an SSH identification string, or a `client` value; entries with the same name (trimmed, any case) are one family, and strings no entry matches never count |
@@ -198,15 +199,33 @@ campaign records whose time overlaps the window, with each family's name and the
 it was seen on, gives the `behaviour` identity unless a stronger class applies, and does
 not ask the model for a narrative.
 
+A `path_set` rule can take its paths from a file in the data folder instead of `paths`:
+`paths_file` (a file name, or a relative path inside the data folder), `paths_url` (the
+https raw URL it is fetched from, pinned to a commit), `paths_sha256` (the file's SHA-256)
+and `distinctive_sha256` (the SHA-256 of each distinctive path's text, in place of
+`distinctive`). The file format: printable ASCII lines ending in LF; a line starting with
+`#` is a comment; every other line is one path starting with `/`, as `paths` takes it; no
+blank lines; at most 256 KB and 2,000 lines. `python -m agents wordlists fetch` downloads
+each pinned file into the data folder and `python -m agents wordlists verify` checks them
+([docs/operations.md](../docs/operations.md#rule-wordlists)). At load the file is checked
+against `paths_sha256` and each distinctive digest must name one of its paths. A rule whose
+file is missing, over a cap, malformed or mismatched is inactive: it is logged once per
+process with the file and the reason, `python -m agents behaviours --validate` lists it,
+and every other rule loads.
+
 `artex.toml` ships two rules. `artex-api-wordlist` (`path_set`, medium confidence, `min_paths = 40`,
-`min_distinctive = 5`, `window_seconds = 600`): the 126 path strings of the ARTEX
-api-recon wordlist, sorted, and the 10 of them that appear in none of SecLists'
-Discovery/Web-Content API lists, `common.txt` or `quickhits.txt` (as a whole path or as the
-part after `/api/v1/`), nuclei-templates or Nmap's `http-enum` fingerprints, and that name
-no common framework route. Its `sources` link the wordlist at a pinned commit and its
-`notes` say what the distinctive paths were compared against. The match is labelled with
-the wordlist's name, gives the record the `behaviour` identity and does not ask the model
-for a narrative. It also ships `artex-fingerprint-sequence` (`ordered_sequence`, low
+`min_distinctive = 5`, `window_seconds = 600`) reads the ARTEX api-recon wordlist,
+`detections/data/artex-api-wordlist.txt`: one file of 1,794 bytes holding 126 paths, fetched
+from `https://raw.githubusercontent.com/BaaRai/ARTEX/becc47a58fa8859274a9fcd5cd9e599173f5445b/skills/api-recon/wordlists/api.txt`.
+The wordlist is licensed AGPL-3.0; it is not part of this repository and is not
+redistributed by it, and the rule is inactive until `python -m agents wordlists fetch` has
+run. Its 10 distinctive paths, the certificate, enrolment, edge, peer and renewal routes,
+appear in none of SecLists' Discovery/Web-Content API lists, `common.txt` or
+`quickhits.txt` (as a whole path or as the part after the API version prefix),
+nuclei-templates or Nmap's `http-enum` fingerprints, and name no common framework route.
+Its `sources` link the wordlist at a pinned commit and its `notes` say what the distinctive
+paths were compared against. The match is labelled with the wordlist's name, gives the
+record the `behaviour` identity and does not ask the model for a narrative. It also ships `artex-fingerprint-sequence` (`ordered_sequence`, low
 confidence, `window_seconds = 5`, `interleaved = true`, `retry_after_405 = "GET"`): a GET
 of `/`, then HEAD of `/login`, `/signup`, `/app` and `/docs`, the order of ARTEX's
 task-start target fingerprint, with its `notes` giving the timeouts, the 405 fallback and

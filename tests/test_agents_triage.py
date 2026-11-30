@@ -608,11 +608,15 @@ def _recon_events(n_items=10, client="norma/0.4", ip=RECON_IP):
     return out
 
 
-def _sets():
+def _sets(wordlist_tmp=None):
+    """The shipped indicators and rules; with ``wordlist_tmp``, the wordlist rule loaded
+    from a synthetic file written there."""
     from agents.behaviours import load_rules
     from agents.indicators import load_indicators
+    from wordlist_fixture import wordlist_rules
 
-    return {"indicators": load_indicators(), "rules": load_rules()}
+    rules = wordlist_rules(wordlist_tmp) if wordlist_tmp is not None else load_rules()
+    return {"indicators": load_indicators(), "rules": rules}
 
 
 def test_campaign_record_carries_the_sequence_in_order_with_offsets(tmp_path):
@@ -757,12 +761,12 @@ WORDLIST_IP = "203.0.113.80"
 
 
 def _wordlist_events(ip=WORDLIST_IP, status=200):
-    """One GET for each path of the shipped ``artex-api-wordlist`` set, a tenth of a second
+    """One GET for each path of a synthetic ``artex-api-wordlist`` set, a tenth of a second
     apart, as a wordlist run sends them. Answered 404, the run also matches
     ``adaptive-retries``."""
-    from agents.behaviours import load_rules
+    from wordlist_fixture import SYNTHETIC_PATHS
 
-    paths = next(r for r in load_rules().rules if r.id == "artex-api-wordlist").paths
+    paths = SYNTHETIC_PATHS
     return [trap_event("http", "command", ip, f"http-w{i}", i / 600, dst_port=80,
                        client="Go-http-client/1.1",
                        data={"method": "GET", "path": p, "status": status, "host": "web01",
@@ -780,7 +784,8 @@ def test_a_wordlist_run_is_recorded_shown_and_changes_nothing_else(tmp_path):
     (tmp_path / "plain").mkdir()
     (tmp_path / "found").mkdir()
     _, plain_dir = _run(tmp_path / "plain", _wordlist_events(), None)
-    _, found_dir = _run(tmp_path / "found", _wordlist_events(), None, **_sets())
+    _, found_dir = _run(tmp_path / "found", _wordlist_events(), None,
+                        **_sets(tmp_path / "rules"))
     plain, found = load_records(plain_dir)[0], load_records(found_dir)[0]
     assert [(b.id, b.kind, b.count, b.confidence) for b in found.behaviours] == [
         ("artex-api-wordlist", "path_set", 126, "medium")]
@@ -796,13 +801,13 @@ def test_a_wordlist_run_is_recorded_shown_and_changes_nothing_else(tmp_path):
 
 def test_a_wordlist_run_alone_does_not_ask_the_model(tmp_path):
     llm = FakeJsonLLM(GOOD_TRIAGE)
-    out, reports = _run(tmp_path, _wordlist_events(), llm, **_sets())
+    out, reports = _run(tmp_path, _wordlist_events(), llm, **_sets(tmp_path / "rules"))
     assert out["llm_calls"] == 0 and llm.calls == []
     assert [b.id for b in load_records(reports)[0].behaviours] == ["artex-api-wordlist"]
     # Answered 404, the same run also matches adaptive-retries, which asks for a narrative.
     (tmp_path / "404").mkdir()
     out, reports = _run(tmp_path / "404", _wordlist_events(status=404), FakeJsonLLM(
-        GOOD_TRIAGE), **_sets())
+        GOOD_TRIAGE), **_sets(tmp_path / "rules404"))
     assert {b.id for b in load_records(reports)[0].behaviours} == {"artex-api-wordlist",
                                                                    "adaptive-retries"}
 

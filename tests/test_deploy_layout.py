@@ -1,5 +1,6 @@
 """Docker trust boundaries: who may write what (compose is parsed, never run)."""
 
+import re
 from pathlib import Path
 
 import yaml
@@ -280,12 +281,24 @@ def test_ui_overrides_keep_it_on_loopback():
     assert set(isolated["networks"]) == {"frontend"}
 
 
-def test_image_ships_the_indicator_behaviour_and_network_files():
+def test_image_ships_the_indicator_behaviour_network_and_rule_data_files():
     # Their default path is under the repository's detections/, which the image does not
     # otherwise copy (the runtime detections directory is a volume elsewhere).
     sources = _copy_sources()
     assert {"detections/indicators", "detections/behaviours",
-            "detections/networks"} <= set(sources)
+            "detections/networks", "detections/data"} <= set(sources)
     from agents import behaviours, indicators, netclass
-    for default in (indicators.DEFAULT_DIR, behaviours.DEFAULT_DIR, netclass.DEFAULT_DIR):
+    for default in (indicators.DEFAULT_DIR, behaviours.DEFAULT_DIR, behaviours.DEFAULT_DATA_DIR,
+                    netclass.DEFAULT_DIR):
         assert default.relative_to(ROOT).as_posix() in sources
+    # The fetched rule data files go in with the folder, which always exists.
+    lines = (ROOT / "Dockerfile").read_text().splitlines()
+    at = lines.index("COPY detections/networks ./detections/networks")
+    assert lines[at + 1] == "COPY detections/data ./detections/data"
+    assert (ROOT / "detections" / "data" / "README.md").is_file()
+    ignored = (ROOT / ".dockerignore").read_text().split()
+    assert not any(p.startswith("detections/data") or p in ("detections", "*.txt")
+                   for p in ignored)
+    # A default build makes no outside request.
+    assert not re.search(r"^RUN .*(curl|wget|wordlists)", (ROOT / "Dockerfile").read_text(),
+                         re.M)

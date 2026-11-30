@@ -32,7 +32,9 @@ On top of that SSH honeypot this project adds:
   authentication attempts across services. Indicator lists name the ARTEX user agents and
   the default client strings of the tools such a framework runs (Nmap, Hydra, sqlmap,
   ffuf, nuclei, httpx, headless Chromium, SIP scanners, SSH libraries). Every entry cites
-  its source, and all of it is data you can edit. See [detections/README.md](detections/README.md).
+  its source, and all of it is data you can edit. The ARTEX wordlist (AGPL-3.0) is fetched
+  at install with `python -m agents wordlists fetch`; its rule is inactive until then. See
+  [detections/README.md](detections/README.md).
 - **What each source is**: every record gets one plain label built from its matches (a
   multi-stage chain, a probe shape, another behaviour, a framework, a tool, a research
   scanner, or unidentified), and the console's Records and map filter by it.
