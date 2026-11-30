@@ -24,17 +24,12 @@ On top of that SSH honeypot this project adds:
   comes back, and safe account flows. Triage keeps each HTTP campaign's request sequence
   and matches it against indicator lists and behaviour rules kept in data files, shown
   beside the judgement and never feeding it. See [docs/web-deception.md](docs/web-deception.md).
-- **Agentic pentest frameworks**: ARTEX-style activity is recognised by what it does, with
-  client strings as supporting clues. Behaviour rules match a source that calls routes it
-  found in a served bundle or API document, retries with changes after errors, runs the
-  ARTEX API reconnaissance wordlist, sends ARTEX's task-start fingerprint sequence, shows
-  several known tools inside ten minutes, or chains a sweep, enumeration, probing and
-  authentication attempts across services. Indicator lists name the ARTEX user agents and
-  the default client strings of the tools such a framework runs (Nmap, Hydra, sqlmap,
-  ffuf, nuclei, httpx, headless Chromium, SIP scanners, SSH libraries). Every entry cites
-  its source, and all of it is data you can edit. The ARTEX wordlist (AGPL-3.0) is fetched
-  at install with `python -m agents wordlists fetch`; its rule is inactive until then. See
-  [detections/README.md](detections/README.md).
+- **Tool and behavior signals**: rules check for use of routes exposed by the decoy,
+  changed retries after errors, several known client families within ten minutes, and
+  activity chained across services. Client indicators cover scanners, browsers, SSH
+  libraries and frameworks, with ARTEX as one example. Matches are clues for investigation,
+  not proof of which tool or person is behind a session. The rules are editable data files;
+  see [Detection rules and sources](#detection-rules-and-sources).
 - **What each source is**: every record gets one plain label built from its matches (a
   multi-stage chain, a probe shape, another behaviour, a framework, a tool, a research
   scanner, or unidentified), and the console's Records and map filter by it.
@@ -387,6 +382,24 @@ On a remote host, reach it with `ssh -L 8480:127.0.0.1:8480 <host>`. Sign-in, ac
 (approve, reject, unblock) and the AWS setup are in
 [docs/operations.md](docs/operations.md#operator-console).
 
+## Detection rules and sources
+
+The [indicator lists](detections/indicators/) and [behavior rules](detections/behaviours/)
+keep source references, matching conditions and confidence labels alongside the rules.
+The [rule guide](detections/README.md) explains how to read and change them.
+
+ARTEX is one example in that library. Its [client indicators](detections/indicators/agentic-frameworks.toml)
+and [request-pattern rules](detections/behaviours/artex.toml) draw on these sources:
+
+- [Microsoft analysis](https://www.microsoft.com/en-us/security/blog/2026/11/25/what-defenders-need-to-know-artex-agentic-ai-framework-threat-actors-abuse/): user-agent strings and observed behavior.
+- [Wiz field observations](https://www.wiz.io/blog/artex-in-the-wild-storm-0940-expands-targeting-of-it-and-software-vendors): client strings, reconnaissance paths and use of discovered routes.
+- [API wordlist source](https://github.com/BaaRai/ARTEX/blob/becc47a58fa8859274a9fcd5cd9e599173f5445b/skills/api-recon/wordlists/api.txt): the paths used by the path-set rule, pinned to the reviewed commit. The file is AGPL-3.0 and is fetched at install with `python -m agents wordlists fetch`; the rule is inactive until then.
+- [Request sequence source](https://github.com/BaaRai/ARTEX/blob/becc47a58fa8859274a9fcd5cd9e599173f5445b/server/target_fingerprint.go): the optional GET/HEAD fingerprint sequence, pinned to the reviewed commit.
+
+These sources inform the patterns; Winnie defines the matching thresholds and confidence
+labels. Client strings can be changed or copied, and other tools can send the same requests.
+A match does not confirm ARTEX, an AI agent, or the identity of the operator.
+
 ## Safety design
 
 - **No real system.** The SSH and Telnet shells are model output or canned text. The
@@ -510,3 +523,4 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md).
 MIT. See [LICENSE](LICENSE). This project is based on
 [DECEIVE](https://github.com/Cisco-Talos/DECEIVE) by Cisco Talos / Splunk, released under the
 MIT License; the original copyright notice is kept in `LICENSE`.
+
