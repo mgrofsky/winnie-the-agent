@@ -24,6 +24,18 @@ On top of that SSH honeypot this project adds:
   comes back, and safe account flows. Triage keeps each HTTP campaign's request sequence
   and matches it against indicator lists and behaviour rules kept in data files, shown
   beside the judgement and never feeding it. See [docs/web-deception.md](docs/web-deception.md).
+- **Agentic pentest frameworks**: ARTEX-style activity is recognised by what it does, with
+  client strings as supporting clues. Behaviour rules match a source that calls routes it
+  found in a served bundle or API document, retries with changes after errors, runs the
+  ARTEX API reconnaissance wordlist, sends ARTEX's task-start fingerprint sequence, shows
+  several known tools inside ten minutes, or chains a sweep, enumeration, probing and
+  authentication attempts across services. Indicator lists name the ARTEX user agents and
+  the default client strings of the tools such a framework runs (Nmap, Hydra, sqlmap,
+  ffuf, nuclei, httpx, headless Chromium, SIP scanners, SSH libraries). Every entry cites
+  its source, and all of it is data you can edit. See [detections/README.md](detections/README.md).
+- **What each source is**: every record gets one plain label built from its matches (a
+  multi-stage chain, a probe shape, another behaviour, a framework, a tool, a research
+  scanner, or unidentified), and the console's Records and map filter by it.
 - **Budgets**: every model call first reserves its estimated tokens against per-session,
   per-source and daily token budgets, with concurrency limits, all enforced in code. They
   are estimates, not provider billing, and calls in flight can pass a limit by the
@@ -37,14 +49,23 @@ On top of that SSH honeypot this project adds:
 - **Triage**: one validated record per SSH session or per trap campaign, plus a daily digest.
   A command sequence the model already analysed, from any address, gets the stored answer
   filled with its own tokens, with no model call (`python -m agents analyses`).
-- **Where addresses are** (optional): country, city and network owner of each source,
-  read from GeoLite2 or DB-IP Lite database files on disk (no network call), stored on
-  the triage record and shown in the console and the digest.
-- **What Shodan already knows** (optional, off by default): open ports, host names, tags
-  and known CVEs that Shodan's public InternetDB holds for interesting sources, looked up
-  by the agents (never a honeypot container), or delivered through the object store by a
-  lookup outside the sensor, checked as untrusted data and shown in the console. Free for
-  non-commercial use.
+- **Open-source intelligence on each source**: public data added to the record and shown in
+  the console, none of it changing a judgement.
+  - **Where it is** (optional): country, city and network owner, read from GeoLite2 or
+    DB-IP Lite database files on disk (no network call), also shown in the digest.
+  - **What kind of network it is on**: cloud, hosting, VPN, Tor exit, content network,
+    residential ISP, mobile carrier, business, education, government or research scanner,
+    with an icon, decided offline from a list of AS numbers checked against PeeringDB or
+    registry records, plus range files you add.
+  - **Who announces themselves**: internet-measurement scanners such as Censys, Driftnet,
+    Modat and ONYPHE, told apart from other traffic by the user agents, host names and
+    networks their operators publish.
+  - **Its reverse DNS name** (optional, off by default): looked up by the agents and
+    kept only when the name resolves back to the address.
+  - **What Shodan already knows** (optional, off by default): open ports, host names, tags
+    and known CVEs that Shodan's public InternetDB holds for interesting sources, looked up
+    by the agents (never a honeypot container), or delivered through the object store by a
+    lookup outside the sensor, checked as untrusted data. Free for non-commercial use.
 - **Indicators to OTX** (optional, off by default, dry run until you turn sending on): the
   addresses of proven sources that did more than probe, and the SHA-256 of files they
   uploaded, added to one AlienVault OTX pulse per day. Never attacker-written text. A
