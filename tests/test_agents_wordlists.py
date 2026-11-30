@@ -296,6 +296,7 @@ def test_fetch_writes_the_file_byte_for_byte(pinned):
     out = wordlists.fetch(rules_dir, data, transport=transport, resolver=resolver)
     assert out["ok"] and out["files"][0]["state"] == "written"
     assert (data / "list.txt").read_bytes() == body
+    assert (data / "list.txt").stat().st_mode & 0o777 == 0o644
     [call] = transport.calls
     assert (call["method"], call["url"], call["address"]) == ("GET", URL, "198.51.100.10")
     assert call["max_bytes"] == MAX_PATHS_FILE_BYTES and call["timeout"] == wordlists.TIMEOUT

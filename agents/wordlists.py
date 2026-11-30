@@ -133,7 +133,8 @@ def download(pin: Pin, transport=None, resolver: Optional[Callable] = None) -> b
 
 def write_file(target: Path, body: bytes, sha256: str) -> None:
     """Write ``body`` to ``target`` through a temporary file in the same folder, checked
-    against ``sha256`` before the rename. On any failure the temporary file is removed and
+    against ``sha256`` before the rename. The file is readable by every user (mode 0644), so
+    an image that copies it can read it as its runtime user. On any failure the temporary file is removed and
     ``target`` is left as it was."""
     target.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.", suffix=".part")
@@ -141,6 +142,7 @@ def write_file(target: Path, body: bytes, sha256: str) -> None:
         with os.fdopen(fd, "wb") as f:
             f.write(body)
             f.flush()
+            os.fchmod(f.fileno(), 0o644)
             os.fsync(f.fileno())
         with open(tmp, "rb") as f:
             if hashlib.sha256(f.read(MAX_PATHS_FILE_BYTES + 1)).hexdigest() != sha256:
