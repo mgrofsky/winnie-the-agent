@@ -125,6 +125,27 @@ def test_a_missing_file_leaves_every_other_rule_loading_and_logs_once(tmp_path, 
     assert len(load_rules(rules_dir, data_dir).rules) == 10
 
 
+@pytest.mark.parametrize("call", ["resolve", "exists", "is_file"])
+def test_a_data_folder_that_cannot_be_read_leaves_every_other_rule_loading(
+        tmp_path, monkeypatch, call):
+    rules_dir, data_dir = wordlist_dirs(tmp_path)
+    assert len(load_rules(rules_dir, data_dir).rules) == 10
+    real = getattr(Path, call)
+
+    def refused(self, *args, **kwargs):
+        if self.name == FILE_NAME:
+            raise PermissionError(13, "Permission denied")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, call, refused)
+    loaded = load_rules(rules_dir, data_dir)
+    assert len(loaded.rules) == 9 and loaded.errors == []
+    [entry] = loaded.inactive
+    assert entry["id"] == RULE_ID and entry["state"] == "invalid"
+    assert "PermissionError" in entry["reason"]
+    assert not wordlists.verify(rules_dir, data_dir)["ok"]
+
+
 @pytest.mark.parametrize("name", ["../list.txt", "a/../list.txt", "/etc/passwd",
                                   "a\\list.txt", ".", "..", "a//b", "", " list.txt",
                                   "-list.txt", "a" * 201])

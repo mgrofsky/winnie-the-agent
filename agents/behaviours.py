@@ -662,8 +662,12 @@ def paths_file_target(data_dir: Path, name: str) -> Path:
     """Where ``name`` sits inside ``data_dir``. Refuses a name that leaves the folder,
     directly or through a symbolic link."""
     _paths_file_name(name)
-    root = Path(data_dir).resolve()
-    target = (root / name).resolve()
+    try:
+        root = Path(data_dir).resolve()
+        target = (root / name).resolve()
+    except (OSError, RuntimeError) as exc:
+        raise PathsFileError("invalid", f"the data folder cannot be read ({type(exc).__name__})") \
+            from None
     if not target.is_relative_to(root) or target == root:
         raise PathsFileError("invalid", "its name leads outside the data folder")
     return target
@@ -673,13 +677,15 @@ def read_pinned_bytes(data_dir: Path, name: str, sha256: str) -> bytes:
     """The bytes of a pinned paths file, at most ``MAX_PATHS_FILE_BYTES``, checked against
     ``sha256``."""
     target = paths_file_target(data_dir, name)
-    if not target.exists():
-        raise PathsFileError("missing", "the file is missing")
-    if not target.is_file():
-        raise PathsFileError("invalid", "it is not a regular file")
     try:
+        if not target.exists():
+            raise PathsFileError("missing", "the file is missing")
+        if not target.is_file():
+            raise PathsFileError("invalid", "it is not a regular file")
         with open(target, "rb") as f:
             raw = f.read(MAX_PATHS_FILE_BYTES + 1)
+    except PathsFileError:
+        raise
     except OSError as exc:
         raise PathsFileError("invalid", f"it cannot be read ({type(exc).__name__})") from None
     if len(raw) > MAX_PATHS_FILE_BYTES:
