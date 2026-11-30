@@ -36,7 +36,11 @@ A rule file (``detections/behaviours/*.toml``) holds ``[[rules]]`` entries. Each
 - ``path_set``: inside some ``window_seconds``, at least ``min_paths`` distinct paths of
   the rule's ``paths``, at least ``min_distinctive`` of them from its ``distinctive``
   subset. Paths match exactly and case-sensitively; one trailing slash is ignored on both
-  sides (``/api/v1/edges/`` is ``/api/v1/edges``), and the query is never part of a path.
+  sides (``/api/v1/items/`` is ``/api/v1/items``), and the query is never part of a path.
+  The paths can instead come from a file in the data folder (``paths_file``, pinned by
+  ``paths_url`` and ``paths_sha256``), with the distinctive subset named by the SHA-256 of
+  each path (``distinctive_sha256``); see ``read_paths_file``. Such a rule is inactive
+  until its file is present and matches its digest.
 - ``ordered_sequence``: the rule's ``steps`` (each a path and the methods that count for it)
   requested in order on one host name and port, from the first step to the last inside
   ``window_seconds``. With ``interleaved``, other requests may sit between steps. With
@@ -53,6 +57,7 @@ judgement, high-signal counts, blocklist reasons or exports. A match of a kind i
 from __future__ import annotations
 
 import datetime
+import hashlib
 import logging
 import re
 import tomllib
@@ -70,14 +75,23 @@ from agents.indicators import ID_PATTERN, Confidence, IndicatorClass
 log = logging.getLogger("agents.behaviours")
 
 DEFAULT_DIR = REPO_ROOT / "detections" / "behaviours"
+DEFAULT_DATA_DIR = REPO_ROOT / "detections" / "data"
 MAX_RULES = 100
 MAX_FILE_BYTES = 1 << 20
 LIMIT = 1_000_000
 MAX_SET_PATHS = 1000          # paths in one path_set rule
 MAX_DISTINCTIVE = 200         # of them in its distinctive subset
 PATH_MAX = 200                # characters in one rule path
+MAX_PATHS_FILE_BYTES = 256 * 1024     # one paths file, read before parsing
+MAX_PATHS_FILE_LINES = 2000           # its lines, comments included
+FETCH_COMMAND = "python -m agents wordlists fetch"
 _METHOD = re.compile(r"[A-Z]{1,16}")
 _RULE_PATH = re.compile(r"/[!-~]{0,%d}" % (PATH_MAX - 1))
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+_FILE_PART = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}")
+# A raw file URL pinned to a commit: https, a host, then a 40-hex commit as a path segment.
+_PINNED_URL = re.compile(r"https://[a-z0-9.-]{1,100}/(?:[A-Za-z0-9_.-]{1,100}/)*[0-9a-f]{40}"
+                         r"(?:/[A-Za-z0-9_.-]{1,100})+")
 
 
 def set_path(path: str) -> str:
@@ -187,10 +201,36 @@ class ClientMix(_Rule):
         return v
 
 
+def _paths_file_name(value: str) -> str:
+    """A ``paths_file`` name: a bare file name or a relative path of plain parts under the
+    data folder; no ``..``, no absolute path, no backslash."""
+    parts = value.split("/") if isinstance(value, str) and len(value) <= 200 else []
+    if not parts or not all(_FILE_PART.fullmatch(p) and p not in (".", "..") for p in parts):
+        raise ValueError(f"paths_file must be a relative name inside the data folder: "
+                         f"{str(value)[:60]!r}")
+    return value
+
+
+def _check_counts(paths: list[str], distinctive: list[str], min_paths: int,
+                  min_distinctive: int) -> None:
+    if not set(distinctive) <= set(paths):
+        raise ValueError("every distinctive path must also be in paths")
+    if min_paths > len(paths):
+        raise ValueError("min_paths is larger than paths")
+    if min_distinctive > len(distinctive):
+        raise ValueError("min_distinctive is larger than distinctive")
+
+
 class PathSet(_Rule):
     kind: Literal["path_set"]
-    paths: list[str] = Field(min_length=1, max_length=MAX_SET_PATHS)
+    paths: list[str] = Field(default_factory=list, max_length=MAX_SET_PATHS)
     distinctive: list[str] = Field(default_factory=list, max_length=MAX_DISTINCTIVE)
+    # The paths from a file in the data folder instead, pinned by its download URL and
+    # SHA-256, with the distinctive subset named by the SHA-256 of each of its paths.
+    paths_file: str = ""
+    paths_url: str = ""
+    paths_sha256: str = ""
+    distinctive_sha256: list[str] = Field(default_factory=list, max_length=MAX_DISTINCTIVE)
     min_paths: int = Field(ge=1, le=MAX_SET_PATHS)
     min_distinctive: int = Field(default=0, ge=0, le=MAX_DISTINCTIVE)
     window_seconds: int = Field(default=600, ge=1, le=3600)
@@ -203,16 +243,55 @@ class PathSet(_Rule):
             raise ValueError("a path is listed twice")
         return out
 
+    @field_validator("paths_file")
+    @classmethod
+    def _file(cls, v: str) -> str:
+        return _paths_file_name(v) if v else v
+
+    @field_validator("paths_url")
+    @classmethod
+    def _url(cls, v: str) -> str:
+        if v and (len(v) > 300 or not _PINNED_URL.fullmatch(v)):
+            raise ValueError("paths_url must be an https URL pinned to a commit")
+        return v
+
+    @field_validator("paths_sha256")
+    @classmethod
+    def _digest(cls, v: str) -> str:
+        if v and not _SHA256.fullmatch(v):
+            raise ValueError("paths_sha256 must be 64 lower-case hex digits")
+        return v
+
+    @field_validator("distinctive_sha256")
+    @classmethod
+    def _digests(cls, v: list[str]) -> list[str]:
+        if not all(isinstance(d, str) and _SHA256.fullmatch(d) for d in v):
+            raise ValueError("each distinctive_sha256 entry must be 64 lower-case hex digits")
+        if len(set(v)) != len(v):
+            raise ValueError("a distinctive digest is listed twice")
+        return v
+
     @model_validator(mode="after")
     def _counts(self):
-        if not set(self.distinctive) <= set(self.paths):
-            raise ValueError("every distinctive path must also be in paths")
-        if self.min_paths > len(self.paths):
-            raise ValueError("min_paths is larger than paths")
-        if self.min_distinctive > len(self.distinctive):
-            raise ValueError("min_distinctive is larger than distinctive")
+        if bool(self.paths) == bool(self.paths_file):
+            raise ValueError("give exactly one of paths and paths_file")
+        if self.distinctive and self.distinctive_sha256:
+            raise ValueError("give at most one of distinctive and distinctive_sha256")
         if self.min_distinctive > self.min_paths:
             raise ValueError("min_distinctive is larger than min_paths")
+        if self.paths_file:
+            if not (self.paths_url and self.paths_sha256):
+                raise ValueError("paths_file needs paths_url and paths_sha256")
+            if self.distinctive:
+                raise ValueError("a rule with paths_file names distinctive paths with "
+                                 "distinctive_sha256")
+            if self.min_distinctive > len(self.distinctive_sha256):
+                raise ValueError("min_distinctive is larger than distinctive_sha256")
+            return self
+        if self.paths_url or self.paths_sha256 or self.distinctive_sha256:
+            raise ValueError("paths_url, paths_sha256 and distinctive_sha256 go with "
+                             "paths_file")
+        _check_counts(self.paths, self.distinctive, self.min_paths, self.min_distinctive)
         return self
 
 
@@ -482,11 +561,15 @@ def _seq_span(hits: list) -> tuple[Optional[int], Optional[int]]:
 
 
 class RuleSet:
-    """The loaded rules (in file order) and the errors of files or rules left out."""
+    """The loaded rules (in file order), the errors of files or rules left out, and the
+    rules that are inactive until their data file is in place (``inactive``: id, kind,
+    file, reason and how to get the file)."""
 
-    def __init__(self, rules: Iterable = (), errors: Iterable[str] = ()):
+    def __init__(self, rules: Iterable = (), errors: Iterable[str] = (),
+                 inactive: Iterable[dict] = ()):
         self.rules = list(rules)
         self.errors = list(errors)
+        self.inactive = list(inactive)
 
     def narrative(self, matches: Iterable[BehaviourMatch]) -> list[BehaviourMatch]:
         """The matches whose rule kind asks the model for a narrative (``NARRATIVE_KINDS``)."""
@@ -513,8 +596,10 @@ class RuleSet:
 
 
     def kinds(self) -> dict[str, str]:
-        """Each loaded rule's kind by id (for records whose matches carry no kind)."""
-        return {r.id: r.kind for r in self.rules}
+        """Each loaded or inactive rule's kind by id (for records whose matches carry no
+        kind)."""
+        return {**{r["id"]: r["kind"] for r in self.inactive},
+                **{r.id: r.kind for r in self.rules}}
 
     def chain_rules(self) -> list[ServiceChain]:
         return [r for r in self.rules if r.enabled and r.kind == "service_chain"]
@@ -563,6 +648,119 @@ class RuleSet:
         return out
 
 
+class PathsFileError(ValueError):
+    """A rule's paths file is not usable. ``state`` is ``missing``, ``mismatched`` or
+    ``invalid``; the message says why in plain words and never quotes the file."""
+
+    def __init__(self, state: str, reason: str):
+        super().__init__(reason)
+        self.state = state
+        self.reason = reason
+
+
+def paths_file_target(data_dir: Path, name: str) -> Path:
+    """Where ``name`` sits inside ``data_dir``. Refuses a name that leaves the folder,
+    directly or through a symbolic link."""
+    _paths_file_name(name)
+    root = Path(data_dir).resolve()
+    target = (root / name).resolve()
+    if not target.is_relative_to(root) or target == root:
+        raise PathsFileError("invalid", "its name leads outside the data folder")
+    return target
+
+
+def read_pinned_bytes(data_dir: Path, name: str, sha256: str) -> bytes:
+    """The bytes of a pinned paths file, at most ``MAX_PATHS_FILE_BYTES``, checked against
+    ``sha256``."""
+    target = paths_file_target(data_dir, name)
+    if not target.exists():
+        raise PathsFileError("missing", "the file is missing")
+    if not target.is_file():
+        raise PathsFileError("invalid", "it is not a regular file")
+    try:
+        with open(target, "rb") as f:
+            raw = f.read(MAX_PATHS_FILE_BYTES + 1)
+    except OSError as exc:
+        raise PathsFileError("invalid", f"it cannot be read ({type(exc).__name__})") from None
+    if len(raw) > MAX_PATHS_FILE_BYTES:
+        raise PathsFileError("invalid", f"it is larger than {MAX_PATHS_FILE_BYTES} bytes")
+    if hashlib.sha256(raw).hexdigest() != sha256:
+        raise PathsFileError("mismatched", "its SHA-256 differs from paths_sha256")
+    return raw
+
+
+def parse_paths(raw: bytes) -> list[str]:
+    """The paths of a paths file. The format: printable ASCII lines ending in LF (the last
+    line end is optional); a line starting with ``#`` is a comment; every other line is one
+    path starting with ``/``, as ``paths`` takes it; no blank lines, no carriage returns.
+    At most ``MAX_PATHS_FILE_LINES`` lines and ``MAX_SET_PATHS`` paths, none twice."""
+    if len(raw) > MAX_PATHS_FILE_BYTES:
+        raise PathsFileError("invalid", f"it is larger than {MAX_PATHS_FILE_BYTES} bytes")
+    if raw.count(b"\n") + 1 > MAX_PATHS_FILE_LINES + (raw.endswith(b"\n")):
+        raise PathsFileError("invalid", f"it has more than {MAX_PATHS_FILE_LINES} lines")
+    if any(b < 0x20 and b != 0x0A or b > 0x7E for b in raw):
+        raise PathsFileError("invalid", "it holds a byte that is not printable ASCII")
+    lines = raw.decode("ascii").split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    paths: list[str] = []
+    for number, line in enumerate(lines, 1):
+        if line.startswith("#"):
+            continue
+        try:
+            paths.append(_rule_path(line))
+        except ValueError:
+            raise PathsFileError("invalid", f"line {number} is not a path starting with /") \
+                from None
+    if not paths:
+        raise PathsFileError("invalid", "it holds no paths")
+    if len(paths) > MAX_SET_PATHS:
+        raise PathsFileError("invalid", f"it has more than {MAX_SET_PATHS} paths")
+    if len(set(paths)) != len(paths):
+        raise PathsFileError("invalid", "a path is listed twice")
+    return paths
+
+
+def path_digest(path: str) -> str:
+    """The SHA-256 of one path as ``distinctive_sha256`` names it: the path's ASCII text,
+    with no line end."""
+    return hashlib.sha256(path.encode("ascii")).hexdigest()
+
+
+def read_paths_file(rule: PathSet, data_dir: Path) -> PathSet:
+    """``rule`` with ``paths`` and ``distinctive`` filled from its file in ``data_dir``.
+    Raises ``PathsFileError`` when the file is missing, over a cap, malformed, differs from
+    ``paths_sha256``, or a distinctive digest names none of its paths."""
+    paths = parse_paths(read_pinned_bytes(data_dir, rule.paths_file, rule.paths_sha256))
+    by_digest = {path_digest(p): p for p in paths}
+    unresolved = [d for d in rule.distinctive_sha256 if d not in by_digest]
+    if unresolved:
+        raise PathsFileError("invalid", f"{len(unresolved)} distinctive_sha256 entr"
+                                        f"{'y matches' if len(unresolved) == 1 else 'ies match'}"
+                                        " no path in it")
+    distinctive = [by_digest[d] for d in rule.distinctive_sha256]
+    try:
+        _check_counts(paths, distinctive, rule.min_paths, rule.min_distinctive)
+    except ValueError as exc:
+        raise PathsFileError("invalid", str(exc)) from None
+    return rule.model_copy(update={"paths": paths, "distinctive": distinctive})
+
+
+_LOGGED_INACTIVE: set[tuple[str, str, str]] = set()
+
+
+def _inactive(rule: PathSet, data_dir: Path, exc: PathsFileError) -> dict:
+    where = (Path(data_dir) / rule.paths_file).as_posix()
+    entry = {"id": rule.id, "kind": rule.kind, "file": where, "state": exc.state,
+             "reason": exc.reason, "fix": f"run {FETCH_COMMAND}"}
+    key = (rule.id, where, exc.reason)
+    if key not in _LOGGED_INACTIVE and len(_LOGGED_INACTIVE) < 4 * MAX_RULES:
+        _LOGGED_INACTIVE.add(key)
+        log.warning("behaviour rule %s is inactive: %s: %s; run %s to get it", rule.id, where,
+                    exc.reason, FETCH_COMMAND)
+    return entry
+
+
 def load_file(path: Path) -> list:
     if path.stat().st_size > MAX_FILE_BYTES:
         raise ValueError("file too large")
@@ -571,13 +769,18 @@ def load_file(path: Path) -> list:
     return RuleFile.model_validate(raw).rules
 
 
-def load_rules(directory: Optional[Path] = None) -> RuleSet:
+def load_rules(directory: Optional[Path] = None, data_dir: Optional[Path] = None) -> RuleSet:
     """Every valid ``*.toml`` file under ``directory`` (sorted by name). A file that does
-    not load is left out whole and named in ``errors``; a repeated id keeps the first."""
+    not load is left out whole and named in ``errors``; a repeated id keeps the first. A
+    ``path_set`` rule with ``paths_file`` reads it from ``data_dir`` (default
+    ``detections/data``); when that file is not usable the rule is listed in ``inactive``,
+    logged once per process, and every other rule loads."""
     rules: list = []
     errors: list[str] = []
+    inactive: list[dict] = []
     seen: set[str] = set()
     root = Path(directory or DEFAULT_DIR)
+    data = Path(data_dir or DEFAULT_DATA_DIR)
     paths = sorted(root.glob("*.toml")) if root.is_dir() else [root] if root.is_file() else []
     for path in paths:
         try:
@@ -590,23 +793,42 @@ def load_rules(directory: Optional[Path] = None) -> RuleSet:
             if rule.id in seen:
                 errors.append(f"{path.name}: repeated id {rule.id}")
                 continue
-            if len(rules) >= MAX_RULES:
+            if len(rules) + len(inactive) >= MAX_RULES:
                 errors.append(f"{path.name}: more than {MAX_RULES} rules")
                 break
             seen.add(rule.id)
+            if rule.kind == "path_set" and rule.paths_file:
+                try:
+                    rule = read_paths_file(rule, data)
+                except PathsFileError as exc:
+                    inactive.append(_inactive(rule, data, exc))
+                    continue
             rules.append(rule)
-    return RuleSet(rules, errors)
+    return RuleSet(rules, errors, inactive)
+
+
+def _repo_path(raw: str, repo_root: Path, default: Path) -> Path:
+    raw = raw.strip()
+    return (Path(raw) if Path(raw).is_absolute() else repo_root / raw) if raw else default
+
+
+def paths_from_config(cp, repo_root: Path = REPO_ROOT) -> tuple[Path, Path]:
+    """The rule folder or file (``[behaviours] path``) and the data folder (``[behaviours]
+    data_path``), each relative to the repository; empty means the shipped folder."""
+    section = cp["behaviours"] if "behaviours" in cp else {}
+    return (_repo_path(str(section.get("path", "")), repo_root, DEFAULT_DIR),
+            _repo_path(str(section.get("data_path", "")), repo_root, DEFAULT_DATA_DIR))
 
 
 def from_config(cp, repo_root: Path = REPO_ROOT) -> Optional[RuleSet]:
     """The ``[behaviours]`` rules: None when ``enabled`` is off. ``path`` is a directory of
-    TOML files or one file, relative to the repository; empty means the shipped files."""
+    TOML files or one file and ``data_path`` the folder of rule data files, each relative
+    to the repository; empty means the shipped folders."""
     section = cp["behaviours"] if "behaviours" in cp else {}
     if str(section.get("enabled", "true")).strip().lower() not in ("1", "true", "yes", "on"):
         return None
-    raw = str(section.get("path", "")).strip()
-    path = (Path(raw) if Path(raw).is_absolute() else repo_root / raw) if raw else DEFAULT_DIR
-    found = load_rules(path)
+    path, data = paths_from_config(cp, repo_root)
+    found = load_rules(path, data)
     for err in found.errors:
         log.error("behaviour file refused: %s", err)
     return found

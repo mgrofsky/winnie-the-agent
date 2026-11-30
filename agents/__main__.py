@@ -1,5 +1,5 @@
 """CLI: python -m agents {triage,respond,digest,tune,detect,ship,run-all,queue,approve,reject,unblock,
-enforce,playbooks,ui,stix,learned,analyses,behaviours,netclass}.
+enforce,playbooks,ui,stix,learned,analyses,behaviours,netclass,wordlists}.
 
 Directories:
 - ``--data-dir``: the front-ends' data directory (log, sensor seed). Only read here, except
@@ -19,6 +19,10 @@ export when ``[connector.tracked_export]`` is, fetches sightings when
 it (on AWS the exporter, never the agents container).
 With ``[connector.otx]`` enabled ``run-all`` writes the OTX candidates file and the
 process with ``submit = true`` (on AWS the exporter) adds them to the day's OTX pulse.
+
+``wordlists fetch`` downloads the rule data files that ``path_set`` rules pin
+(``paths_file``, ``paths_url``, ``paths_sha256``) into ``[behaviours] data_path``
+(default ``detections/data``); ``wordlists verify`` checks them without a request.
 
 ``enforce <address>`` moves one tracked blocklist entry to enforced (``[respond]
 track_before_enforce``).
@@ -293,16 +297,28 @@ def _rule_kinds(cp: ConfigParser) -> dict[str, str]:
 
 
 def _behaviours(cp: ConfigParser, log_path: Optional[str], sample: int = 5,
-                use_rdns: bool = False) -> dict:
+                use_rdns: bool = False, validate: bool = False) -> dict:
     """``behaviours``: the configured behaviour rules and indicators evaluated over the log,
     read only (no model, no records, and nothing written to the state directory), with each
     record's identity counted per class. Reverse DNS stays off unless ``use_rdns`` (its
-    cache is then kept in memory). The report, as JSON, is printed under ``text``."""
+    cache is then kept in memory). The report, as JSON, is printed under ``text``. Rules
+    inactive until their data file is in place are listed under ``inactive_rules``; they
+    are not an error. With ``validate`` and no log, only the rule files are checked: a
+    refused file is an error."""
     from agents.behaviours import from_config as rules_from_config
+    from agents.behaviours import load_rules, paths_from_config
     from agents.indicators import from_config as indicators_from_config
     from agents.rdns import from_config as rdns_from_config
     from agents.triage import behaviour_report
 
+    if validate and not (log_path and Path(log_path).is_file()):
+        rules = load_rules(*paths_from_config(cp))
+        report = {"rules_loaded": len(rules.rules), "rule_errors": rules.errors,
+                  "inactive_rules": rules.inactive}
+        out = {"text": json.dumps(report, indent=2), **report}
+        if rules.errors:
+            out["error"] = f"{len(rules.errors)} behaviour rule file(s) or rules refused"
+        return out
     if not log_path or not Path(log_path).is_file():
         return {"error": f"no log file at {log_path}"}
     rules = rules_from_config(cp)
@@ -312,10 +328,36 @@ def _behaviours(cp: ConfigParser, log_path: Optional[str], sample: int = 5,
     rdns = rdns_from_config(cp, None, force=True) if use_rdns else None
     report = behaviour_report(log_path, rules, indicators=indicators, rdns=rdns, sample=sample)
     report["rule_errors"] = rules.errors
+    report["inactive_rules"] = rules.inactive
     report["indicator_errors"] = indicators.errors if indicators is not None else []
-    return {"text": json.dumps(report, indent=2), **{k: v for k, v in report.items()
-                                                      if k not in ("rules", "indicators",
-                                                                   "identity")}}
+    out = {"text": json.dumps(report, indent=2), **{k: v for k, v in report.items()
+                                                     if k not in ("rules", "indicators",
+                                                                  "identity")}}
+    if validate and rules.errors:
+        out["error"] = f"{len(rules.errors)} behaviour rule file(s) or rules refused"
+    return out
+
+
+def _wordlists(cp: ConfigParser, action: Optional[str], transport=None,
+               resolver=None) -> dict:
+    """``wordlists fetch`` downloads each rule data file the behaviour rules pin into the
+    data folder; ``wordlists verify`` checks them with no request. Any file not written
+    (fetch) or not present and matching (verify) is an error."""
+    from agents import wordlists
+    from agents.behaviours import paths_from_config
+
+    if action not in ("fetch", "verify"):
+        return {"error": "wordlists takes fetch or verify"}
+    rules_dir, data_dir = paths_from_config(cp)
+    if action == "fetch":
+        report = wordlists.fetch(rules_dir, data_dir, transport=transport, resolver=resolver)
+    else:
+        report = wordlists.verify(rules_dir, data_dir)
+    out = {"text": wordlists.text(report, action), **report}
+    if not report["ok"]:
+        out["error"] = "not every rule data file is present and matching" \
+            if action == "verify" else "not every rule data file was fetched"
+    return out
 
 
 def _analyses_store(cp: ConfigParser, state: Path, llm):
@@ -359,9 +401,11 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
     parser.add_argument("command", choices=["triage", "respond", "digest", "tune", "detect",
                                             "ship", "run-all", "queue", "approve", "reject", "unblock",
                                             "enforce", "playbooks", "ui", "stix", "learned",
-                                            "analyses", "behaviours", "netclass"])
+                                            "analyses", "behaviours", "netclass",
+                                            "wordlists"])
     parser.add_argument("target", nargs="?", help="approval id for approve / reject; address "
-                                                  "or network for unblock; address for enforce")
+                                                  "or network for unblock; address for "
+                                                  "enforce; fetch or verify for wordlists")
     parser.add_argument("--log", help="honeypot JSON-lines log (default: [honeypot] log_file)")
     parser.add_argument("--config", help="path to SSH/config.ini (read only)")
     parser.add_argument("--dry-run", action="store_true", help="print what would change, write nothing")
@@ -405,7 +449,7 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
                         help="learned, analyses: drop one entry")
     parser.add_argument("--clear", action="store_true", help="learned, analyses: drop every entry")
     parser.add_argument("--validate", action="store_true",
-                        help="playbooks, netclass: validate all files")
+                        help="playbooks, netclass, behaviours: validate all files")
     parser.add_argument("--sample", type=int, default=5, metavar="N",
                         help="behaviours: record ids listed per identity class (default 5)")
     parser.add_argument("--rdns", action="store_true",
@@ -472,7 +516,10 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
         return results
     if args.command == "behaviours":
         results["behaviours"] = _behaviours(cp, log_path, sample=args.sample,
-                                            use_rdns=args.rdns)
+                                            use_rdns=args.rdns, validate=args.validate)
+        return results
+    if args.command == "wordlists":
+        results["wordlists"] = _wordlists(cp, args.target)
         return results
     if args.command == "netclass":
         results["netclass"] = _netclass(cp, validate=args.validate)
@@ -968,7 +1015,7 @@ def log_rotation_status(results: dict, *, log_path, state, readers, local=None,
 
 def main(argv=None) -> int:
     results = run(argv)
-    for name in ("learned", "analyses", "behaviours"):
+    for name in ("learned", "analyses", "behaviours", "wordlists"):
         item = results.get(name)
         if isinstance(item, dict) and "text" in item:
             print(item.pop("text"))

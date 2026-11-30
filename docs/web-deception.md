@@ -374,8 +374,17 @@ the tool's file at a pinned commit:
 
 | id | kind | matches when | shipped thresholds | confidence |
 |---|---|---|---|---|
-| `artex-api-wordlist` | `path_set` | inside ten minutes, 40 or more distinct paths of the 126 in the ARTEX api-recon wordlist, 5 or more of them from its 10 uncommon certificate, enrolment, edge, peer and renewal-queue routes | `min_paths = 40`, `min_distinctive = 5`, `window_seconds = 600` | medium |
+| `artex-api-wordlist` | `path_set` | inside ten minutes, 40 or more distinct paths of the 126 in the ARTEX api-recon wordlist, 5 or more of them from its 10 uncommon certificate, enrolment, edge, peer and renewal routes | `min_paths = 40`, `min_distinctive = 5`, `window_seconds = 600` | medium |
 | `artex-fingerprint-sequence` | `ordered_sequence` | a GET of `/`, then HEAD of `/login`, `/signup`, `/app` and `/docs` in that order on one host name and port inside five seconds, other requests allowed between them; a GET of a step's path right after its HEAD was answered 405 belongs to the step | `window_seconds = 5`, `interleaved = true`, `retry_after_405 = "GET"` | low |
+
+`artex-api-wordlist` reads the wordlist from `detections/data/artex-api-wordlist.txt`, one
+file of 1,794 bytes holding 126 paths, fetched at install with
+`python -m agents wordlists fetch` from
+`https://raw.githubusercontent.com/BaaRai/ARTEX/becc47a58fa8859274a9fcd5cd9e599173f5445b/skills/api-recon/wordlists/api.txt`
+and checked against the SHA-256 in the rule. The wordlist is licensed AGPL-3.0; it is not
+part of this repository and is not redistributed by it. The rule is inactive until the
+file is fetched, and names its distinctive paths by their SHA-256
+([docs/operations.md](operations.md#rule-wordlists)).
 
 The distinctive paths are ones that common scanner wordlists and templates do not request,
 so a large generic directory or API brute force, which shares the wordlist's generic paths

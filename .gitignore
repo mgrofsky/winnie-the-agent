@@ -194,3 +194,7 @@ decoy/*.tmp
 # IP location databases ([geoip]); never committed
 *.mmdb
 /geoip/
+
+# Rule data files fetched at install (python -m agents wordlists fetch)
+detections/data/*
+!detections/data/README.md

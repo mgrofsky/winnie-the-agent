@@ -1,11 +1,15 @@
 import datetime
+import tomllib
 from configparser import ConfigParser
 
 import pytest
 from pydantic import ValidationError
 
-from agents.behaviours import NARRATIVE_KINDS, RuleFile, RuleSet, from_config, load_rules
+from agents.behaviours import DEFAULT_DIR, NARRATIVE_KINDS, RuleFile, RuleSet, from_config, \
+    load_rules
 from agents.sessions import HttpRequest
+from wordlist_fixture import SYNTHETIC_COMMON, SYNTHETIC_PATHS, SYNTHETIC_RARE, \
+    wordlist_rules
 
 T0 = datetime.datetime(2026, 11, 1, 12, 0, tzinfo=datetime.timezone.utc)
 
@@ -138,14 +142,19 @@ def test_disabled_rules_and_missing_seq():
     assert (found[0].first_seq, found[0].last_seq) == (None, None)
 
 
-def test_shipped_rules_load_and_name_agentic_reconnaissance():
-    rs = load_rules()
-    assert rs.errors == []
+def test_shipped_rules_load_and_name_agentic_reconnaissance(tmp_path):
+    rs = wordlist_rules(tmp_path)
+    assert rs.errors == [] and rs.inactive == []
     assert {r.kind for r in rs.rules} == {"discovery_then_use", "adaptive_retries",
                                          "object_enumeration", "recovery_probing",
                                          "marker_reuse", "single_probe", "service_chain",
                                          "client_mix", "path_set", "ordered_sequence"}
     assert len(rs.rules) == 10
+    # The shipped files as they are, with or without the fetched wordlist: ten rules, each
+    # loaded or inactive, and no errors.
+    shipped = load_rules()
+    assert shipped.errors == [] and len(shipped.rules) + len(shipped.inactive) == 10
+    assert set(shipped.kinds()) == {r.id for r in rs.rules}
     for r in rs.rules:
         assert r.label.startswith("agentic reconnaissance") == (r.kind in NARRATIVE_KINDS)
         # Only the rules that hold one tool's request data name the tool.
@@ -313,8 +322,14 @@ def test_single_probe_does_not_ask_for_a_narrative():
 
 # ---- path_set ----------------------------------------------------------------------------
 
-def _wordlist():
-    return next(r for r in load_rules().rules if r.id == "artex-api-wordlist")
+@pytest.fixture
+def wordlist(tmp_path):
+    """The shipped rules with the wordlist rule loaded from a synthetic file."""
+    return wordlist_rules(tmp_path)
+
+
+def _wordlist(rs):
+    return next(r for r in rs.rules if r.id == "artex-api-wordlist")
 
 
 def run_of(paths, start=0, spacing=0.05, method="GET", status=404, host="web01", port=80):
@@ -325,7 +340,7 @@ def run_of(paths, start=0, spacing=0.05, method="GET", status=404, host="web01",
 
 
 # Generic names of the kind a directory brute force or an API wordlist run requests. With the
-# generic part of the shipped set they make a large run that has none of its uncommon paths.
+# common part of the set they make a large run that has none of its uncommon paths.
 GENERIC_EXTRA = ["/.env", "/.git/config", "/actuator", "/actuator/health", "/admin.php",
                  "/backup", "/cgi-bin/", "/phpinfo.php", "/server-status", "/wp-admin/",
                  "/wp-login.php", "/xmlrpc.php", "/api/v1/login", "/api/v1/user",
@@ -333,65 +348,68 @@ GENERIC_EXTRA = ["/.env", "/.git/config", "/actuator", "/actuator/health", "/adm
                  "/api/v3/users", "/user/login"]
 
 
-def test_path_set_shipped_rule_has_the_documented_shape():
-    r = _wordlist()
+def test_path_set_shipped_rule_has_the_documented_shape(wordlist):
+    raw = tomllib.loads((DEFAULT_DIR / "artex.toml").read_text())
+    shipped = next(r for r in raw["rules"] if r["id"] == "artex-api-wordlist")
+    # The shipped entry pins its file and lists no path strings of its own.
+    assert "paths" not in shipped and "distinctive" not in shipped
+    assert shipped["paths_file"] == "artex-api-wordlist.txt"
+    assert shipped["paths_url"].startswith("https://raw.githubusercontent.com/BaaRai/ARTEX/")
+    assert len(shipped["paths_sha256"]) == 64 and len(shipped["distinctive_sha256"]) == 10
+    r = _wordlist(wordlist)
     assert (r.kind, r.confidence, r.min_paths, r.min_distinctive, r.window_seconds) == (
         "path_set", "medium", 40, 5, 600)
     assert (len(r.paths), len(r.distinctive)) == (126, 10)
-    for p in ("/api/v1/renewal-queue", "/api/v1/enrolment", "/api/v1/certificates/replace"):
-        assert p in r.distinctive
-    for p in ("/login", "/swagger.json", "/api/v1/users", "/graphql", "/"):
-        assert p in r.paths and p not in r.distinctive
+    assert r.distinctive == SYNTHETIC_RARE and set(r.paths) == set(SYNTHETIC_PATHS)
     assert r.sources and all("/blob/main/" not in u and "/blob/master/" not in u
                              for u in r.sources)
 
 
-def test_path_set_matches_a_full_run_of_the_set():
-    r = _wordlist()
-    found = load_rules().evaluate(run_of(r.paths))
+def test_path_set_matches_a_full_run_of_the_set(wordlist):
+    r = _wordlist(wordlist)
+    found = wordlist.evaluate(run_of(r.paths))
     hit = next(b for b in found if b.id == "artex-api-wordlist")
     assert (hit.kind, hit.count, hit.first_seq, hit.last_seq) == ("path_set", 126, 1, 126)
     # The same run slowed to one request every four seconds still fits ten minutes from
     # some start: the best window is reported.
-    slow = load_rules().evaluate(run_of(r.paths, spacing=4))
+    slow = wordlist.evaluate(run_of(r.paths, spacing=4))
     assert "artex-api-wordlist" in ids(slow)
 
 
-def test_path_set_does_not_match_the_generic_part_alone():
-    r = _wordlist()
+def test_path_set_does_not_match_the_generic_part_alone(wordlist):
+    r = _wordlist(wordlist)
     generic = [p for p in r.paths if p not in r.distinctive]
-    assert "artex-api-wordlist" not in ids(load_rules().evaluate(run_of(generic)))
+    assert "artex-api-wordlist" not in ids(wordlist.evaluate(run_of(generic)))
     # Four uncommon paths are one short of the threshold.
     four = generic + r.distinctive[:4]
-    assert "artex-api-wordlist" not in ids(load_rules().evaluate(run_of(four)))
-    assert "artex-api-wordlist" in ids(load_rules().evaluate(run_of(generic + r.distinctive[:5])))
+    assert "artex-api-wordlist" not in ids(wordlist.evaluate(run_of(four)))
+    assert "artex-api-wordlist" in ids(wordlist.evaluate(run_of(generic + r.distinctive[:5])))
 
 
-def test_path_set_does_not_match_a_large_generic_brute_force():
-    r = _wordlist()
+def test_path_set_does_not_match_a_large_generic_brute_force(wordlist):
+    r = _wordlist(wordlist)
     generic = [p for p in r.paths if p not in r.distinctive]
     brute = run_of((GENERIC_EXTRA + generic + [f"/dir{i}" for i in range(200)])[:300])
-    assert "/login" in generic and "/swagger.json" in generic and "/api/v1/users" in generic
-    assert "artex-api-wordlist" not in ids(load_rules().evaluate(brute))
+    assert "artex-api-wordlist" not in ids(wordlist.evaluate(brute))
 
 
-def test_path_set_does_not_match_a_spread_out_run_or_too_few_paths():
-    r = _wordlist()
+def test_path_set_does_not_match_a_spread_out_run_or_too_few_paths(wordlist):
+    r = _wordlist(wordlist)
     spread = run_of(r.paths, spacing=600 / 39 + 1)     # fewer than 40 paths in any window
-    assert "artex-api-wordlist" not in ids(load_rules().evaluate(spread))
+    assert "artex-api-wordlist" not in ids(wordlist.evaluate(spread))
     few = r.distinctive + [p for p in r.paths if p not in r.distinctive][:29]
     assert len(few) == 39
-    assert "artex-api-wordlist" not in ids(load_rules().evaluate(run_of(few)))
+    assert "artex-api-wordlist" not in ids(wordlist.evaluate(run_of(few)))
 
 
-def test_path_set_does_not_match_the_daily_noise_shapes():
-    rs = load_rules()
+def test_path_set_does_not_match_the_daily_noise_shapes(wordlist):
+    rs = wordlist
     # A flood to one path (the campaign keeps 300 requests), and a crawler following links.
-    flood = run_of(["/login"] * 300, spacing=0.01, method="POST", status=200)
+    flood = run_of([SYNTHETIC_PATHS[0]] * 300, spacing=0.01, method="POST", status=200)
     crawl = run_of(["/", "/about", "/contact", "/static/site.css", "/assets/app.js",
                     "/login", "/signup", "/docs", "/docs/getting-started", "/blog",
-                    "/blog/page/2", "/robots.txt", "/sitemap.xml", "/favicon.ico"],
-                   spacing=2, status=200)
+                    "/blog/page/2", "/robots.txt", "/sitemap.xml", "/favicon.ico"]
+                   + SYNTHETIC_PATHS[:20], spacing=2, status=200)
     for shape in (flood, crawl):
         assert "artex-api-wordlist" not in ids(rs.evaluate(shape))
     # A SIP REGISTER flood or SSH guessing has no HTTP requests at all.
@@ -449,9 +467,9 @@ def test_path_set_is_linear_on_a_full_sequence():
     assert found[0].count == 300
 
 
-def test_path_set_does_not_ask_for_a_narrative():
-    rs = load_rules()
-    found = rs.evaluate(run_of(_wordlist().paths))
+def test_path_set_does_not_ask_for_a_narrative(wordlist):
+    rs = wordlist
+    found = rs.evaluate(run_of(_wordlist(rs).paths))
     assert "artex-api-wordlist" in ids(found)
     assert "artex-api-wordlist" not in ids(rs.narrative(found))
 
@@ -559,8 +577,7 @@ def test_ordered_sequence_does_not_match_the_daily_noise_shapes():
     rs = load_rules()
     flood = run_of(["/login"] * 300, spacing=0.01, method="POST", status=200)
     head_flood = run_of(["/"] * 300, spacing=0.01, method="HEAD", status=200)
-    generic = [p for p in _wordlist().paths if p not in _wordlist().distinctive]
-    brute = run_of((GENERIC_EXTRA + generic)[:300], spacing=0.01)
+    brute = run_of((GENERIC_EXTRA + SYNTHETIC_COMMON)[:300], spacing=0.01)
     crawl = run_of(["/", "/about", "/login", "/signup", "/app", "/docs", "/docs/intro"],
                    spacing=0.5, status=200)
     for shape in (flood, head_flood, brute, crawl):

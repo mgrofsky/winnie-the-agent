@@ -982,6 +982,38 @@ restart.
 - A source in a research scanner's published network reads as a research scanner under
   [What this is](#what-this-is) when no stronger match applies.
 
+## Rule wordlists
+
+The `artex-api-wordlist` behaviour rule reads its paths from a file fetched at install: the
+ARTEX api-recon wordlist, one file of 1,794 bytes holding 126 paths, from
+`https://raw.githubusercontent.com/BaaRai/ARTEX/becc47a58fa8859274a9fcd5cd9e599173f5445b/skills/api-recon/wordlists/api.txt`.
+It is licensed AGPL-3.0; the file is not part of this repository and is not redistributed
+by it. The rule is inactive until the file is in place; every other rule works without it.
+
+Fetch it on a machine with internet access, then build:
+
+```sh
+uv run python -m agents wordlists fetch     # downloads into detections/data/
+uv run python -m agents wordlists verify    # checks it, no request
+docker compose build
+```
+
+`fetch` downloads each file a rule pins (`paths_url`) over https from
+`raw.githubusercontent.com` only, with no redirects, a 20-second deadline and a 256 KB cap,
+checks it against the rule's `paths_sha256`, and renames it into `detections/data/`. A
+failed or mismatched download writes nothing and keeps a good existing file; the command
+then exits non-zero. `verify` reports each file as `ok`, `missing`, `mismatched` or
+`invalid` and exits non-zero unless all are `ok`. The Dockerfile copies `detections/data/`
+into the image at `/app/detections/data/`; a default build makes no outside request.
+
+A build script that places the file itself puts it at
+`detections/data/artex-api-wordlist.txt` in the build context, byte for byte as
+downloaded. `[behaviours] data_path` in `SSH/config.ini` names another folder.
+
+`python -m agents behaviours --validate` lists the loaded rules, refused files and each
+inactive rule with its reason; an inactive rule alone leaves the exit code at 0. Triage
+logs one line per process naming the rule, the file and the reason.
+
 ## Reverse DNS of a source
 
 Triage can store each record's reverse-DNS name, and match it against `rdns` indicators

@@ -372,6 +372,8 @@ enabled = true
 [behaviours]
 enabled = true
 #path = detections/behaviours
+# Data files that rules read (python -m agents wordlists fetch puts them here).
+#data_path = detections/data
 
 # Response playbooks (playbooks/*.toml; python -m agents respond / queue / approve / reject).
 # Local steps (tarpit, deepen, shallow, plant_token, tag_source, capture_more) change only
