@@ -26,7 +26,7 @@
   const STALE_WARN_HOURS = 6;
   const STALE_BAD_HOURS = 24;
   const PER_PAGE = 50;
-  const SIGNAL_CHIPS = 8;             // signal chips shown before "More"
+  const FILTER_NARROW_AT = 10;        // a filter panel with more options starts with a narrowing box
   const TRANSCRIPT_PER = 100;
   const MORE_LINES = 6;
   const MORE_CHARS = 600;
@@ -1813,107 +1813,215 @@
       .map((f) => frameworkBadge(f.name, f.confidence, who));
   }
 
-  let chipFocus = "";   // the chip to focus again after its click re-renders the screen
+  // Where the filter bar picks up after one of its clicks re-renders the screen: the hash
+  // that click set, the panel to open again and the control to focus.
+  let barReturn = null;
 
-  // Two rows of toggle chips from the list answer's facets. "What this is" holds the
-  // identity classes; "Signals" holds frameworks, then techniques, then behaviours and
-  // indicators. A chip sets its filter in the route hash (one value per kind); its count is
-  // the number of records it selects.
-  function drawSignals(boxes, facets, f, ui) {
+  // The filter bar's options from the list answer's facets, in three groups: "What this
+  // is" holds the identity classes, "Network" the network classes, and "Signals" the
+  // frameworks, techniques, behaviours and indicators, each under its kind. An option sets
+  // its filter in the route hash (one value per kind); its count is the number of records
+  // it selects.
+  function drawSignals(bar, facets, f, ui) {
     const fx = obj(facets);
     const make = () => {
-      const chips = [];
-      const add = (param, value, label, count, cls, said) => {
-        if (chips.some((c) => c.param === param && c.value === value)) return;
-        chips.push({ param, value, label, count, cls, said, on: f[param] === value });
+      const opts = [];
+      const add = (param, value, label, count, cls, kind) => {
+        if (opts.some((c) => c.param === param && c.value === value)) return;
+        opts.push({ param, value, label: str(label).slice(0, 160), count: Number(count) || 0, cls, kind,
+          on: f[param] === value });
       };
-      return { chips, add };
+      return { opts, add };
     };
     const ids = make();
     for (const x of arr(fx.identities).map(obj)) {
-      if (IDENTITY_CLASSES.includes(x.class)) ids.add("identity", x.class, identityName(x.class), x.records,
-        "chip-id", "Records identified as: " + identityName(x.class));
+      if (IDENTITY_CLASSES.includes(x.class)) ids.add("identity", x.class, identityName(x.class), x.records, "chip-id", "");
     }
-    if (f.identity) ids.add("identity", f.identity, identityName(f.identity), 0, "chip-id", identityName(f.identity));
-    // Every record unidentified says nothing; the row stays while its filter is on.
-    if (!f.identity && ids.chips.every((c) => c.value === "unidentified")) ids.chips.length = 0;
+    if (f.identity) ids.add("identity", f.identity, identityName(f.identity), 0, "chip-id", "");
+    // Every record unidentified says nothing; the group stays while its filter is on.
+    if (!f.identity && ids.opts.every((c) => c.value === "unidentified")) ids.opts.length = 0;
     const nets = make();
     for (const x of arr(fx.networks).map(obj)) {
       if (NETCLASS_KEYS.includes(x.class)) {
         const hit = NETCLASSES.find(([k]) => k === x.class);
-        nets.add("net", x.class, hit[2] + " " + hit[1], x.records, "chip-net", "Records from a source on: " + hit[1]);
+        nets.add("net", x.class, hit[2] + " " + hit[1], x.records, "chip-net", "");
       }
     }
-    if (f.net) nets.add("net", f.net, netName(f.net), 0, "chip-net", netName(f.net));
+    if (f.net) nets.add("net", f.net, netName(f.net), 0, "chip-net", "");
     const sig = make();
     for (const x of arr(fx.frameworks).map(obj)) {
-      if (FRAMEWORK_RE.test(str(x.name))) sig.add("framework", x.name, x.name, x.records, "chip-fw",
-        "Records that matched an " + x.name + " indicator");
+      if (FRAMEWORK_RE.test(str(x.name))) sig.add("framework", x.name, x.name, x.records, "chip-fw", "Frameworks");
     }
     for (const x of arr(fx.techniques).map(obj)) {
-      if (TECHNIQUE_RE.test(str(x.id))) sig.add("technique", x.id, x.id + " " + str(x.name), x.records, "",
-        "Technique " + x.id + " " + str(x.name));
+      if (TECHNIQUE_RE.test(str(x.id))) sig.add("technique", x.id, x.id + " " + str(x.name), x.records, "", "Techniques");
     }
-    for (const x of arr(fx.signals).map(obj)) {
-      if (!SIGNAL_RE.test(str(x.id))) continue;
-      const kind = x.type === "behaviour" ? "Behaviour" : "Indicator";
-      sig.add("signal", x.id, str(x.label) || x.id, x.records, "", kind + ": " + (str(x.label) || x.id));
+    const signals = arr(fx.signals).map(obj).filter((x) => SIGNAL_RE.test(str(x.id)));
+    for (const behaviour of [true, false]) {
+      for (const x of signals.filter((s) => (s.type === "behaviour") === behaviour)) {
+        sig.add("signal", x.id, str(x.label) || x.id, x.records, "", behaviour ? "Behaviours" : "Indicators");
+      }
     }
-    // An active filter keeps its chip even when nothing matches it now.
-    for (const param of ["framework", "technique", "signal"]) {
-      if (f[param]) sig.add(param, f[param], f[param], 0, param === "framework" ? "chip-fw" : "", f[param]);
-    }
-    drawChips(boxes.identity, "What this is", ids.chips, f, ui.identity, ["identity"], Infinity);
-    drawChips(boxes.net, "Network", nets.chips, f, ui.net, ["net"], Infinity);
-    drawChips(boxes.signals, "Signals", sig.chips, f, ui.signals, ["framework", "technique", "signal"], SIGNAL_CHIPS);
-    chipFocus = "";
+    // An active filter keeps its option even when nothing matches it now.
+    if (f.framework) sig.add("framework", f.framework, f.framework, 0, "chip-fw", "Frameworks");
+    if (f.technique) sig.add("technique", f.technique, f.technique, 0, "", "Techniques");
+    if (f.signal) sig.add("signal", f.signal, f.signal, 0, "", "Behaviours and indicators");
+    drawFilterBar(bar, [
+      { key: "identity", name: "What this is", opts: ids.opts },
+      { key: "net", name: "Network", opts: nets.opts },
+      { key: "signals", name: "Signals", opts: sig.opts },
+    ], f, ui);
   }
 
-  // One labelled chip row. `clear` names the filters its Clear button resets; past `limit`
-  // chips the rest wait behind "More".
-  function drawChips(box, name, chips, f, ui, clear, limit) {
-    const active = chips.some((c) => c.on);
-    const key = JSON.stringify(chips) + ui.more;
-    if (key === ui.key) return;
+  // One line under the search form: a button per group that opens a panel of its options,
+  // the selected filters as removable chips, and "Clear all". A background refresh redraws
+  // it only when the options changed, keeping the open panel, its narrowing text and focus.
+  function drawFilterBar(bar, groups, f, ui) {
+    const back = barReturn && barReturn.hash === location.hash ? barReturn : null;
+    barReturn = null;
+    const key = JSON.stringify(groups);
+    if (key === ui.key && !back) return;
     ui.key = key;
-    box.hidden = !chips.length;
-    if (!chips.length) {
-      box.replaceChildren();
+    let held = back;
+    if (!held) {
+      const now = [...ui.refs].find(([, node]) => node === document.activeElement);
+      held = { open: ui.open, narrow: ui.open && ui.groups.get(ui.open)?.box?.value || "", focus: now ? now[0] : "" };
+    }
+    ui.open = "";
+    ui.refs = new Map();
+    ui.groups = new Map();
+    const shown = groups.filter((g) => g.opts.length);
+    bar.hidden = !shown.length;
+    if (!shown.length) {
+      bar.replaceChildren();
       return;
     }
-    const shown = ui.more ? chips : chips.filter((c, i) => i < limit || c.on);
-    const go = (params, focus) => {
-      chipFocus = focus;
-      location.hash = hashFor("/records", Object.assign({}, f, params, { page: "" }));
+    const go = (params, ret) => {
+      const hash = hashFor("/records", Object.assign({}, f, params, { page: "" }));
+      barReturn = Object.assign({ hash: hash, open: "", narrow: "", focus: "" }, ret);
+      location.hash = hash;
     };
-    const nodes = shown.map((c) => {
-      const id = c.param + ":" + c.value;
-      const b = button("", () => go({ [c.param]: c.on ? "" : c.value }, id), ("btn-small chip " + c.cls).trim());
-      b.append(el("span", { cls: "chip-label", text: c.label }),
-        el("span", { cls: "chip-count", text: num(c.count) }));
-      b.setAttribute("aria-pressed", String(c.on));
-      b.setAttribute("title", c.said + ": " + plural(Number(c.count) || 0, "record", "records"));
-      b.dataset.chip = id;
+    const selected = shown.flatMap((g) => g.opts.filter((o) => o.on).map((o) => Object.assign({ group: g.key }, o)));
+    const chips = selected.map((o) => {
+      const b = button("", () => go({ [o.param]: "" }, { focus: "group:" + o.group }),
+        ("btn-small chip filterbar-chip " + o.cls).trim());
+      b.append(el("span", { cls: "visually-hidden", text: "Remove filter: " }),
+        el("span", { cls: "chip-label", text: o.label }),
+        el("span", { cls: "filterbar-x", attrs: { "aria-hidden": "true" }, text: "×" }));
+      ui.refs.set("chip:" + o.param + ":" + o.value, b);
       return b;
     });
-    if (chips.length > shown.length || ui.more) {
-      const more = button(ui.more ? "Fewer" : "More (" + num(chips.length - shown.length) + ")", () => {
-        ui.more = !ui.more;
-        ui.key = "";
-        drawChips(box, name, chips, f, ui, clear, limit);
-        box.querySelector("[data-more]")?.focus();
-      }, "btn-small btn-link");
-      more.dataset.more = "1";
-      more.setAttribute("aria-expanded", String(ui.more));
-      nodes.push(more);
+    if (selected.length) {
+      chips.push(button("Clear all", () => go({ identity: "", net: "", framework: "", technique: "", signal: "" },
+        { focus: "group:" + shown[0].key }), "btn-small btn-link"));
     }
-    if (active) {
-      nodes.push(button("Clear", () => go(Object.fromEntries(clear.map((p) => [p, ""])), "clear"),
-        "btn-small btn-link"));
+    setKids(bar, shown.map((g) => filterGroup(g, ui, go)), chips);
+    if (held.open && ui.groups.has(held.open)) {
+      openPanel(ui, held.open);
+      const box = ui.groups.get(held.open).box;
+      if (box && held.narrow) {
+        box.value = held.narrow;
+        box.dispatchEvent(new Event("input"));
+      }
     }
-    setKids(box, el("span", { cls: "signals-label", text: name }), el("div", "signals-chips", nodes));
-    const again = chipFocus && box.querySelector("[data-chip=\"" + CSS.escape(chipFocus) + "\"]");
-    if (again) again.focus();
+    const target = ui.refs.get(held.focus) || (held.focus ? ui.refs.get("group:" + shown[0].key) : null);
+    if (target) target.focus();
+  }
+
+  // One group of the filter bar: its button, with the number selected, and its panel. The
+  // panel lists the options most records first (under their kind for Signals); past
+  // FILTER_NARROW_AT options it starts with a box that narrows the list as you type.
+  function filterGroup(g, ui, go) {
+    const count = g.opts.filter((o) => o.on).length;
+    const panelId = "filter-panel-" + g.key;
+    const toggle = button("", () => (ui.open === g.key ? closePanel(ui, false) : openPanel(ui, g.key)),
+      "btn-small filterbar-button");
+    append(toggle, [el("span", { text: g.name }),
+      count ? el("span", { cls: "filterbar-count", text: num(count) }) : null,
+      count ? el("span", { cls: "visually-hidden", text: " selected" }) : null,
+      el("span", { cls: "filterbar-caret", attrs: { "aria-hidden": "true" } })]);
+    toggle.setAttribute("aria-expanded", "false");
+    toggle.setAttribute("aria-controls", panelId);
+    ui.refs.set("group:" + g.key, toggle);
+    const kinds = [];
+    for (const o of g.opts) {
+      let k = kinds.find((x) => x.name === o.kind);
+      if (!k) kinds.push(k = { name: o.kind, opts: [] });
+      k.opts.push(o);
+    }
+    const rows = [];
+    const sections = kinds.map((k) => {
+      const items = k.opts.slice().sort((a, b) => b.count - a.count).map((o) => {
+        const ref = "opt:" + o.param + ":" + o.value;
+        const b = button("", () => go({ [o.param]: o.on ? "" : o.value }, { open: g.key, focus: ref,
+          narrow: entry.box ? entry.box.value : "" }), ("filterbar-option " + o.cls).trim());
+        b.append(el("span", { cls: "filterbar-check", attrs: { "aria-hidden": "true" } }),
+          el("span", { cls: "filterbar-label", text: o.label }),
+          el("span", { cls: "chip-count", text: num(o.count) }));
+        b.setAttribute("aria-pressed", String(o.on));
+        ui.refs.set(ref, b);
+        rows.push({ node: b, text: o.label.toLowerCase() });
+        return b;
+      });
+      if (!k.name) return el("div", "filterbar-section", items);
+      return el("div", { cls: "filterbar-section", attrs: { role: "group", "aria-label": k.name } },
+        el("div", { cls: "filterbar-kind", attrs: { "aria-hidden": "true" }, text: k.name }), items);
+    });
+    const panel = el("div", { cls: "filterbar-panel", attrs: { id: panelId, role: "group", "aria-label": g.name } });
+    panel.hidden = true;
+    const entry = { toggle, panel, box: null };
+    if (g.opts.length > FILTER_NARROW_AT) {
+      const box = el("input", { cls: "filterbar-narrow", attrs: { type: "text", "aria-label": "Narrow " + g.name,
+        placeholder: "Type to narrow", autocomplete: "off", spellcheck: "false" } });
+      const none = el("p", { cls: "muted filterbar-none", text: "No option matches." });
+      none.hidden = true;
+      box.addEventListener("input", () => {
+        const want = box.value.trim().toLowerCase();
+        for (const r of rows) r.node.hidden = Boolean(want) && !r.text.includes(want);
+        for (const s of sections) s.hidden = ![...s.querySelectorAll(".filterbar-option")].some((n) => !n.hidden);
+        none.hidden = rows.some((r) => !r.node.hidden);
+      });
+      entry.box = box;
+      ui.refs.set("narrow:" + g.key, box);
+      panel.append(box, none);
+    }
+    panel.append(el("div", "filterbar-options", sections));
+    ui.groups.set(g.key, entry);
+    const wrap = el("div", "filterbar-group", toggle, panel);
+    wrap.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape" && ui.open === g.key) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        closePanel(ui, true);
+      }
+    });
+    wrap.addEventListener("focusout", (ev) => {
+      if (ui.open === g.key && ev.relatedTarget instanceof Node && !wrap.contains(ev.relatedTarget)) closePanel(ui, false);
+    });
+    return wrap;
+  }
+
+  function openPanel(ui, key) {
+    closePanel(ui, false);
+    const g = ui.groups.get(key);
+    if (!g) return;
+    ui.open = key;
+    g.panel.hidden = false;
+    g.toggle.setAttribute("aria-expanded", "true");
+    // A panel that would run past the right edge lines up with its button's right edge.
+    g.panel.classList.remove("filterbar-panel-end");
+    if (g.panel.getBoundingClientRect().right > document.documentElement.clientWidth - 8) {
+      g.panel.classList.add("filterbar-panel-end");
+    }
+    g.panel.scrollIntoView({ block: "nearest" });
+  }
+
+  function closePanel(ui, focusButton) {
+    const g = ui.open && ui.groups.get(ui.open);
+    ui.open = "";
+    if (!g) return;
+    g.panel.hidden = true;
+    g.toggle.setAttribute("aria-expanded", "false");
+    if (focusButton) g.toggle.focus();
   }
 
   function viewRecords(route, main) {
@@ -1981,25 +2089,27 @@
       location.hash = hashFor("/records", next);
     }
 
-    const filterSection = el("section", "section", form);
-    const chipRow = (name) => {
-      const box = el("div", { cls: "signals", attrs: { role: "group", "aria-label": name } });
-      box.hidden = true;
-      return box;
+    const bar = el("div", { cls: "filterbar", attrs: { role: "group", "aria-label": "Record filters" } });
+    bar.hidden = true;
+    const ui = { key: "", open: "", refs: new Map(), groups: new Map() };
+    // A click anywhere outside the bar closes its open panel.
+    const onDown = (ev) => {
+      if (ui.open && !(ev.target instanceof Node && bar.contains(ev.target))) closePanel(ui, false);
     };
-    const boxes = { identity: chipRow("What this is"), net: chipRow("Network"), signals: chipRow("Signals") };
-    const ui = { identity: { more: false, key: "" }, net: { more: false, key: "" }, signals: { more: false, key: "" } };
+    document.addEventListener("pointerdown", onDown);
+    const filterSection = el("section", "section", form, bar);
     const results = section("Records", { flush: true });
     main.append(pageHead("Records"),
       intro("Triaged sessions and campaigns: what each source did and how serious it looks. Open one for the detail."),
-      filterSection, boxes.identity, boxes.net, boxes.signals, results.node);
+      filterSection, results.node);
 
     const query = Object.assign({}, f, { page: page, per: PER_PAGE, sort: f.sort || "newest" });
     return {
       refresh: (kind) => fill(results.body, () => apiGet(API.records, query), (data) => {
-        drawSignals(boxes, obj(data).facets, f, ui);
+        drawSignals(bar, obj(data).facets, f, ui);
         return drawRecordTable(obj(data), active, (p) => hashFor("/records", Object.assign({}, f, { page: p })));
       }, kind !== "initial"),
+      stop: () => document.removeEventListener("pointerdown", onDown),
     };
   }
 

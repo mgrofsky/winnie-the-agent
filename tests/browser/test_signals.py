@@ -1,5 +1,5 @@
-"""Signals in Chromium: the chip row on Records, its filters in the route hash, the framework
-badge on a row, the map's framework ring entry and "only" toggle, and hostile labels shown as
+"""Signals in Chromium: the Records filter bar's Signals and "What this is" panels, their
+filters in the route hash, the framework badge on a row, the map's framework ring entry and "only" toggle, and hostile labels shown as
 text, and a client mix match's families listed as text."""
 
 from __future__ import annotations
@@ -21,15 +21,33 @@ from ui_fixture import _record, add_signal_records, triage  # noqa: E402
 pytestmark = pytest.mark.browser
 
 
+def bar(page):
+    return page.get_by_role("group", name="Record filters")
+
+
+def open_group(page, name):
+    """Open the filter bar's panel for group ``name`` and return the panel."""
+    toggle = bar(page).get_by_role("button", name=re.compile("^" + name))
+    if toggle.get_attribute("aria-expanded") != "true":
+        toggle.click()
+    panel = bar(page).get_by_role("group", name=name, exact=True)
+    expect(panel).to_be_visible()
+    return panel
+
+
 def chips(page):
-    return page.get_by_role("group", name="Signals")
+    return open_group(page, "Signals")
+
+
+def remove(page, label):
+    return bar(page).get_by_role("button", name="Remove filter: " + label)
 
 
 def rows(page):
     return page.locator("main tbody tr")
 
 
-def test_a_chip_filters_the_records_sets_the_hash_and_survives_reload(signed_in, lab):
+def test_a_signal_filters_the_records_sets_the_hash_and_survives_reload(signed_in, lab):
     page, seen = signed_in
     add_signal_records(lab.tree, label="request bursts")
     open_section(page, lab.base_url, "#/records")
@@ -38,15 +56,20 @@ def test_a_chip_filters_the_records_sets_the_hash_and_survives_reload(signed_in,
     expect(artex).to_have_attribute("aria-pressed", "false")
     expect(artex).to_contain_text("2")
     expect(rows(page)).to_have_count(8)
-    # Frameworks come first, then techniques, then behaviours and indicators.
-    labels = group.locator(".chip-label").all_inner_texts()
+    # Frameworks come first, then techniques, then behaviours and indicators, each under
+    # its kind and most records first.
+    kinds = group.locator(".filterbar-kind").all_inner_texts()
+    assert [k.lower() for k in kinds] == ["frameworks", "techniques", "behaviours", "indicators"]
+    labels = group.locator(".filterbar-label").all_inner_texts()
     assert labels[0] == "ARTEX" and labels[1] == "T1110 Brute Force"
     artex.click()
     expect(page).to_have_url(re.compile(r"framework=ARTEX"))
     expect(rows(page)).to_have_count(2)
-    expect(chips(page).get_by_role("button", name=re.compile(r"^ARTEX \d+$"))).to_have_attribute(
-        "aria-pressed", "true")
-    expect(chips(page).get_by_role("button", name=re.compile(r"^ARTEX \d+$"))).to_be_focused()
+    # The panel stays open on the option just toggled.
+    again = chips(page).get_by_role("button", name=re.compile(r"^ARTEX \d+$"))
+    expect(again).to_have_attribute("aria-pressed", "true")
+    expect(again).to_be_focused()
+    expect(remove(page, "ARTEX")).to_be_visible()
     badge = rows(page).first.locator(".badge.fw")
     expect(badge).to_have_text(re.compile(r"^ARTEX"))
     expect(badge).to_have_attribute("title", re.compile(r"Matched an ARTEX indicator, \w+ confidence"))
@@ -55,14 +78,14 @@ def test_a_chip_filters_the_records_sets_the_hash_and_survives_reload(signed_in,
     expect(rows(page)).to_have_count(2)
     expect(chips(page).get_by_role("button", name=re.compile(r"^ARTEX \d+$"))).to_have_attribute(
         "aria-pressed", "true")
-    # A technique chip on top: T1110 also selects its sub-techniques.
+    # A technique on top: T1110 also selects its sub-techniques.
     chips(page).get_by_role("button", name=re.compile(r"^T1110 Brute Force \d+$")).click()
     expect(page).to_have_url(re.compile(r"technique=T1110"))
     expect(rows(page)).to_have_count(2)
-    chips(page).get_by_role("button", name="Clear").click()
+    bar(page).get_by_role("button", name="Clear all").click()
     expect(rows(page)).to_have_count(8)
     assert "framework=" not in page.url and "technique=" not in page.url
-    expect(chips(page).get_by_role("button", name="Clear")).to_have_count(0)
+    expect(bar(page).get_by_role("button", name="Clear all")).to_have_count(0)
     chips(page).get_by_role("button", name=re.compile(r"^T1110 Brute Force \d+$")).click()
     expect(rows(page)).to_have_count(3)
     assert seen.problems() == []
@@ -80,16 +103,16 @@ def test_the_filter_form_keeps_an_active_chip(signed_in, lab):
     assert seen.problems() == []
 
 
-def test_no_chip_row_when_no_record_has_a_signal(signed_in, lab):
+def test_no_signals_group_when_no_record_has_a_signal(signed_in, lab):
     page, seen = signed_in
     open_section(page, lab.base_url, "#/records")
     expect(rows(page)).to_have_count(5)
-    expect(chips(page)).to_be_hidden()
+    expect(bar(page).get_by_role("button", name=re.compile("^Signals"))).to_have_count(0)
     assert page.locator("main .badge.fw").count() == 0
     assert seen.problems() == []
 
 
-def test_more_reveals_the_rest_and_hostile_labels_are_text(browser, lab):
+def test_every_signal_is_listed_and_hostile_labels_are_text(browser, lab):
     context = browser.new_context(bypass_csp=True)
     page = context.new_page()
     seen = watch(page)
@@ -99,15 +122,12 @@ def test_more_reveals_the_rest_and_hostile_labels_are_text(browser, lab):
         page.get_by_role("navigation", name="Sections").wait_for()
         open_section(page, lab.base_url, "#/records")
         group = chips(page)
-        expect(group.locator(".chip")).to_have_count(8)
-        more = group.get_by_role("button", name=re.compile(r"^More"))
-        expect(more).to_have_attribute("aria-expanded", "false")
-        more.click()
-        expect(group.locator(".chip")).to_have_count(10)
+        expect(group.locator(".filterbar-option")).to_have_count(10)
         expect(group).to_contain_text(CANARY_SVG)
-        group.get_by_role("button", name=CANARY_SVG).click()
+        group.locator(".filterbar-option", has_text=CANARY_SVG).click()
         expect(rows(page)).to_have_count(1)
         assert "signal=hostile-label" in page.url
+        expect(remove(page, CANARY_SVG)).to_be_visible()
         assert_nothing_injected(page)
         assert seen.problems() == []
     finally:
@@ -221,10 +241,10 @@ def test_the_map_has_no_framework_toggle_or_key_without_a_framework_source(signe
 
 
 def identities(page):
-    return page.get_by_role("group", name="What this is")
+    return open_group(page, "What this is")
 
 
-def test_an_identity_chip_filters_sets_the_hash_survives_reload_and_clears(browser, lab):
+def test_an_identity_option_filters_sets_the_hash_survives_reload_and_clears(browser, lab):
     context = browser.new_context(bypass_csp=True)
     page = context.new_page()
     seen = watch(page)
@@ -234,10 +254,9 @@ def test_an_identity_chip_filters_sets_the_hash_survives_reload_and_clears(brows
         page.get_by_role("navigation", name="Sections").wait_for()
         open_section(page, lab.base_url, "#/records")
         group = identities(page)
-        # Its own row above Signals, strongest class first, with fixed names.
-        assert group.locator(".chip-label").all_inner_texts() == [
-            "Behaviour", "Framework-like", "Unidentified"]
-        chips(page).get_by_role("button", name=re.compile(r"^ARTEX \d+$")).wait_for()
+        # Its own group before Signals, with fixed names, most records first.
+        assert group.locator(".filterbar-label").all_inner_texts() == [
+            "Unidentified", "Behaviour", "Framework-like"]
         behaviour = group.get_by_role("button", name=re.compile(r"^Behaviour \d+$"))
         expect(behaviour).to_contain_text("2")
         behaviour.click()
@@ -254,19 +273,22 @@ def test_an_identity_chip_filters_sets_the_hash_survives_reload_and_clears(brows
         expect(rows(page)).to_have_count(2)
         expect(identities(page).get_by_role("button", name=re.compile(r"^Behaviour \d+$"))
                ).to_have_attribute("aria-pressed", "true")
-        # Signals has its own Clear; this row's Clear resets the identity alone.
-        expect(chips(page).get_by_role("button", name="Clear")).to_have_count(0)
-        identities(page).get_by_role("button", name="Clear").click()
-        expect(rows(page)).to_have_count(8)
-        assert "identity=" not in page.url
-        expect(identities(page).get_by_role("button", name="Clear")).to_have_count(0)
+        # Its chip removes the identity filter alone.
+        page.goto(f"{lab.base_url}/#/records?identity=behaviour&framework=ARTEX")
+        page.wait_for_load_state("networkidle")
+        expect(rows(page)).to_have_count(1)
+        remove(page, "Behaviour").click()
+        expect(rows(page)).to_have_count(2)
+        assert "identity=" not in page.url and "framework=ARTEX" in page.url
+        expect(remove(page, "Behaviour")).to_have_count(0)
+        expect(remove(page, "ARTEX")).to_be_visible()
         assert_nothing_injected(page)
         assert seen.problems() == []
     finally:
         context.close()
 
 
-def test_an_identity_filter_keeps_its_row_when_every_record_is_unidentified(signed_in, lab):
+def test_an_identity_filter_keeps_its_group_when_every_record_is_unidentified(signed_in, lab):
     page, seen = signed_in
     page.goto(f"{lab.base_url}/#/records?identity=unidentified")
     page.wait_for_load_state("networkidle")
@@ -274,9 +296,11 @@ def test_an_identity_filter_keeps_its_row_when_every_record_is_unidentified(sign
     group = identities(page)
     expect(group.get_by_role("button", name=re.compile(r"^Unidentified \d+$"))).to_have_attribute(
         "aria-pressed", "true")
-    group.get_by_role("button", name="Clear").click()
-    expect(group).to_be_hidden()
-    expect(chips(page)).to_be_hidden()
+    bar(page).get_by_role("button", name="Clear all").click()
+    expect(rows(page)).to_have_count(5)
+    assert "identity=" not in page.url
+    expect(bar(page).get_by_role("button", name=re.compile("^What this is"))).to_have_count(0)
+    expect(bar(page).get_by_role("button", name=re.compile("^Signals"))).to_have_count(0)
     assert seen.problems() == []
 
 
