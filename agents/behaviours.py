@@ -55,6 +55,11 @@ A rule file (``detections/behaviours/*.toml``) holds ``[[rules]]`` entries. Each
   ``retry_after_405`` set to a method, a request of that method for a step's path right
   after the step's request was answered 405 belongs to that step. Paths compare as in
   ``path_set``.
+- ``secret_files``: inside some ``window_seconds``, at least ``min_kinds`` of the rule's
+  ``kinds`` of secret file named by the command arguments of one shell session
+  (``RuleSet.evaluate_shell``), or at least ``http_min_kinds`` requested in one HTTP
+  campaign. A kind is a name and its file names or path fragments, compared part for part
+  with the end of a path (``SecretFiles.kind_of``).
 
 Every count is a single pass over at most ``MAX_REQUESTS_KEPT`` requests. A match is
 reported on the record (``behaviours``) and nowhere else: it never changes the record's
@@ -72,9 +77,10 @@ import tomllib
 from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Annotated, Iterable, Literal, Optional, Union
+from urllib.parse import unquote, unquote_plus
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, \
-    model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError, \
+    field_validator, model_validator
 
 from agents import REPO_ROOT
 from agents.chain import ITEMS_PER_SLOT, SERVICES, Ledger
@@ -346,9 +352,99 @@ class OrderedSequence(_Rule):
     retry_after_405: str = Field(default="", pattern=r"^(?:[A-Z]{1,16})?$")
 
 
+# ---- secret_files -----------------------------------------------------------------------
+
+SECRET_KINDS_MAX = 32         # kinds in one secret_files rule
+SECRET_FILES_PER_KIND = 16    # file names or path fragments in one kind
+SECRET_PARTS_MAX = 8          # path parts in one file name or fragment
+SECRET_TOKEN_MAX = 1024       # characters of one argument or request path compared
+SECRET_TOKEN_PARTS = 64       # path parts of one argument or request path compared
+_SECRET_FILE = re.compile(r"[!-~]{1,100}")
+_SECRET_KIND_NAME = re.compile(r"[a-z0-9][a-z0-9 ._/-]{0,39}")
+
+
+def secret_parts(text: str) -> tuple[str, ...]:
+    """A file name, argument or request path as ``secret_files`` compares it: lower case,
+    backslashes as slashes, split on ``/`` with empty and ``.`` parts dropped; the last
+    ``SECRET_TOKEN_PARTS`` parts of at most ``SECRET_TOKEN_MAX`` characters."""
+    parts = text[:SECRET_TOKEN_MAX].lower().replace("\\", "/").split("/")
+    return tuple(p for p in parts if p not in ("", "."))[-SECRET_TOKEN_PARTS:]
+
+
+class SecretKind(Strict):
+    """One kind of secret file: a plain name and its file names or path fragments. A
+    fragment ending in ``/`` names a directory and matches it and anything under it; any
+    other fragment matches a path that ends with it, part for part (``.kube/config``
+    matches ``/root/.kube/config``, never ``/root/.kube/config.bak``)."""
+    name: str
+    files: list[str] = Field(min_length=1, max_length=SECRET_FILES_PER_KIND)
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, v: str) -> str:
+        if not isinstance(v, str) or not _SECRET_KIND_NAME.fullmatch(v):
+            raise ValueError(f"kind name must be 1 to 40 lower-case letters, digits, spaces "
+                             f"or ._/-: {str(v)[:60]!r}")
+        return v
+
+    @field_validator("files")
+    @classmethod
+    def _files(cls, v: list[str]) -> list[str]:
+        for f in v:
+            parts = secret_parts(f) if isinstance(f, str) else ()
+            if not isinstance(f, str) or not _SECRET_FILE.fullmatch(f) or "\\" in f \
+                    or not parts or len(parts) > SECRET_PARTS_MAX or ".." in parts \
+                    or f.strip("/") == "":
+                raise ValueError(f"file must be printable ASCII without spaces, at most "
+                                 f"{SECRET_PARTS_MAX} path parts: {str(f)[:60]!r}")
+        return v
+
+
+class SecretFiles(_Rule):
+    kind: Literal["secret_files"]
+    kinds: list[SecretKind] = Field(min_length=2, max_length=SECRET_KINDS_MAX)
+    min_kinds: int = Field(default=3, ge=2, le=SECRET_KINDS_MAX)
+    http_min_kinds: int = Field(default=5, ge=2, le=SECRET_KINDS_MAX)
+    window_seconds: int = Field(default=600, ge=1, le=3600)
+    _files: dict = PrivateAttr(default_factory=dict)
+    _dirs: dict = PrivateAttr(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _index(self):
+        names = [k.name for k in self.kinds]
+        if len(set(names)) != len(names):
+            raise ValueError("a kind name is listed twice")
+        if max(self.min_kinds, self.http_min_kinds) > len(self.kinds):
+            raise ValueError("min_kinds or http_min_kinds is larger than the number of kinds")
+        for k in self.kinds:
+            for f in k.files:
+                key = secret_parts(f)
+                index = self._dirs if f.endswith("/") else self._files
+                if key in self._files or key in self._dirs:
+                    raise ValueError(f"file listed twice: {f[:60]!r}")
+                index[key] = k.name
+        return self
+
+    def kind_of(self, token: str) -> Optional[str]:
+        """The kind a command argument or request path names, or None. Each lookup is a
+        dictionary probe, at most ``SECRET_PARTS_MAX`` per path part."""
+        parts = secret_parts(token)
+        for n in range(min(SECRET_PARTS_MAX, len(parts)), 0, -1):
+            found = self._files.get(parts[-n:])
+            if found:
+                return found
+        if self._dirs:
+            for i in range(len(parts)):
+                for n in range(1, min(SECRET_PARTS_MAX, len(parts) - i) + 1):
+                    found = self._dirs.get(parts[i:i + n])
+                    if found:
+                        return found
+        return None
+
+
 Rule = Annotated[Union[DiscoveryThenUse, AdaptiveRetries, ObjectEnumeration, RecoveryProbing,
                        MarkerReuse, SingleProbe, ServiceChain, ClientMix, PathSet,
-                       OrderedSequence, RegularInterval],
+                       OrderedSequence, RegularInterval, SecretFiles],
                  Field(discriminator="kind")]
 
 # Kinds whose match asks the model for a narrative of the campaign.
@@ -398,7 +494,8 @@ class IntervalStats(Strict):
 
 RuleKind = Literal["discovery_then_use", "adaptive_retries", "object_enumeration",
                    "recovery_probing", "marker_reuse", "single_probe", "service_chain",
-                   "client_mix", "path_set", "ordered_sequence", "regular_interval"]
+                   "client_mix", "path_set", "ordered_sequence", "regular_interval",
+                   "secret_files"]
 
 
 class BehaviourMatch(Strict):
@@ -588,10 +685,61 @@ def _ordered_sequence(rule: OrderedSequence, reqs: list):
     return None
 
 
+def _most_kinds(window_seconds: int, items: list):
+    """The window of at most ``window_seconds`` with the most distinct kinds, over
+    ``(time, kind, item)`` triples: (kinds, the items inside it) or None. One pass with two
+    pointers over the triples in time order."""
+    ordered = sorted(items, key=lambda t: t[0])       # stable: log order within a second
+    held: Counter = Counter()
+    best = None
+    start = 0
+    for end, (ts, kind, _) in enumerate(ordered):
+        held[kind] += 1
+        while (ts - ordered[start][0]).total_seconds() > window_seconds:
+            gone = ordered[start][1]
+            held[gone] -= 1
+            if not held[gone]:
+                del held[gone]
+            start += 1
+        if best is None or len(held) > best[0]:
+            best = (len(held), [t[2] for t in ordered[start:end + 1]])
+    return best
+
+
+def request_tokens(r) -> list[str]:
+    """The texts of one HTTP request ``secret_files`` compares: its path as logged and
+    after one percent-decode, and each query value after one percent-decode."""
+    path = r.path[:SECRET_TOKEN_MAX]
+    out = [path]
+    decoded = unquote(path)
+    if decoded != path:
+        out.append(decoded)
+    for pair in r.query[:SECRET_TOKEN_MAX].split("&")[:32]:
+        value = pair.partition("=")[2]
+        if value:
+            out.append(unquote_plus(value))
+    return out
+
+
+def _secret_files(rule: SecretFiles, reqs: list):
+    """The HTTP form: the kinds named by the request paths and query values inside a window,
+    when they reach ``http_min_kinds``."""
+    items = []
+    for r in reqs:
+        for token in request_tokens(r):
+            kind = rule.kind_of(token)
+            if kind:
+                items.append((r.ts, kind, r))
+                break
+    best = _most_kinds(rule.window_seconds, items)
+    return best if best and best[0] >= rule.http_min_kinds else None
+
+
 _EVAL = {"discovery_then_use": _discovery_then_use, "adaptive_retries": _adaptive_retries,
          "object_enumeration": _object_enumeration, "recovery_probing": _recovery_probing,
          "marker_reuse": _marker_reuse, "single_probe": _single_probe,
-         "path_set": _path_set, "ordered_sequence": _ordered_sequence}
+         "path_set": _path_set, "ordered_sequence": _ordered_sequence,
+         "secret_files": _secret_files}
 
 
 def _seq_span(hits: list) -> tuple[Optional[int], Optional[int]]:
@@ -633,6 +781,33 @@ class RuleSet:
                                       first_seq=first, last_seq=last))
         return out
 
+
+    def secret_rules(self) -> list[SecretFiles]:
+        return [r for r in self.rules if r.enabled and r.kind == "secret_files"]
+
+    def evaluate_shell(self, lines: Iterable[tuple[datetime.datetime, list[str]]],
+                       span_seconds: Optional[float] = None) -> list[BehaviourMatch]:
+        """The ``secret_files`` matches of one shell session: ``lines`` are the time of each
+        command line and the arguments of its commands (``triage.shell_arguments``); a
+        line counts each kind once. Uses ``min_kinds``. With ``span_seconds`` (lines with
+        no time of their own), a rule whose window is shorter is not evaluated."""
+        rules = self.secret_rules()
+        if not rules:
+            return []
+        lines = list(lines)
+        out = []
+        for rule in rules:
+            if span_seconds is not None and span_seconds > rule.window_seconds:
+                continue
+            items = []
+            for ts, args in lines:
+                for kind in {k for k in map(rule.kind_of, args) if k}:
+                    items.append((ts, kind, None))
+            best = _most_kinds(rule.window_seconds, items)
+            if best and best[0] >= rule.min_kinds:
+                out.append(BehaviourMatch(id=rule.id, kind=rule.kind, label=rule.label,
+                                          confidence=rule.confidence, count=best[0]))
+        return out
 
     def kinds(self) -> dict[str, str]:
         """Each loaded or inactive rule's kind by id (for records whose matches carry no
