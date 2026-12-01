@@ -489,7 +489,8 @@ in the digest and in the console, and playbooks can use them as conditions. They
 feed `judgement`, `high_signal`, blocklist reasons, OTX or STIX. A match of one of the
 agentic reconnaissance rules asks the model for a narrative within the usual call caps
 (`single-get-probes`, `cross-service-chain`, `client-family-mix`,
-`regular-interval-guessing` and `secret-file-reads` matches do not); when it is the only reason
+`regular-interval-guessing`, `secret-file-reads` and `paired-page-loads` matches do not);
+when it is the only reason
 for the call, the model writes the narrative parts only and the judgement, stage, intent, skill,
 techniques and IOCs stay the rule-based ones. The model sees the request sequence with
 second offsets, not the match labels. A behaviour on a record that also matched an

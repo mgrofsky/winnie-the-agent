@@ -55,6 +55,9 @@ A rule file (``detections/behaviours/*.toml``) holds ``[[rules]]`` entries. Each
   ``retry_after_405`` set to a method, a request of that method for a step's path right
   after the step's request was answered 405 belongs to that step. Paths compare as in
   ``path_set``.
+- ``paired_loads``: inside some ``window_seconds``, at least ``min_urls`` distinct URLs
+  (host name, port, path and query) each fetched by two GETs within ``within_ms`` of each
+  other, both answered 2xx or 3xx.
 - ``secret_files``: inside some ``window_seconds``, at least ``min_kinds`` of the rule's
   ``kinds`` of secret file named by the command arguments of one shell session
   (``RuleSet.evaluate_shell``), or at least ``http_min_kinds`` requested in one HTTP
@@ -352,6 +355,13 @@ class OrderedSequence(_Rule):
     retry_after_405: str = Field(default="", pattern=r"^(?:[A-Z]{1,16})?$")
 
 
+class PairedLoads(_Rule):
+    kind: Literal["paired_loads"]
+    within_ms: int = Field(default=1000, ge=1, le=10_000)
+    min_urls: int = Field(default=5, ge=2, le=1000)
+    window_seconds: int = Field(default=600, ge=1, le=3600)
+
+
 # ---- secret_files -----------------------------------------------------------------------
 
 SECRET_KINDS_MAX = 32         # kinds in one secret_files rule
@@ -444,7 +454,7 @@ class SecretFiles(_Rule):
 
 Rule = Annotated[Union[DiscoveryThenUse, AdaptiveRetries, ObjectEnumeration, RecoveryProbing,
                        MarkerReuse, SingleProbe, ServiceChain, ClientMix, PathSet,
-                       OrderedSequence, RegularInterval, SecretFiles],
+                       OrderedSequence, RegularInterval, SecretFiles, PairedLoads],
                  Field(discriminator="kind")]
 
 # Kinds whose match asks the model for a narrative of the campaign.
@@ -495,7 +505,7 @@ class IntervalStats(Strict):
 RuleKind = Literal["discovery_then_use", "adaptive_retries", "object_enumeration",
                    "recovery_probing", "marker_reuse", "single_probe", "service_chain",
                    "client_mix", "path_set", "ordered_sequence", "regular_interval",
-                   "secret_files"]
+                   "secret_files", "paired_loads"]
 
 
 class BehaviourMatch(Strict):
@@ -735,11 +745,37 @@ def _secret_files(rule: SecretFiles, reqs: list):
     return best if best and best[0] >= rule.http_min_kinds else None
 
 
+
+def _is_answered(r) -> bool:
+    return r.status is not None and 200 <= r.status < 400
+
+
+def _paired_loads(rule: PairedLoads, reqs: list):
+    """Distinct URLs (host name, port, path and query) each fetched by two GETs within
+    ``within_ms`` of each other, both answered 2xx or 3xx, inside a window: when they reach
+    ``min_urls``. A pair is placed at its second request."""
+    last: dict = {}
+    pairs = []
+    for r in sorted(reqs, key=lambda r: r.ts):        # stable: log order within a second
+        if r.method != "GET":
+            continue
+        url = (_host_name(r.host), r.dst_port, r.path, r.query)
+        prev = last.get(url)
+        if prev is not None and _is_answered(prev) and _is_answered(r) \
+                and (r.ts - prev.ts).total_seconds() * 1000 <= rule.within_ms:
+            pairs.append((r.ts, url, (prev, r)))
+        last[url] = r
+    best = _most_kinds(rule.window_seconds, pairs)
+    if not best or best[0] < rule.min_urls:
+        return None
+    return best[0], [x for pair in best[1] for x in pair]
+
+
 _EVAL = {"discovery_then_use": _discovery_then_use, "adaptive_retries": _adaptive_retries,
          "object_enumeration": _object_enumeration, "recovery_probing": _recovery_probing,
          "marker_reuse": _marker_reuse, "single_probe": _single_probe,
          "path_set": _path_set, "ordered_sequence": _ordered_sequence,
-         "secret_files": _secret_files}
+         "secret_files": _secret_files, "paired_loads": _paired_loads}
 
 
 def _seq_span(hits: list) -> tuple[Optional[int], Optional[int]]:

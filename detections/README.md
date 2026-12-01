@@ -173,6 +173,7 @@ entry has `id`, `kind`, `label`, `confidence`, `description`, optional `enabled`
 | `ordered_sequence` | `steps`, `window_seconds`, `interleaved`, `retry_after_405` | the `steps` (2 to 16, each a `path` and one to eight upper-case `methods`) were requested in order on one host name and port, first to last inside `window_seconds` (1 to 300); with `interleaved` (the default), other requests may sit between steps; with `retry_after_405` set to a method, a request of that method for a step's path right after the step's request was answered 405 belongs to the step; paths compare as in `path_set` |
 | `service_chain` | `window_seconds`, `min_stages`, `sweep_min_ports`, `enum_min_paths`, `probe_min_requests`, `auth_min_attempts` | one source (an IPv4 address or an IPv6 /64) shows at least `min_stages` of four stages inside some window of `window_seconds` (whole minutes, 60 to 3600) that overlaps the record: `sweep` (that many destination ports, any service), `enumeration` (that many distinct HTTP paths), `probing` (that many HTTP requests with an injection or traversal marker in the path, query or logged body), `authentication` (that many attempts on any service, SSH included) |
 | `secret_files` | `kinds`, `min_kinds`, `http_min_kinds`, `window_seconds` | inside some window of `window_seconds` (1 to 3600), at least `min_kinds` kinds of secret file are named in the commands of one SSH session or one Telnet login, or at least `http_min_kinds` are requested in one HTTP campaign; each kind (2 to 32) is a `name` and its `files` (1 to 16 file names or path fragments, printable ASCII, at most 8 parts); see below |
+| `paired_loads` | `within_ms`, `min_urls`, `window_seconds` | inside some window of `window_seconds` (1 to 3600), at least `min_urls` (2 to 1000) distinct URLs (host name, port, path and query) were each fetched by two GETs within `within_ms` (1 to 10,000) of each other, both answered 2xx or 3xx |
 | `client_mix` | `window_seconds`, `min_families`, `classes` | one source (an IPv4 address or an IPv6 /64) presents at least `min_families` (2 to 16) distinct client families inside some window of `window_seconds` (whole minutes, 60 to 3600) that overlaps the record; a family is the `tool` name, or the `framework` name of a `framework` entry, of an indicator of one of `classes` (default `["framework", "tool"]`) that matched a client string the source sent: an HTTP or SIP user agent, an SSH identification string, or a `client` value; entries with the same name (trimmed, any case) are one family, and strings no entry matches never count |
 | `regular_interval` | `min_attempts`, `min_users`, `min_minutes`, `max_median_gap_seconds`, `min_regular_share`, `tolerance_seconds`, `tolerance_ratio` | one campaign (one source, an IPv4 address or an IPv6 /64, on one service inside one campaign window) holds at least `min_attempts` (10 to 4,096) authentication attempts across at least `min_users` (1 to 1,000) user names, from first to last at least `min_minutes` (1 to 1,440) apart; the median gap between consecutive attempts is at most `max_median_gap_seconds`; and at least `min_regular_share` (0.5 to 1) of the gaps, and of the time from the first attempt to the last, are in gaps within the tolerance of the median: the larger of `tolerance_seconds` and `tolerance_ratio` times the median |
 
@@ -257,6 +258,16 @@ query value after one percent-decode, over the campaign's first 300 requests. HT
 more kinds than a shell: ordinary web scanners request `/.env`, `/wp-config.php` and
 `/.git-credentials` together every day. The match counts the kinds, gives the `behaviour`
 identity unless a stronger class applies and does not ask the model for a narrative.
+
+`pages.toml` ships `paired-page-loads` (`paired_loads`, low confidence, `enabled = false`,
+`within_ms = 1000`, `min_urls = 5`, `window_seconds = 600`): the shape of a browser tool that
+loads each page twice at the same time, once for its content and once for a screenshot.
+Its `sources` link such a tool's browser code at a pinned commit and its `notes` say how
+it fetches. Event times are kept to the millisecond. A retry after an error is not a pair:
+both answers must be 2xx or 3xx. Browsers, retrying clients, prefetch and scanners running
+several templates against the same pages show the same shape, so the rule ships off; set
+`enabled = true` in the file to use it. A match gives the `behaviour` identity unless a
+stronger class applies and does not ask the model for a narrative.
 
 A `path_set` rule can take its paths from a file in the data folder instead of `paths`:
 `paths_file` (a file name, or a relative path inside the data folder), `paths_url` (the

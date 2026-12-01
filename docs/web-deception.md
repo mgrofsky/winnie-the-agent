@@ -431,6 +431,12 @@ worms read the same files, and web scanners request `/.env`, `/wp-config.php` an
 `/.git-credentials` together every day, so HTTP needs five kinds. The kinds and how a file
 name is compared are in [detections/README.md](../detections/README.md#behaviour-rules).
 
+`pages.toml` adds `paired-page-loads` (`paired_loads`, low confidence), shipped with
+`enabled = false`: five or more distinct URLs inside ten minutes, each fetched by two GETs
+within one second of each other, both answered 2xx or 3xx. A browser tool that loads each
+page once for its content and once for a screenshot shows this shape; so do browsers,
+retrying clients, prefetch and scanners that run several templates against the same pages.
+
 `artex.toml` holds the request data of one public tool, with each rule's `sources` linking
 the tool's file at a pinned commit:
 
@@ -475,8 +481,8 @@ clients may send it.
 Scanners, uptime monitors and other clients share the `single-get-probes` shape, so it is
 labelled "probe shape" and a match of it alone does not ask the model for a narrative; the
 other five rules in `recon.toml` do. Matches of the `artex.toml` and `hexstrike.toml` rules,
-`cross-service-chain`, `client-family-mix`, `regular-interval-guessing` and
-`secret-file-reads` do not ask for one either.
+`cross-service-chain`, `client-family-mix`, `regular-interval-guessing`,
+`secret-file-reads` and `paired-page-loads` do not ask for one either.
 
 The labels of the `recon.toml` rules say "agentic reconnaissance". On a record that also matched an
 indicator naming a framework, a behaviour is described as like it ("ARTEX-like"), never as
