@@ -542,3 +542,67 @@ def test_sip_request_domain_parsing_is_bounded():
         started = time.perf_counter()
         assert sip.uri_host(value) is None
         assert time.perf_counter() - started < 0.05
+
+
+# ---- HTTP uploads: file names from multipart bodies --------------------------------------
+
+def _multipart(boundary: bytes, parts: list[bytes]) -> bytes:
+    body = b"".join(b"--" + boundary + b"\r\n" + p + b"\r\n" for p in parts)
+    return body + b"--" + boundary + b"--\r\n"
+
+
+def _post(content_type: bytes, body: bytes) -> bytes:
+    return (b"POST /upload HTTP/1.1\r\nHost: x\r\nContent-Type: " + content_type
+            + b"\r\nContent-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body)
+
+
+async def test_http_upload_names_survive_pathological_bodies(tmp_path):
+    ctx, servers, port = await _start("http", tmp_path)
+    b = b"xyz"
+    ct = b"multipart/form-data; boundary=xyz"
+    disp = b'Content-Disposition: form-data; name="f"; filename="'
+    payloads = [
+        _post(ct, _multipart(b, [disp + b"a" * 60_000 + b'"\r\n\r\nx'])),   # one huge name
+        _post(ct, b"--xyz\r\n" * 9_000),                                     # thousands of parts
+        _post(ct, _multipart(b, [disp + b"s%d.php\"\r\n\r\n<?php ?>" % i for i in range(500)])),
+        _post(ct, _multipart(b, [disp + b'\x1b[31m<b>\x00..\\..\\x.jsp"\r\n\r\n1'])),
+        _post(ct, _multipart(b, [b"Content-Disposition:" + b";" * 60_000])),
+        _post(b"multipart/form-data; boundary=" + b"q" * 5_000, b"--" + b"q" * 5_000),
+        _post(b"multipart/form-data; boundary=", b"--\r\n" * 10_000),
+        _post(b"multipart/form-data" + b"; boundary=xyz" * 1_000, _multipart(b, [disp + b'a"'])),
+        _post(b"text/plain", disp + b'x.php"'),                               # not multipart
+    ]
+    try:
+        result = await hammer(port, payloads, probe_request=b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+    finally:
+        for s in servers:
+            s.close()
+    assert result.worst_payload_seconds < PAYLOAD_BOUND, result
+    assert result.worst_probe_seconds < PROBE_BOUND, result
+    logged = [e["data"] for e in ctx.writer.events if e["event"] == "command"
+              and "upload_names" in e["data"]]
+    assert logged
+    for d in logged:
+        names = d["upload_names"].split("/")
+        assert 1 <= len(names) <= 4 and len(d["upload_names"]) <= 512
+        assert all(len(n) <= 120 for n in names) and isinstance(d["upload_files"], int)
+        assert not any(ord(c) < 0x20 for c in d["upload_names"])
+    assert max(d["upload_files"] for d in logged) == 64
+
+
+def test_http_upload_name_parser_is_bounded():
+    from listeners.http import upload_files
+
+    started = time.monotonic()
+    body = b"--b\r\n" + b'Content-Disposition: form-data; filename="' + b"n" * 70_000
+    assert upload_files("multipart/form-data; boundary=b", body) == (["n" * 120], 1)
+    assert upload_files("multipart/form-data; boundary=b", b"--b" * 100_000)[1] == 0
+    assert time.monotonic() - started < 0.5
+    one = b'--b\r\nContent-Disposition: form-data; name="f"; filename="C:\\x\\s1.php"\r\n\r\nx'
+    assert upload_files('multipart/form-data; boundary="b"', one) == (["s1.php"], 1)
+    assert upload_files("multipart/form-data; boundary=b",
+                        b'--b\r\nContent-Disposition: form-data; name="f"\r\n\r\nx') == ([], 0)
+    assert upload_files("text/plain; boundary=b", one) == ([], 0)
+    assert upload_files("multipart/form-data", one) == ([], 0)
+    assert upload_files("multipart/form-data; boundary=" + "b" * 71, one) == ([], 0)
+    assert upload_files("multipart/form-data; boundary=b", b"") == ([], 0)

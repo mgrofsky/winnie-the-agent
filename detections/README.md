@@ -155,7 +155,8 @@ left out whole and logged.
 
 `detections/behaviours/*.toml` hold rules over a campaign's HTTP request sequence, one kind
 over a shell session's commands as well, two kinds over a source's activity across every
-service, and one over a campaign's authentication attempt times; `[behaviours] enabled` and `path`
+service, one over a campaign's authentication attempt times, and one over the files a
+campaign's source wrote; `[behaviours] enabled` and `path`
 turn them off or point at other files, and `data_path` names the folder of rule data files
 (default `detections/data`). Each `[[rules]]`
 entry has `id`, `kind`, `label`, `confidence`, `description`, optional `enabled`,
@@ -176,6 +177,7 @@ entry has `id`, `kind`, `label`, `confidence`, `description`, optional `enabled`
 | `paired_loads` | `within_ms`, `min_urls`, `window_seconds` | inside some window of `window_seconds` (1 to 3600), at least `min_urls` (2 to 1000) distinct URLs (host name, port, path and query) were each fetched by two GETs within `within_ms` (1 to 10,000) of each other, both answered 2xx or 3xx |
 | `client_mix` | `window_seconds`, `min_families`, `classes` | one source (an IPv4 address or an IPv6 /64) presents at least `min_families` (2 to 16) distinct client families inside some window of `window_seconds` (whole minutes, 60 to 3600) that overlaps the record; a family is the `tool` name, or the `framework` name of a `framework` entry, of an indicator of one of `classes` (default `["framework", "tool"]`) that matched a client string the source sent: an HTTP or SIP user agent, an SSH identification string, or a `client` value; entries with the same name (trimmed, any case) are one family, and strings no entry matches never count |
 | `regular_interval` | `min_attempts`, `min_users`, `min_minutes`, `max_median_gap_seconds`, `min_regular_share`, `tolerance_seconds`, `tolerance_ratio` | one campaign (one source, an IPv4 address or an IPv6 /64, on one service inside one campaign window) holds at least `min_attempts` (10 to 4,096) authentication attempts across at least `min_users` (1 to 1,000) user names, from first to last at least `min_minutes` (1 to 1,440) apart; the median gap between consecutive attempts is at most `max_median_gap_seconds`; and at least `min_regular_share` (0.5 to 1) of the gaps, and of the time from the first attempt to the last, are in gaps within the tolerance of the median: the larger of `tolerance_seconds` and `tolerance_ratio` times the median |
+| `incrementing_names` | `min_files`, `window_seconds`, `near_spread`, `extensions`, `script_extensions` | inside some window of `window_seconds` (1 to 3600), at least `min_files` (2 to 100) distinct files written whose names, compared without case by the part after the last `/`, differ only in their digit values (each run of digits as one marker gives the same shape), in one letter or digit at one position (names of equal length, at most 64 characters), or are short names around one number (at most three letters, one run of 2 to 8 digits, the same extension and digit count) whose numbers lie within `near_spread` (0 to 100,000; 0 turns this off); `extensions` is `any`, `script` (only names whose extension is in `script_extensions`) or `other` (only the rest); `script_extensions` holds 1 to 32 lower-case extensions without the dot, default `php`, `jsp`, `jspx`, `asp`, `aspx`, `ashx`; names over 120 characters or holding an unprintable character are left out |
 
 `recon.toml` ships one rule of each kind. The first five are labelled "agentic
 reconnaissance"; `single-get-probes` (`single_probe`, low confidence, `min_targets = 3`,
@@ -268,6 +270,20 @@ both answers must be 2xx or 3xx. Browsers, retrying clients, prefetch and scanne
 several templates against the same pages show the same shape, so the rule ships off; set
 `enabled = true` in the file to use it. A match gives the `behaviour` identity unless a
 stronger class applies and does not ask the model for a narrative.
+
+`files.toml` ships two rules over the files and objects a campaign's source wrote or
+deleted: HTTP uploads (a PUT with a body, a `multipart/form-data` file part) and DELETEs,
+FTP `STOR`, `APPE`, `STOU` and `DELE`, S3 `PutObject`, `CompleteMultipartUpload` and
+`DeleteObject`, at most 300 per campaign. `incrementing-script-names`
+(`incrementing_names`, medium confidence, `min_files = 3`, `window_seconds = 600`,
+`near_spread = 100`, `extensions = "script"`) and `incrementing-file-names` (the same, low
+confidence, `extensions = "other"`) split the incrementing shapes by extension: backup
+tools and cameras number their files too, and that label says so. The script rule's
+`sources` and `notes` cite the Google Threat Intelligence Group and Mandiant report on
+incrementing web-shell names. A match lists up to eight of the
+file names it counted, gives the `behaviour` identity and does not ask the model for a
+narrative. The rules read one campaign (one source, one service, one hour), so a burst
+that crosses the hour counts in two campaigns.
 
 A `path_set` rule can take its paths from a file in the data folder instead of `paths`:
 `paths_file` (a file name, or a relative path inside the data folder), `paths_url` (the

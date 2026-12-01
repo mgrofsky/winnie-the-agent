@@ -64,6 +64,14 @@ A rule file (``detections/behaviours/*.toml``) holds ``[[rules]]`` entries. Each
   campaign. A kind is a name and its file names or path fragments, compared part for part
   with the end of a path (``SecretFiles.kind_of``).
 
+- ``incrementing_names``: inside some ``window_seconds``, at least ``min_files`` distinct
+  files written whose names differ only in their digits (each run of digits replaced by
+  one marker gives the same shape, the digit values differ), in one letter or digit at
+  one position (names of equal length), or short names around one number whose numbers
+  lie within ``near_spread`` (``cl1217.jsp``, ``f1219a.jsp``, ``z1219.jsp``). ``extensions`` picks the groups that count: any,
+  only those whose extension is in ``script_extensions``, or only the others. It reads the
+  campaign's file writes (``Campaign.files``) and is evaluated with
+  ``RuleSet.evaluate_files``.
 Every count is a single pass over at most ``MAX_REQUESTS_KEPT`` requests. A match is
 reported on the record (``behaviours``) and nowhere else: it never changes the record's
 judgement, high-signal counts, blocklist reasons or exports. A match of a kind in
@@ -232,6 +240,32 @@ class RegularInterval(_Rule):
     min_regular_share: float = Field(default=0.7, ge=0.5, le=1.0)
     tolerance_seconds: float = Field(default=0.25, ge=0.001, le=60)
     tolerance_ratio: float = Field(default=0.5, ge=0, le=1)
+
+
+DEFAULT_SCRIPT_EXTENSIONS = ["php", "jsp", "jspx", "asp", "aspx", "ashx"]
+_EXTENSION = re.compile(r"[a-z0-9]{1,16}")
+FILE_NAME_MAX = 120           # characters of a file name the file rules compare
+
+
+class IncrementingNames(_Rule):
+    kind: Literal["incrementing_names"]
+    min_files: int = Field(default=3, ge=2, le=100)
+    window_seconds: int = Field(default=600, ge=1, le=3600)
+    # Short names around one number (``cl1217.jsp``, ``f1219a.jsp``) also group when their
+    # numbers lie within this spread; 0 turns that grouping off.
+    near_spread: int = Field(default=100, ge=0, le=100_000)
+    extensions: Literal["any", "script", "other"] = "any"
+    script_extensions: list[str] = Field(
+        default_factory=lambda: list(DEFAULT_SCRIPT_EXTENSIONS), min_length=1, max_length=32)
+
+    @field_validator("script_extensions")
+    @classmethod
+    def _extensions(cls, v: list[str]) -> list[str]:
+        if not all(isinstance(e, str) and _EXTENSION.fullmatch(e) for e in v):
+            raise ValueError("an extension is 1 to 16 lower-case letters or digits, no dot")
+        if len(set(v)) != len(v):
+            raise ValueError("an extension is listed twice")
+        return v
 
 
 def _paths_file_name(value: str) -> str:
@@ -454,7 +488,8 @@ class SecretFiles(_Rule):
 
 Rule = Annotated[Union[DiscoveryThenUse, AdaptiveRetries, ObjectEnumeration, RecoveryProbing,
                        MarkerReuse, SingleProbe, ServiceChain, ClientMix, PathSet,
-                       OrderedSequence, RegularInterval, SecretFiles, PairedLoads],
+                       OrderedSequence, RegularInterval, SecretFiles, PairedLoads,
+                       IncrementingNames],
                  Field(discriminator="kind")]
 
 # Kinds whose match asks the model for a narrative of the campaign.
@@ -505,7 +540,8 @@ class IntervalStats(Strict):
 RuleKind = Literal["discovery_then_use", "adaptive_retries", "object_enumeration",
                    "recovery_probing", "marker_reuse", "single_probe", "service_chain",
                    "client_mix", "path_set", "ordered_sequence", "regular_interval",
-                   "secret_files", "paired_loads"]
+                   "secret_files", "paired_loads", "incrementing_names"]
+NAMES_KEPT = 8                # file names listed on one match; ``count`` holds the total
 
 
 class BehaviourMatch(Strict):
@@ -524,6 +560,15 @@ class BehaviourMatch(Strict):
     families: list[ClientFamily] = Field(default_factory=list, max_length=FAMILIES_KEPT)
     # A ``regular_interval`` match: what it measured (``count`` is the attempts).
     interval: Optional[IntervalStats] = None
+    # File rules: the file names the match counted (attacker-chosen, shown as text).
+    names: list[str] = Field(default_factory=list, max_length=NAMES_KEPT)
+
+    @field_validator("names")
+    @classmethod
+    def _names(cls, v: list[str]) -> list[str]:
+        if not all(isinstance(n, str) and 0 < len(n) <= FILE_NAME_MAX for n in v):
+            raise ValueError(f"a file name is 1 to {FILE_NAME_MAX} characters")
+        return v
 
 
 # ---- evaluation (each returns (count, matched requests) or None) ---------------------------
@@ -768,6 +813,109 @@ def _paired_loads(rule: PairedLoads, reqs: list):
     return best[0], [x for pair in best[1] for x in pair]
 
 
+# ---- file rules (each returns (count, names) or None) ---------------------------------------
+
+_DIGITS = re.compile(r"[0-9]+")
+ONE_CHAR_NAME_MAX = 64        # names compared position by position for one changed character
+
+
+def _base_name(name: str) -> str:
+    """The last part of a path or key: what a file rule compares and shows."""
+    return name.rpartition("/")[2]
+
+
+def _extension(base: str) -> str:
+    head, dot, ext = base.rpartition(".")
+    return ext.lower() if dot and head else ""
+
+
+def _first_writes(rule: IncrementingNames, files: list) -> list[tuple]:
+    """(time, compared name, shown name) of the first write of each distinct file name the
+    rule's ``extensions`` lets count, in time order. Names longer than ``FILE_NAME_MAX``,
+    empty or holding a character that is not printable are left out."""
+    scripts = set(rule.script_extensions)
+    first: dict[str, tuple] = {}
+    for f in sorted((f for f in files if f.op == "write"), key=lambda f: f.ts):
+        shown = _base_name(f.name)
+        if not shown or len(shown) > FILE_NAME_MAX or not shown.isprintable():
+            continue
+        key = shown.lower()
+        script = _extension(key) in scripts
+        if rule.extensions == "script" and not script or rule.extensions == "other" and script:
+            continue
+        if key not in first:
+            first[key] = (f.ts, key, shown)
+    return sorted(first.values(), key=lambda w: w[0])
+
+
+def _near_key(key: str) -> Optional[tuple]:
+    """For a short name around one number (at most three ASCII letters, one run of 2 to 8
+    digits, then an extension): its group (extension, digit count) and the number."""
+    stem, dot, ext = key.rpartition(".")
+    if not dot or not stem:
+        return None
+    runs = _DIGITS.findall(stem)
+    letters = _DIGITS.sub("", stem)
+    if len(runs) != 1 or not 2 <= len(runs[0]) <= 8 or len(letters) > 3 \
+            or not (letters.isascii() and (letters.isalpha() or not letters)):
+        return None
+    return ("near", ext, len(runs[0])), int(runs[0])
+
+
+def _groups(writes: list[tuple], near: bool) -> dict:
+    """Groups of names that differ only in their digit values (one shape with each run of
+    digits as ``#``), in one letter or digit at one position (equal length), or, with
+    ``near``, short names around one number of the same length and extension."""
+    groups: dict = defaultdict(list)
+    for w in writes:
+        key = w[1]
+        if any(c.isdigit() for c in key):
+            groups[("digits", _DIGITS.sub("#", key))].append(w)
+            found = _near_key(key) if near else None
+            if found is not None:
+                groups[found[0]].append((*w, found[1]))
+        if len(key) <= ONE_CHAR_NAME_MAX:
+            for i, c in enumerate(key):
+                if c.isascii() and c.isalnum():
+                    groups[("char", i, key[:i], key[i + 1:])].append(w)
+    return groups
+
+
+def _incrementing_names(rule: IncrementingNames, files: list):
+    """The group with the most distinct names first written inside one window of
+    ``window_seconds``, when it reaches ``min_files``."""
+    best = None
+    for group, members in _groups(_first_writes(rule, files), rule.near_spread > 0).items():
+        if len(members) < rule.min_files:
+            continue
+        start = 0
+        for end in range(len(members)):
+            while (members[end][0] - members[start][0]).total_seconds() > rule.window_seconds:
+                start += 1
+            held = members[start:end + 1]
+            if group[0] == "near":
+                held = _within_spread(held, rule.near_spread)
+            if len(held) >= rule.min_files and (best is None or len(held) > best[0]):
+                best = (len(held), [m[2] for m in sorted(held, key=lambda m: m[0])])
+    return best
+
+
+def _within_spread(held: list[tuple], spread: int) -> list[tuple]:
+    """The most members whose numbers lie within ``spread`` of each other."""
+    ordered = sorted(held, key=lambda m: m[3])
+    top: list[tuple] = []
+    low = 0
+    for high in range(len(ordered)):
+        while ordered[high][3] - ordered[low][3] > spread:
+            low += 1
+        if high - low + 1 > len(top):
+            top = ordered[low:high + 1]
+    return top
+
+
+_FILE_EVAL = {"incrementing_names": _incrementing_names}
+
+
 _EVAL = {"discovery_then_use": _discovery_then_use, "adaptive_retries": _adaptive_retries,
          "object_enumeration": _object_enumeration, "recovery_probing": _recovery_probing,
          "marker_reuse": _marker_reuse, "single_probe": _single_probe,
@@ -840,6 +988,25 @@ class RuleSet:
             if best and best[0] >= rule.min_kinds:
                 out.append(BehaviourMatch(id=rule.id, kind=rule.kind, label=rule.label,
                                           confidence=rule.confidence, count=best[0]))
+        return out
+
+    def evaluate_files(self, files: Iterable) -> list[BehaviourMatch]:
+        """The file rules' matches over a campaign's file writes and deletes
+        (``Campaign.files``), with up to ``NAMES_KEPT`` of the names they counted."""
+        ops = list(files)
+        if not ops:
+            return []
+        out = []
+        for rule in self.rules:
+            if not rule.enabled or rule.kind not in _FILE_EVAL:
+                continue
+            found = _FILE_EVAL[rule.kind](rule, ops)
+            if found is None:
+                continue
+            count, names = found
+            out.append(BehaviourMatch(id=rule.id, kind=rule.kind, label=rule.label,
+                                      confidence=rule.confidence, count=max(1, count),
+                                      names=[n[:FILE_NAME_MAX] for n in names[:NAMES_KEPT]]))
         return out
 
     def kinds(self) -> dict[str, str]:

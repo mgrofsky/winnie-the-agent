@@ -481,7 +481,7 @@ HTTP campaigns also carry their request sequence and what it matched:
 |---|---|---|
 | `request_sequence` | the campaign's first requests in log order: `seq` (the listener's per-source request number) and `at` (the event time) to find the raw line, `offset` (seconds since the first), connection, method, path, query, status, route, user agent, and the listener's `lure`, `discovered_via`, `flow`, `flow_step`, `marker` and `marker_src` | 100 entries; path 300 and query 200 characters |
 | `indicator_matches` | indicator entries matched over every user agent, kept request (path, query and logged body), S3 object key and FTP file name, and source address: `id`, `framework`, `label`, `confidence`, `count` | 20 |
-| `behaviours` | behaviour rules matched over the kept requests (up to 300 per campaign), over an SSH session's commands or a Telnet login's lines for a `secret_files` rule, or across services for a `service_chain` or `client_mix` rule (on campaigns of any protocol): `id`, `kind`, `label`, `confidence`, `count`, `first_seq`, `last_seq`, for a chain the `stages` with each one's `name`, `first`, `last`, `count` and `services`, for a client mix the `families` with each one's `name` and `services`, and for a `regular_interval` match the `interval`: `service`, `attempts`, `users`, `span_seconds`, `median_gap_ms`, `tolerance_ms` and `regular_percent` | 100; 4 stages; 32 families |
+| `behaviours` | behaviour rules matched over the kept requests (up to 300 per campaign), over an SSH session's commands or a Telnet login's lines for a `secret_files` rule, or across services for a `service_chain` or `client_mix` rule (on campaigns of any protocol), or over the files the campaign wrote or deleted for an `incrementing_names` rule (up to 300 per campaign): `id`, `kind`, `label`, `confidence`, `count`, `first_seq`, `last_seq`, for a chain the `stages` with each one's `name`, `first`, `last`, `count` and `services`, for a client mix the `families` with each one's `name` and `services`, and for a `regular_interval` match the `interval`: `service`, `attempts`, `users`, `span_seconds`, `median_gap_ms`, `tolerance_ms` and `regular_percent`, and for a file rule the file `names` it counted | 100; 4 stages; 32 families; 8 names of 120 characters |
 
 Indicator entries and behaviour rules are data files (`[indicators]`, `[behaviours]`; see
 [detections/README.md](../detections/README.md)). Their matches are shown on the record,
@@ -489,8 +489,8 @@ in the digest and in the console, and playbooks can use them as conditions. They
 feed `judgement`, `high_signal`, blocklist reasons, OTX or STIX. A match of one of the
 agentic reconnaissance rules asks the model for a narrative within the usual call caps
 (`single-get-probes`, `cross-service-chain`, `client-family-mix`,
-`regular-interval-guessing`, `secret-file-reads` and `paired-page-loads` matches do not);
-when it is the only reason
+`regular-interval-guessing`, `secret-file-reads`, `paired-page-loads` and the `files.toml`
+matches do not); when it is the only reason
 for the call, the model writes the narrative parts only and the judgement, stage, intent, skill,
 techniques and IOCs stay the rule-based ones. The model sees the request sequence with
 second offsets, not the match labels. A behaviour on a record that also matched an
@@ -704,6 +704,7 @@ header and body fields, so the 32-key cap never drops them:
 | `conn_close` | a request whose `Connection` header carries the `close` token | `true`; absent otherwise, including HTTP/1.0 requests without the header. |
 | `resp_type` | every request | Response `Content-Type`; empty when none is sent (a redirect). |
 | `resp_bytes` | every request | Response body bytes sent (0 for HEAD). |
+| `upload_names`, `upload_files` | a POST or PUT with a `multipart/form-data` body holding file parts | The file names of the first four file parts (directory parts dropped, each at most 120 characters), joined with `/`, and how many file parts the body has (at most 64 parts read). |
 | `lure_id` | an asset, a route with a `lure`, or the OpenAPI document when `openapi_advertises` is set | The lure ID answered. |
 | `discovered_via` | a route this source was shown | Lure ID of the asset or document that first showed it the route. |
 | `discovered_age` | with `discovered_via` | Seconds since that showing. |

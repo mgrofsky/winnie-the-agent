@@ -107,6 +107,68 @@ class HttpRequest:
         return f"{self.path}?{self.query}" if self.query else self.path
 
 
+MAX_FILE_OPS_KEPT = 300           # file writes and deletes kept per campaign, in log order
+MAX_FILE_NAME = 500               # characters of a written or deleted path or key kept
+
+
+@dataclass(frozen=True)
+class FileOp:
+    """One file or object a campaign's source wrote or deleted: an HTTP upload (a PUT
+    with a body, or a ``multipart/form-data`` file part) or DELETE, an FTP ``STOR``/``APPE``/``STOU``
+    or ``DELE``, an S3 ``PutObject``, ``CompleteMultipartUpload`` or ``DeleteObject``.
+    ``name`` is the path or key as the trap logged it (an S3 key with its bucket, as
+    ``bucket/key``); ``size`` is the byte count the trap logged, None when it logged none."""
+    ts: datetime.datetime
+    op: str                             # "write" | "delete"
+    name: str
+    size: Optional[int] = None
+    service: str = ""
+
+
+S3_WRITE_OPS = ("PutObject", "CompleteMultipartUpload")
+FTP_WRITE_CMDS = ("STOR", "APPE", "STOU")
+
+
+def file_ops(protocol: str, ts: datetime.datetime, data: dict) -> list[FileOp]:
+    """The writes and deletes one ``command`` event describes (most describe none). Each
+    field is type-checked and capped; a name that is empty after capping is skipped."""
+    def op(kind: str, name, size=None) -> Optional[FileOp]:
+        text = _text(name, MAX_FILE_NAME)
+        return FileOp(ts, kind, text, _count(size), protocol) if text else None
+
+    found: list[Optional[FileOp]] = []
+    if protocol == "s3":
+        operation = data.get("operation")
+        bucket = _text(data.get("bucket"), 64)
+        key = data.get("key")
+        if isinstance(key, str) and key and operation in S3_WRITE_OPS + ("DeleteObject",):
+            name = f"{bucket}/{key}"
+            if operation == "DeleteObject":
+                found.append(op("delete", name))
+            else:
+                size = data.get("size")
+                found.append(op("write", name, size if _count(size) is not None
+                                else data.get("content_length")))
+    elif protocol == "ftp":
+        cmd = data.get("cmd")
+        if cmd in FTP_WRITE_CMDS and data.get("signal") == "ftp_upload":
+            found.append(op("write", data.get("path"), data.get("size")))
+        elif cmd == "DELE" and "deleted" in data:
+            found.append(op("delete", data.get("path")))
+    elif protocol == "http":
+        method = data.get("method")
+        names = data.get("upload_names")
+        if method in ("POST", "PUT") and isinstance(names, str) and names:
+            size = data.get("body_bytes")
+            for name in names.split("/")[:4]:
+                found.append(op("write", name, size))
+        elif method == "PUT" and (_count(data.get("body_bytes")) or 0) > 0:
+            found.append(op("write", data.get("path"), data.get("body_bytes")))
+        elif method == "DELETE":
+            found.append(op("delete", data.get("path")))
+    return [f for f in found if f is not None]
+
+
 def valid_port(value) -> Optional[int]:
     """A TCP or UDP port number (1..65535) from the event, or None."""
     if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 65535:
@@ -247,6 +309,8 @@ class Campaign:
     requests: list[HttpRequest] = field(default_factory=list)
     # S3 object key segments and FTP file names (``file_name``), at most MAX_DISTINCT.
     file_names: Counter = field(default_factory=Counter)
+    # Files and objects written or deleted, in log order (at most MAX_FILE_OPS_KEPT).
+    files: list[FileOp] = field(default_factory=list)
     high_signal: Counter = field(default_factory=Counter)
     honeytokens: set = field(default_factory=set)
     events: int = 0
@@ -380,6 +444,7 @@ def merge_campaign(into: Campaign, other: Campaign) -> None:
     into.commands.extend(other.commands[:max(0, MAX_COMMANDS_KEPT - len(into.commands))])
     into.post_login.extend(other.post_login[:max(0, MAX_POST_LOGIN_KEPT - len(into.post_login))])
     into.requests.extend(other.requests[:max(0, MAX_REQUESTS_KEPT - len(into.requests))])
+    into.files.extend(other.files[:max(0, MAX_FILE_OPS_KEPT - len(into.files))])
     into.honeytokens |= other.honeytokens
     for address in other.addresses:
         into.add_address(address)
@@ -622,6 +687,10 @@ def parse_log(path: os.PathLike | str, window_minutes: int = 60,
                 _bump(camp.file_names, fname)
             if task in conn_success and len(camp.post_login) < MAX_POST_LOGIN_KEPT:
                 camp.post_login.append(text)
+            if protocol in ("s3", "ftp", "http") and len(camp.files) < MAX_FILE_OPS_KEPT:
+                for f in file_ops(protocol, ts, data):
+                    if len(camp.files) < MAX_FILE_OPS_KEPT:
+                        camp.files.append(f)
 
     # Closed SSH connections that never ran a command are login-only: fold them into
     # campaigns. Open ones stay sessions until they finish (see ``pending``).
