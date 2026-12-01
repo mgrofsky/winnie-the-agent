@@ -1689,7 +1689,8 @@ def campaign_findings(c: Campaign, indicators: Optional[IndicatorSet],
                       ) -> tuple[list[IndicatorMatch], list[BehaviourMatch]]:
     """The indicator matches (full client counter compared with the entries for the
     campaign's protocol, every kept request, each address, the source's confirmed host
-    names) and behaviour matches of a campaign: rules over its requests and, with
+    names) and behaviour matches of a campaign: rules over its requests and its
+    authentication attempt times and, with
     ``ledger``, rules over its source's evidence across services (stages and client
     families) in a window overlapping the campaign's first and last event. Never raises: a failure is logged and matches
     nothing."""
@@ -1704,6 +1705,7 @@ def campaign_findings(c: Campaign, indicators: Optional[IndicatorSet],
                                        files=c.file_names)
         if rules is not None:
             found = rules.evaluate(c.requests)
+            found += rules.evaluate_interval(c)
             if ledger is not None:
                 found += rules.evaluate_chain(ledger, c.src_ip, c.first_seen, c.last_seen)
                 found += rules.evaluate_mix(ledger, c.src_ip, c.first_seen, c.last_seen)
@@ -1743,7 +1745,18 @@ def _family_text(families: list, count: int) -> str:
     return f"{count} {word}: {', '.join(parts)}"
 
 
+def _interval_text(v) -> str:
+    """One plain phrase for a regular interval match, as in "412 attempts, 37 user names
+    over 14 min on ssh: median gap 1.02 s, 94% of gaps within 0.51 s of it"."""
+    return (f"{_plural(v.attempts, 'attempt')}, {_plural(v.users, 'user name')} over "
+            f"{max(1, v.span_seconds // 60)} min on {v.service}: median gap "
+            f"{v.median_gap_ms / 1000:.2f} s, {v.regular_percent}% of gaps within "
+            f"{v.tolerance_ms / 1000:.2f} s of it")
+
+
 def _match_text(b) -> str:
+    if getattr(b, "interval", None) is not None:
+        return _interval_text(b.interval)
     if b.stages:
         return _stage_text(b.stages)
     if b.families:
@@ -2071,9 +2084,26 @@ def behaviour_report(log_path: os.PathLike | str, rules: Optional[RuleSet],
     seen_records: list[TriageRecord] = []
     kinds = rules.kinds() if isinstance(rules, RuleSet) else {}
     sample = max(0, min(int(sample), 1000))
+    # regular_interval rules: per service, the verified sources with any authentication
+    # attempt on a campaign record, and the sources each rule matched.
+    interval_ids = [r.id for r in rules.interval_rules()] if isinstance(rules, RuleSet) \
+        else []
+    guessing: dict[str, set] = {}
+    interval_hits: dict[str, dict[str, set]] = {rid: {} for rid in interval_ids}
+
+    def seen_interval(record: TriageRecord) -> None:
+        if record.kind != "campaign" or record.unverified_source \
+                or record.src_ip == UNVERIFIED_SOURCE or record.auth_attempts <= 0:
+            return
+        guessing.setdefault(record.protocol, set()).add(record.src_ip)
+        for b in record.behaviours:
+            if b.id in interval_hits:
+                interval_hits[b.id].setdefault(record.protocol, set()).add(record.src_ip)
 
     def seen(record: TriageRecord) -> None:
         seen_records.append(record)
+        if interval_ids:
+            seen_interval(record)
         for b in record.behaviours:
             entry = found.setdefault(b.id, {"label": b.label, "ids": [], "sources": set()})
             entry["ids"].append(record.id)
@@ -2107,6 +2137,16 @@ def behaviour_report(log_path: os.PathLike | str, rules: Optional[RuleSet],
     def share(part: int, whole: int) -> float:
         return round(part / whole, 4) if whole else 0.0
 
+    def interval_entry(hits: dict[str, set]) -> dict:
+        everyone = set().union(*guessing.values()) if guessing else set()
+        matched_all = set().union(*hits.values()) if hits else set()
+        return {"sources_with_attempts": len(everyone), "sources_matched": len(matched_all),
+                "share": share(len(matched_all), len(everyone)),
+                "services": {svc: {"sources_with_attempts": len(srcs),
+                                   "sources_matched": len(hits.get(svc, ())),
+                                   "share": share(len(hits.get(svc, ())), len(srcs))}
+                             for svc, srcs in sorted(guessing.items())}}
+
     totals = {"records": len(seen_records), "sources": len(all_sources), "events": total_events}
     by_class = {k: {"records": e["records"], "sources": len(e["sources"]), "events": e["events"],
                     "share": {"records": share(e["records"], totals["records"]),
@@ -2123,7 +2163,9 @@ def behaviour_report(log_path: os.PathLike | str, rules: Optional[RuleSet],
                                  "records": e["records"], "sources": len(e["sources"])}
                            for iid, e in sorted(matched.items())},
             "identity": {"totals": totals, "classes": by_class,
-                         "unidentified_share": by_class["unidentified"]["share"]}}
+                         "unidentified_share": by_class["unidentified"]["share"]},
+            **({"regular_interval": {rid: interval_entry(interval_hits[rid])
+                                     for rid in interval_ids}} if interval_ids else {})}
 
 
 # ---- digest -------------------------------------------------------------------------------

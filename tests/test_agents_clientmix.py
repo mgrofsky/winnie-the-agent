@@ -81,8 +81,8 @@ def test_shipped_rule():
     assert (rule.id, rule.confidence, rule.window_seconds, rule.min_families, rule.classes) \
         == (MIX_ID, "low", 600, 3, ["framework", "tool"])
     assert len(rule.label) <= 120 and "shared" in rule.label
-    # Eleven shipped rules, the fetched wordlist rule loaded or inactive.
-    assert len(rs.rules) + len(rs.inactive) == 11 and rs.errors == []
+    # 12 shipped rules, the fetched wordlist rule loaded or inactive.
+    assert len(rs.rules) + len(rs.inactive) == 12 and rs.errors == []
     assert rs.narrative([BehaviourMatch(id=MIX_ID, kind="client_mix", label="x",
                                         confidence="low", count=3)]) == []
 

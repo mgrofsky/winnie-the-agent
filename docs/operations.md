@@ -1456,7 +1456,24 @@ It prints JSON with:
 - `indicators`: per matched indicator id, its class and the matched records and sources;
 - `identity`: the records, sources and events in all (`totals`), and per identity class
   the records, sources and events, each class's share of all three, and up to `--sample`
-  record ids (default 5); `unidentified_share` repeats the unidentified class's shares.
+  record ids (default 5); `unidentified_share` repeats the unidentified class's shares;
+- `regular_interval`: per `regular_interval` rule, the verified sources with any
+  authentication attempt on a campaign (`sources_with_attempts`), the sources the rule
+  matched (`sources_matched`) and their `share`, in all and per service.
+
+`--rules <folder or file>` reads the behaviour rules from there instead of `[behaviours]
+path`, with the data folder from `[behaviours] data_path`. To see how a rule does at other
+thresholds, copy its file into a few folders, change the thresholds in each copy, and run
+the report once per folder over the same log:
+
+```bash
+for gap in 1 2 4; do
+  mkdir -p "/tmp/interval-$gap"
+  sed "s/^max_median_gap_seconds = .*/max_median_gap_seconds = $gap.0/" \
+    detections/behaviours/interval.toml > "/tmp/interval-$gap/interval.toml"
+  python -m agents behaviours --log /data/ssh_log.log --rules "/tmp/interval-$gap"
+done
+```
 
 It reads the rules from `[behaviours]` and the indicators from `[indicators]`, makes no
 model call, writes no records, and keeps its cursor and evidence in a temporary directory

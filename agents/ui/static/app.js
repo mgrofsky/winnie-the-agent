@@ -2286,6 +2286,16 @@
     return str(f.name) + (services.length ? ": on " + services.join(", ") : "");
   }
 
+  // What a regular interval match measured in plain words: "37 user names over 14 min on
+  // ssh: median gap 1.02 s, 94% of gaps within 0.51 s of it".
+  function intervalText(v) {
+    const secs = (ms) => (typeof ms === "number" ? (ms / 1000).toFixed(2) : "?") + " s";
+    const minutes = typeof v.span_seconds === "number" ? Math.max(1, Math.floor(v.span_seconds / 60)) : 0;
+    return num(v.users) + " user name" + (v.users === 1 ? "" : "s") + " over " + num(minutes) +
+      " min on " + str(v.service) + ": median gap " + secs(v.median_gap_ms) + ", " +
+      num(v.regular_percent) + "% of gaps within " + secs(v.tolerance_ms) + " of it";
+  }
+
   // One stage of a chain match in plain words: "sweep: 11:57:02 to 12:04:31 UTC, count 5,
   // on ssh, ftp, http".
   function stageText(st) {
@@ -2322,12 +2332,16 @@
         const stages = arr(b.stages).map(obj);
         const families = arr(b.families).map(obj);
         const more = typeof b.count === "number" ? b.count - families.length : 0;
+        const interval = b.interval && typeof b.interval === "object" ? obj(b.interval) : null;
         return el("li", null, el("strong", { text: str(b.label) }),
           like.length ? el("span", { text: " (" + like.map((x) => x + "-like").join(", ") + ")" }) : null,
           el("span", { cls: "muted", text: " · " + str(b.confidence) + " confidence · " +
             (stages.length ? num(stages.length) + " stage" + (stages.length === 1 ? "" : "s")
               : families.length ? num(b.count) + " client famil" + (b.count === 1 ? "y" : "ies")
-                : "count " + num(b.count)) + span }),
+                : interval ? num(b.count) + " attempt" + (b.count === 1 ? "" : "s")
+                  : "count " + num(b.count)) + span }),
+          interval ? el("ul", { cls: "nl-list", attrs: { "aria-label": "Attempt interval" } },
+            [el("li", { cls: "faint wrap", text: intervalText(interval) })]) : null,
           stages.length ? el("ul", "nl-list", stages.map((st) => el("li", { cls: "faint wrap",
             text: stageText(st) }))) : null,
           families.length ? el("ul", { cls: "nl-list", attrs: { "aria-label": "Client families" } },

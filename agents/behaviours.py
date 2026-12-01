@@ -33,6 +33,14 @@ A rule file (``detections/behaviours/*.toml``) holds ``[[rules]]`` entries. Each
   matched a client string the source sent: an HTTP or SIP user agent, an SSH identification
   string, another trap's client value. It reads the ledger's ``client`` evidence and is
   evaluated with ``RuleSet.evaluate_mix``.
+- ``regular_interval``: one source's authentication attempts on one service inside one
+  campaign window run at a steady gap: at least ``min_attempts`` attempts across at least
+  ``min_users`` user names over at least ``min_minutes``, a median gap between consecutive
+  attempts of at most ``max_median_gap_seconds``, and at least ``min_regular_share`` of the
+  gaps, and of the time between the first and last attempt, in gaps within the tolerance of
+  the median (the larger of ``tolerance_seconds`` and ``tolerance_ratio`` times the median).
+  It reads the campaign's attempt times (``agents.interval``) and is evaluated with
+  ``RuleSet.evaluate_interval``.
 - ``path_set``: inside some ``window_seconds``, at least ``min_paths`` distinct paths of
   the rule's ``paths``, at least ``min_distinctive`` of them from its ``distinctive``
   subset. Paths match exactly and case-sensitively; one trailing slash is ignored on both
@@ -71,6 +79,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from agents import REPO_ROOT
 from agents.chain import ITEMS_PER_SLOT, SERVICES, Ledger
 from agents.indicators import ID_PATTERN, Confidence, IndicatorClass
+from agents.interval import TIMES_KEPT, measure
 
 log = logging.getLogger("agents.behaviours")
 
@@ -201,6 +210,21 @@ class ClientMix(_Rule):
         return v
 
 
+USERS_MAX = 1000              # distinct user names a campaign counts (``MAX_DISTINCT``)
+
+
+class RegularInterval(_Rule):
+    kind: Literal["regular_interval"]
+    # The attempt count is exact; the gaps are measured over the earliest TIMES_KEPT.
+    min_attempts: int = Field(default=200, ge=10, le=TIMES_KEPT)
+    min_users: int = Field(default=20, ge=1, le=USERS_MAX)
+    min_minutes: int = Field(default=5, ge=1, le=1440)
+    max_median_gap_seconds: float = Field(default=2.0, gt=0, le=3600)
+    min_regular_share: float = Field(default=0.7, ge=0.5, le=1.0)
+    tolerance_seconds: float = Field(default=0.25, ge=0.001, le=60)
+    tolerance_ratio: float = Field(default=0.5, ge=0, le=1)
+
+
 def _paths_file_name(value: str) -> str:
     """A ``paths_file`` name: a bare file name or a relative path of plain parts under the
     data folder; no ``..``, no absolute path, no backslash."""
@@ -324,7 +348,7 @@ class OrderedSequence(_Rule):
 
 Rule = Annotated[Union[DiscoveryThenUse, AdaptiveRetries, ObjectEnumeration, RecoveryProbing,
                        MarkerReuse, SingleProbe, ServiceChain, ClientMix, PathSet,
-                       OrderedSequence],
+                       OrderedSequence, RegularInterval],
                  Field(discriminator="kind")]
 
 # Kinds whose match asks the model for a narrative of the campaign.
@@ -359,9 +383,22 @@ class ClientFamily(Strict):
 
 FAMILIES_KEPT = 32            # families listed on one match; ``count`` holds the total
 
+
+class IntervalStats(Strict):
+    """What a ``regular_interval`` match measured: the service, its attempts and user
+    names, the time from the first to the last attempt, the median gap and the tolerance
+    around it, and the percentage of gaps within that tolerance."""
+    service: str = Field(max_length=16, pattern=r"^[a-z0-9]{1,16}$")
+    attempts: int = Field(ge=1, le=10_000_000)
+    users: int = Field(ge=1, le=USERS_MAX)
+    span_seconds: int = Field(ge=0, le=30 * 86_400)
+    median_gap_ms: int = Field(ge=0, le=3_600_000)
+    tolerance_ms: int = Field(ge=0, le=3_600_000)
+    regular_percent: int = Field(ge=0, le=100)
+
 RuleKind = Literal["discovery_then_use", "adaptive_retries", "object_enumeration",
                    "recovery_probing", "marker_reuse", "single_probe", "service_chain",
-                   "client_mix", "path_set", "ordered_sequence"]
+                   "client_mix", "path_set", "ordered_sequence", "regular_interval"]
 
 
 class BehaviourMatch(Strict):
@@ -378,6 +415,8 @@ class BehaviourMatch(Strict):
     last_seq: Optional[int] = None
     stages: list[ChainStage] = Field(default_factory=list, max_length=4)
     families: list[ClientFamily] = Field(default_factory=list, max_length=FAMILIES_KEPT)
+    # A ``regular_interval`` match: what it measured (``count`` is the attempts).
+    interval: Optional[IntervalStats] = None
 
 
 # ---- evaluation (each returns (count, matched requests) or None) ---------------------------
@@ -645,6 +684,41 @@ class RuleSet:
             out.append(BehaviourMatch(id=rule.id, kind=rule.kind, label=rule.label,
                                       confidence=rule.confidence, count=len(met),
                                       families=families))
+        return out
+
+
+    def interval_rules(self) -> list[RegularInterval]:
+        return [r for r in self.rules if r.enabled and r.kind == "regular_interval"]
+
+    def evaluate_interval(self, campaign) -> list[BehaviourMatch]:
+        """The ``regular_interval`` matches of a campaign (``agents.sessions.Campaign``):
+        its attempt count and distinct user names, the time from its first to its last
+        attempt, and the gaps between its kept attempt times."""
+        rules = self.interval_rules()
+        times = getattr(campaign, "auth_times", None)
+        if not rules or times is None or len(times) < 2:
+            return []
+        attempts, users = campaign.attempts, len(campaign.usernames)
+        span_ms = times.last - times.first
+        kept = times.kept()
+        out = []
+        for rule in rules:
+            if attempts < rule.min_attempts or users < rule.min_users \
+                    or span_ms < rule.min_minutes * 60_000:
+                continue
+            got = measure(kept, rule.tolerance_seconds * 1000, rule.tolerance_ratio)
+            if got is None or got["median_ms"] > rule.max_median_gap_seconds * 1000 \
+                    or min(got["gap_share"], got["time_share"]) < rule.min_regular_share:
+                continue
+            stats = IntervalStats(
+                service=campaign.protocol, attempts=min(attempts, 10_000_000),
+                users=min(users, USERS_MAX), span_seconds=min(span_ms // 1000, 30 * 86_400),
+                median_gap_ms=min(int(round(got["median_ms"])), 3_600_000),
+                tolerance_ms=min(int(round(got["tolerance_ms"])), 3_600_000),
+                regular_percent=int(got["gap_share"] * 100))
+            out.append(BehaviourMatch(id=rule.id, kind=rule.kind, label=rule.label,
+                                      confidence=rule.confidence, count=stats.attempts,
+                                      interval=stats))
         return out
 
 

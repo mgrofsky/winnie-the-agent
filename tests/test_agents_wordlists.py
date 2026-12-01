@@ -100,7 +100,7 @@ def test_the_shipped_rule_files_load_with_the_wordlist_inactive_when_it_is_absen
     with caplog.at_level(logging.WARNING, logger="agents.behaviours"):
         rs = load_rules(DEFAULT_DIR, tmp_path / "empty")
     assert rs.errors == []
-    assert len(rs.rules) == 10 and RULE_ID not in {r.id for r in rs.rules}
+    assert len(rs.rules) == 11 and RULE_ID not in {r.id for r in rs.rules}
     [entry] = rs.inactive
     assert (entry["id"], entry["kind"], entry["state"]) == (RULE_ID, "path_set", "missing")
     assert entry["file"].endswith("/empty/" + FILE_NAME)
@@ -117,19 +117,19 @@ def test_a_missing_file_leaves_every_other_rule_loading_and_logs_once(tmp_path, 
         first = load_rules(rules_dir, data_dir)
         again = load_rules(rules_dir, data_dir)
     assert [r.id for r in first.rules] == [r.id for r in again.rules]
-    assert len(first.rules) == 10 and first.errors == []
+    assert len(first.rules) == 11 and first.errors == []
     assert [e["id"] for e in first.inactive] == [RULE_ID]
     assert len([r for r in caplog.records if RULE_ID in r.getMessage()]) == 1
     # Once the file is there, the rule loads.
     (data_dir / FILE_NAME).write_bytes(wordlist_bytes())
-    assert len(load_rules(rules_dir, data_dir).rules) == 11
+    assert len(load_rules(rules_dir, data_dir).rules) == 12
 
 
 @pytest.mark.parametrize("call", ["resolve", "exists", "is_file"])
 def test_a_data_folder_that_cannot_be_read_leaves_every_other_rule_loading(
         tmp_path, monkeypatch, call):
     rules_dir, data_dir = wordlist_dirs(tmp_path)
-    assert len(load_rules(rules_dir, data_dir).rules) == 11
+    assert len(load_rules(rules_dir, data_dir).rules) == 12
     real = getattr(Path, call)
 
     def refused(self, *args, **kwargs):
@@ -139,7 +139,7 @@ def test_a_data_folder_that_cannot_be_read_leaves_every_other_rule_loading(
 
     monkeypatch.setattr(Path, call, refused)
     loaded = load_rules(rules_dir, data_dir)
-    assert len(loaded.rules) == 10 and loaded.errors == []
+    assert len(loaded.rules) == 11 and loaded.errors == []
     [entry] = loaded.inactive
     assert entry["id"] == RULE_ID and entry["state"] == "invalid"
     assert "PermissionError" in entry["reason"]
@@ -275,7 +275,7 @@ def test_the_data_folder_comes_from_the_configuration(tmp_path):
     rules_dir, data_dir = wordlist_dirs(tmp_path)
     cp = ConfigParser()
     cp.read_string(f"[behaviours]\npath = {rules_dir}\ndata_path = {data_dir}\n")
-    assert len(from_config(cp).rules) == 11
+    assert len(from_config(cp).rules) == 12
     cp.read_string(f"[behaviours]\ndata_path = {tmp_path / 'none'}\n")
     assert len(from_config(cp).inactive) == 1
 
@@ -465,7 +465,7 @@ def test_cli_behaviours_validate_lists_the_inactive_rule_and_exits_zero(tmp_path
                    f"[honeypot]\nlog_file = {tmp_path / 'none.log'}\n")
     assert cli.main(["behaviours", "--validate", "--config", str(cfg)]) == 0
     report = json.loads(capsys.readouterr().out)
-    assert report["rule_errors"] == [] and report["rules_loaded"] == 10
+    assert report["rule_errors"] == [] and report["rules_loaded"] == 11
     [entry] = report["inactive_rules"]
     assert entry["id"] == RULE_ID and entry["state"] == "missing"
     # A refused rule file is an error.

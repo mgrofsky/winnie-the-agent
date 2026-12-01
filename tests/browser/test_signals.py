@@ -1,6 +1,7 @@
 """Signals in Chromium: the Records filter bar's Signals and "What this is" panels, their
-filters in the route hash, the framework badge on a row, the map's framework ring entry and "only" toggle, and hostile labels shown as
-text, and a client mix match's families listed as text."""
+filters in the route hash, the framework badge on a row, the map's framework ring entry and
+"only" toggle, hostile labels shown as text, a client mix match's families listed as text,
+and a regular interval match's measure."""
 
 from __future__ import annotations
 
@@ -354,4 +355,27 @@ def test_a_client_mix_match_lists_its_families_as_text(signed_in, lab):
     listed = page.get_by_role("list", name="Client families").locator("li")
     expect(listed).to_have_text([hostile + ": on http", "Go SSH library: on ssh",
                                  "SIPVicious: on sip", "1 more"])
+    assert_nothing_injected(page)
+
+
+def test_a_regular_interval_match_shows_what_it_measured(signed_in, lab):
+    from agents.behaviours import BehaviourMatch, IntervalStats
+
+    page, _ = signed_in
+    stats = IntervalStats(service="ssh", attempts=412, users=37, span_seconds=845,
+                          median_gap_ms=1020, tolerance_ms=510, regular_percent=94)
+    match = BehaviourMatch(id="regular-interval-guessing", kind="regular_interval",
+                           label="machine-regular guessing: steady short gaps",
+                           confidence="low", count=412, interval=stats)
+    record = _record("campaign-ssh-203_0_113_42-interval", "campaign", "ssh", "203.0.113.42",
+                     lab.tree.now - datetime.timedelta(minutes=4), "BENIGN",
+                     behaviours=[match])
+    triage.write_record(record, lab.tree.reports)
+    page.goto(f"{lab.base_url}/#/records/{record.id}")
+    page.wait_for_load_state("networkidle")
+    item = page.locator("li").filter(has_text="machine-regular guessing")
+    expect(item.first).to_contain_text("low confidence · 412 attempts")
+    listed = page.get_by_role("list", name="Attempt interval").locator("li")
+    expect(listed).to_have_text(["37 user names over 14 min on ssh: median gap 1.02 s, "
+                                 "94% of gaps within 0.51 s of it"])
     assert_nothing_injected(page)
