@@ -108,7 +108,7 @@ class HttpRequest:
 
 
 MAX_FILE_OPS_KEPT = 300           # file writes and deletes kept per campaign, in log order
-MAX_FILE_NAME = 500               # characters of a written or deleted path or key kept
+MAX_FILE_OP_NAME = 500            # characters of a written or deleted path or key kept
 
 
 @dataclass(frozen=True)
@@ -136,7 +136,7 @@ def file_ops(protocol: str, ts: datetime.datetime, data: dict) -> list[FileOp]:
     """The writes and deletes one ``command`` event describes (most describe none). Each
     field is type-checked and capped; a name that is empty after capping is skipped."""
     def op(kind: str, name, size=None, form: bool = False) -> Optional[FileOp]:
-        text = _text(name, MAX_FILE_NAME)
+        text = _text(name, MAX_FILE_OP_NAME)
         return FileOp(ts, kind, text, _count(size), protocol, form) if text else None
 
     found: list[Optional[FileOp]] = []

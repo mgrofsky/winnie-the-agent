@@ -1095,3 +1095,33 @@ def test_the_digest_and_the_console_name_an_old_probe_record_alike(tmp_path):
     assert "What this is: `Single-GET prober`" in text
     # Without the kinds the old match reads as a generic behaviour.
     assert "Single-GET prober" not in digest(reports, day=day, dry_run=True)
+
+
+def test_a_written_match_holds_interval_and_names_only_when_set(tmp_path):
+    """A match of a kind that sets neither key is written without them, as before they
+    existed; each key is written when its rule kind set it; every form reads back equal."""
+    import json
+
+    from agents.behaviours import BehaviourMatch
+    from agents.triage import write_record
+
+    _, reports = _run(tmp_path, _recon_events(), None, **_sets())
+    rec = load_records(reports)[0]
+    plain = BehaviourMatch(id="single-get-probes", kind="single_probe", label="p",
+                           confidence="low", count=3)
+    timed = BehaviourMatch(id="regular-interval-guessing", kind="regular_interval", label="t",
+                           confidence="low", count=200,
+                           interval={"service": "ssh", "attempts": 200, "users": 20,
+                                     "span_seconds": 400, "median_gap_ms": 1000,
+                                     "tolerance_ms": 500, "regular_percent": 90})
+    named = BehaviourMatch(id="incrementing-file-names", kind="incrementing_names", label="n",
+                           confidence="low", count=3, names=["a1.txt", "a2.txt", "a3.txt"])
+    rec = rec.model_copy(update={"behaviours": [plain, timed, named]})
+    for p in reports.glob("*/*.json"):
+        p.unlink()
+    path = write_record(rec, reports)
+    first, second, third = json.loads(path.read_text())["behaviours"]
+    assert "interval" not in first and "names" not in first
+    assert second["interval"]["attempts"] == 200 and "names" not in second
+    assert third["names"] == ["a1.txt", "a2.txt", "a3.txt"] and "interval" not in third
+    assert load_records(reports)[0].behaviours == [plain, timed, named]

@@ -1590,6 +1590,13 @@ def write_record(record: TriageRecord, reports_dir: Path) -> Path:
         exclude["src_shodan"] = True
     if not record.sites:
         exclude["sites"] = True
+    # A behaviour match holds ``interval`` and ``names`` only when its rule kind sets them,
+    # so a match of any other kind is written as it was before those keys existed.
+    unset_keys = {i: keys for i, b in enumerate(record.behaviours)
+                  if (keys := {k for k, empty in (("interval", b.interval is None),
+                                                  ("names", not b.names)) if empty})}
+    if unset_keys:
+        exclude["behaviours"] = unset_keys
     _atomic_write(path, record.model_dump_json(indent=2, exclude=exclude or None))
     return path
 
