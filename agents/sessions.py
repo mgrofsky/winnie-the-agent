@@ -34,6 +34,7 @@ from typing import Iterable, Optional
 
 from agents.budget import ip_key
 from agents.chain import Ledger
+from agents.interval import AttemptTimes
 
 MAX_FIELD = 512
 MAX_COMMAND = 4096
@@ -257,6 +258,8 @@ class Campaign:
     # Individual addresses behind ``src_ip`` (an IPv6 /64 groups many): a sample and a count.
     addresses: set = field(default_factory=set)
     extra_addresses: int = 0
+    # Times of its authentication attempts (``agents.interval``), for ``regular_interval``.
+    auth_times: AttemptTimes = field(default_factory=AttemptTimes)
 
     def add_address(self, ip: str) -> None:
         if ip in self.addresses or ip in ("-", ""):
@@ -382,6 +385,7 @@ def merge_campaign(into: Campaign, other: Campaign) -> None:
         into.add_address(address)
     into.extra_addresses += other.extra_addresses
     into.transports |= other.transports
+    into.auth_times.merge(other.auth_times)
     into.source_verified = into.source_verified and other.source_verified
     if other.first_offset >= 0:
         into.span(other.first_offset, other.last_offset)
@@ -431,8 +435,9 @@ def _fold_login_only(parsed: "ParsedLog", s: Session,
     camp.events += max(0, s.events - (2 if s.end else 1))   # _touch counted the rest
     if s.client:
         _bump(camp.clients, s.client)
-    for _, a in auth:
+    for ts, a in auth:
         camp.attempts += 1
+        camp.auth_times.add(ts)
         _bump(camp.usernames, a.username)
         _bump(camp.passwords, a.password)
         _bump(camp.pairs, (a.username, a.password))
@@ -582,6 +587,7 @@ def parse_log(path: os.PathLike | str, window_minutes: int = 60,
             user = _cap(username)
             pw = _cap(password) if password is not None else "<unknown>"
             camp.attempts += 1
+            camp.auth_times.add(ts)
             _bump(camp.usernames, user)
             _bump(camp.passwords, pw)
             _bump(camp.pairs, (user, pw))

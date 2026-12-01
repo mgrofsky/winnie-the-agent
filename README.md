@@ -411,6 +411,11 @@ labels. Client strings can be changed or copied, and other tools can send the sa
 A match does not confirm ARTEX, HexStrike, CyberStrikeAI, an AI agent, or the identity of
 the operator.
 
+The [regular-interval rule](detections/behaviours/interval.toml) names a pace, not a tool:
+many authentication attempts across many user names at a steady short gap from one source
+on one service. [Hydra's `-W` option](https://github.com/vanhauser-thc/thc-hydra/blob/v9.5/hydra.c#L534),
+the wait between connects per task, is one way a password guessing tool produces it.
+
 ## Safety design
 
 - **No real system.** The SSH and Telnet shells are model output or canned text. The

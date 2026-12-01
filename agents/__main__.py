@@ -297,22 +297,30 @@ def _rule_kinds(cp: ConfigParser) -> dict[str, str]:
 
 
 def _behaviours(cp: ConfigParser, log_path: Optional[str], sample: int = 5,
-                use_rdns: bool = False, validate: bool = False) -> dict:
+                use_rdns: bool = False, validate: bool = False,
+                rules_path: Optional[str] = None) -> dict:
     """``behaviours``: the configured behaviour rules and indicators evaluated over the log,
     read only (no model, no records, and nothing written to the state directory), with each
     record's identity counted per class. Reverse DNS stays off unless ``use_rdns`` (its
     cache is then kept in memory). The report, as JSON, is printed under ``text``. Rules
     inactive until their data file is in place are listed under ``inactive_rules``; they
     are not an error. With ``validate`` and no log, only the rule files are checked: a
-    refused file is an error."""
+    refused file is an error. ``rules_path`` (``--rules``), a folder of rule files or one
+    file, is read in place of ``[behaviours] path``, so one log can be checked against
+    copies of a rule with other thresholds."""
     from agents.behaviours import from_config as rules_from_config
     from agents.behaviours import load_rules, paths_from_config
     from agents.indicators import from_config as indicators_from_config
     from agents.rdns import from_config as rdns_from_config
     from agents.triage import behaviour_report
 
+    rules_dir, data_dir = paths_from_config(cp)
+    if rules_path is not None:
+        rules_dir = Path(rules_path)
+        if not (rules_dir.is_dir() or rules_dir.is_file()):
+            return {"error": f"no rule folder or file at {rules_path}"}
     if validate and not (log_path and Path(log_path).is_file()):
-        rules = load_rules(*paths_from_config(cp))
+        rules = load_rules(rules_dir, data_dir)
         report = {"rules_loaded": len(rules.rules), "rule_errors": rules.errors,
                   "inactive_rules": rules.inactive}
         out = {"text": json.dumps(report, indent=2), **report}
@@ -321,7 +329,10 @@ def _behaviours(cp: ConfigParser, log_path: Optional[str], sample: int = 5,
         return out
     if not log_path or not Path(log_path).is_file():
         return {"error": f"no log file at {log_path}"}
-    rules = rules_from_config(cp)
+    if rules_path is not None:
+        rules = load_rules(rules_dir, data_dir)
+    else:
+        rules = rules_from_config(cp)
     if rules is None:
         return {"error": "[behaviours] enabled is off"}
     indicators = indicators_from_config(cp)
@@ -452,6 +463,9 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
                         help="playbooks, netclass, behaviours: validate all files")
     parser.add_argument("--sample", type=int, default=5, metavar="N",
                         help="behaviours: record ids listed per identity class (default 5)")
+    parser.add_argument("--rules", default=None, metavar="PATH",
+                        help="behaviours: read the rules from this folder or file instead "
+                             "of [behaviours] path")
     parser.add_argument("--rdns", action="store_true",
                         help="behaviours: look up reverse DNS of sources (off otherwise, "
                              "whatever [rdns] says)")
@@ -516,7 +530,8 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
         return results
     if args.command == "behaviours":
         results["behaviours"] = _behaviours(cp, log_path, sample=args.sample,
-                                            use_rdns=args.rdns, validate=args.validate)
+                                            use_rdns=args.rdns, validate=args.validate,
+                                            rules_path=args.rules)
         return results
     if args.command == "wordlists":
         results["wordlists"] = _wordlists(cp, args.target)

@@ -481,14 +481,15 @@ HTTP campaigns also carry their request sequence and what it matched:
 |---|---|---|
 | `request_sequence` | the campaign's first requests in log order: `seq` (the listener's per-source request number) and `at` (the event time) to find the raw line, `offset` (seconds since the first), connection, method, path, query, status, route, user agent, and the listener's `lure`, `discovered_via`, `flow`, `flow_step`, `marker` and `marker_src` | 100 entries; path 300 and query 200 characters |
 | `indicator_matches` | indicator entries matched over every user agent, kept request (path, query and logged body), S3 object key and FTP file name, and source address: `id`, `framework`, `label`, `confidence`, `count` | 20 |
-| `behaviours` | behaviour rules matched over the kept requests (up to 300 per campaign), or across services for a `service_chain` or `client_mix` rule (on campaigns of any protocol): `id`, `kind`, `label`, `confidence`, `count`, `first_seq`, `last_seq`, for a chain the `stages` with each one's `name`, `first`, `last`, `count` and `services`, and for a client mix the `families` with each one's `name` and `services` | 100; 4 stages; 32 families |
+| `behaviours` | behaviour rules matched over the kept requests (up to 300 per campaign), or across services for a `service_chain` or `client_mix` rule (on campaigns of any protocol): `id`, `kind`, `label`, `confidence`, `count`, `first_seq`, `last_seq`, for a chain the `stages` with each one's `name`, `first`, `last`, `count` and `services`, for a client mix the `families` with each one's `name` and `services`, and for a `regular_interval` match the `interval`: `service`, `attempts`, `users`, `span_seconds`, `median_gap_ms`, `tolerance_ms` and `regular_percent` | 100; 4 stages; 32 families |
 
 Indicator entries and behaviour rules are data files (`[indicators]`, `[behaviours]`; see
 [detections/README.md](../detections/README.md)). Their matches are shown on the record,
 in the digest and in the console, and playbooks can use them as conditions. They never
 feed `judgement`, `high_signal`, blocklist reasons, OTX or STIX. A match of one of the
 agentic reconnaissance rules asks the model for a narrative within the usual call caps
-(`single-get-probes`, `cross-service-chain` and `client-family-mix` matches do not); when it is the only reason
+(`single-get-probes`, `cross-service-chain`, `client-family-mix` and
+`regular-interval-guessing` matches do not); when it is the only reason
 for the call, the model writes the narrative parts only and the judgement, stage, intent, skill,
 techniques and IOCs stay the rule-based ones. The model sees the request sequence with
 second offsets, not the match labels. A behaviour on a record that also matched an

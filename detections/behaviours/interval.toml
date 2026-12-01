@@ -1,0 +1,22 @@
+# A behaviour rule over one source's authentication attempts on one service inside one
+# campaign window (an hour by default): many attempts across many user names at a steady,
+# short gap. Set the thresholds and enabled here. A match is shown on the campaign record
+# and can be used in a playbook condition. It never changes the record's judgement, never
+# reaches the blocklist and does not ask the model for a narrative.
+
+[[rules]]
+id = "regular-interval-guessing"
+kind = "regular_interval"
+enabled = true
+label = "machine-regular guessing: authentication attempts at a steady short gap, as Hydra's -W and many brute-forcers send them"
+confidence = "low"
+description = "200 or more authentication attempts across 20 or more user names on one service from one source inside one campaign window, over five minutes or more, with a median gap of two seconds or less and at least 70% of the gaps, and of the time, within the tolerance of the median. Many password guessing tools pace attempts this way; it names the pace, not the tool."
+sources = ["https://github.com/vanhauser-thc/thc-hydra/blob/v9.5/hydra.c#L534"]
+notes = "Hydra's -W sets the wait between connects per task. With several parallel tasks the attempts of one source interleave and their gaps vary, so a steady run is clearest with one task. The tolerance is the larger of tolerance_seconds and tolerance_ratio times the median gap."
+min_attempts = 200
+min_users = 20
+min_minutes = 5
+max_median_gap_seconds = 2.0
+min_regular_share = 0.7
+tolerance_seconds = 0.25
+tolerance_ratio = 0.5

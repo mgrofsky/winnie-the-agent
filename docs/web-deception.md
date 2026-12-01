@@ -410,6 +410,16 @@ address can be shared by several clients (a gateway, a proxy, a cloud function p
 the label calls it a hint. Research-scanner entries do not count, and the Go HTTP default
 and the Go SSH default are two families.
 
+`interval.toml` adds `regular-interval-guessing` (`regular_interval`, low confidence),
+which is not limited to HTTP either: one source whose authentication attempts on one
+service inside one campaign window run at a steady short gap. With the shipped thresholds,
+400 Telnet attempts from `203.0.113.41` across 40 user names, about one second apart for
+nearly seven minutes, match; the record shows "400 attempts, 40 user names over 6 min on
+telnet: median gap 1.00 s, 100% of gaps within 0.50 s of it". The same count at irregular
+gaps with the same median, a burst of attempts followed by a pause, or a SIP REGISTER flood with a
+few user names does not. The label names the pace: Hydra's `-W` and many password guessing
+tools send attempts this way.
+
 `artex.toml` holds the request data of one public tool, with each rule's `sources` linking
 the tool's file at a pinned commit:
 
@@ -454,7 +464,8 @@ clients may send it.
 Scanners, uptime monitors and other clients share the `single-get-probes` shape, so it is
 labelled "probe shape" and a match of it alone does not ask the model for a narrative; the
 other five rules in `recon.toml` do. Matches of the `artex.toml` and `hexstrike.toml` rules,
-`cross-service-chain` and `client-family-mix` do not ask for one either.
+`cross-service-chain`, `client-family-mix` and `regular-interval-guessing` do not ask for
+one either.
 
 The labels of the `recon.toml` rules say "agentic reconnaissance". On a record that also matched an
 indicator naming a framework, a behaviour is described as like it ("ARTEX-like"), never as
