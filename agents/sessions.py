@@ -117,12 +117,15 @@ class FileOp:
     with a body, or a ``multipart/form-data`` file part) or DELETE, an FTP ``STOR``/``APPE``/``STOU``
     or ``DELE``, an S3 ``PutObject``, ``CompleteMultipartUpload`` or ``DeleteObject``.
     ``name`` is the path or key as the trap logged it (an S3 key with its bucket, as
-    ``bucket/key``); ``size`` is the byte count the trap logged, None when it logged none."""
+    ``bucket/key``); ``size`` is the byte count the trap logged, None when it logged none.
+    ``form`` marks a ``multipart/form-data`` file part, whose ``name`` is the uploaded file
+    name, not a path."""
     ts: datetime.datetime
     op: str                             # "write" | "delete"
     name: str
     size: Optional[int] = None
     service: str = ""
+    form: bool = False
 
 
 S3_WRITE_OPS = ("PutObject", "CompleteMultipartUpload")
@@ -132,9 +135,9 @@ FTP_WRITE_CMDS = ("STOR", "APPE", "STOU")
 def file_ops(protocol: str, ts: datetime.datetime, data: dict) -> list[FileOp]:
     """The writes and deletes one ``command`` event describes (most describe none). Each
     field is type-checked and capped; a name that is empty after capping is skipped."""
-    def op(kind: str, name, size=None) -> Optional[FileOp]:
+    def op(kind: str, name, size=None, form: bool = False) -> Optional[FileOp]:
         text = _text(name, MAX_FILE_NAME)
-        return FileOp(ts, kind, text, _count(size), protocol) if text else None
+        return FileOp(ts, kind, text, _count(size), protocol, form) if text else None
 
     found: list[Optional[FileOp]] = []
     if protocol == "s3":
@@ -161,7 +164,7 @@ def file_ops(protocol: str, ts: datetime.datetime, data: dict) -> list[FileOp]:
         if method in ("POST", "PUT") and isinstance(names, str) and names:
             size = data.get("body_bytes")
             for name in names.split("/")[:4]:
-                found.append(op("write", name, size))
+                found.append(op("write", name, size, form=True))
         elif method == "PUT" and (_count(data.get("body_bytes")) or 0) > 0:
             found.append(op("write", data.get("path"), data.get("body_bytes")))
         elif method == "DELETE":

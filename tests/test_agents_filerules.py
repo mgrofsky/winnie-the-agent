@@ -247,6 +247,24 @@ def test_a_match_lists_at_most_eight_names(tmp_path):
     assert b.count == 39 and len(b.names) == 8
 
 
+def test_a_later_burst_after_an_early_write_of_one_name_matches(tmp_path):
+    # shell1.php at 0 s and again at 700 s, then shell2 and shell3 at 701 and 702 s.
+    events = [http_upload("shell1.php", 0), http_upload("shell1.php", 700 * SEC),
+              http_upload("shell2.php", 701 * SEC), http_upload("shell3.php", 702 * SEC)]
+    [b] = found(events, tmp_path)[SCRIPT_ID]
+    assert b.count == 3 and b.names == ["shell1.php", "shell2.php", "shell3.php"]
+    # Without the second write of shell1.php the three names span more than the window.
+    assert found([events[0]] + events[2:], tmp_path) == {}
+
+
+def test_a_name_written_again_inside_the_window_is_one_file(tmp_path):
+    events = [http_upload(n, i * SEC) for i, n in
+              enumerate(["shell1.php", "shell2.php", "shell1.php", "shell2.php", "shell1.php"])]
+    assert found(events, tmp_path) == {}
+    [b] = found(events + [http_upload("shell3.php", 6 * SEC)], tmp_path)[SCRIPT_ID]
+    assert b.count == 3 and sorted(b.names) == ["shell1.php", "shell2.php", "shell3.php"]
+
+
 # ---- write then delete --------------------------------------------------------------------
 
 def test_s3_write_then_delete_of_a_small_object_matches(tmp_path):
@@ -265,6 +283,41 @@ def test_ftp_and_http_write_then_delete_match(tmp_path):
             trap_event("http", "command", IP, "h", SEC, dst_port=80,
                        data={"method": "DELETE", "path": "/dav/t.txt", "status": 405})]
     assert list(found(http, tmp_path)) == [WTD_ID]
+
+
+def http_delete(path, minutes, ip=IP):
+    return trap_event("http", "command", ip, f"http-del-{minutes}", minutes, dst_port=80,
+                      data={"method": "DELETE", "path": path, "status": 405, "host": "web01"})
+
+
+@pytest.mark.parametrize("path", ["/t.txt", "/uploads/t.txt", "/a/b/t.txt"])
+def test_an_http_delete_pairs_with_a_multipart_upload_by_its_last_segment(path, tmp_path):
+    events = [http_upload("t.txt", 0, size=12), http_delete(path, SEC)]
+    [b] = found(events, tmp_path)[WTD_ID]
+    assert b.count == 1 and b.names == ["t.txt"]
+
+
+@pytest.mark.parametrize("events", [
+    [http_upload("t.txt", 0, size=12), trap_event(
+        "http", "command", IP, "d", SEC, dst_port=80,
+        data={"method": "DELETE", "path": "/uploads/u.txt", "status": 405})],
+    [http_upload("t.txt", 0, size=12), trap_event(
+        "http", "command", IP, "d", 3 * SEC, dst_port=80,
+        data={"method": "DELETE", "path": "/t.txt", "status": 405})],
+    [http_put("/a/t.txt", 0, size=4), trap_event(
+        "http", "command", IP, "d", SEC, dst_port=80,
+        data={"method": "DELETE", "path": "/b/t.txt", "status": 405})],
+    [ftp_stor("/a/t.txt", 0, size=4), ftp_dele("/b/t.txt", SEC)],
+    [s3("PutObject", "a/t.txt", 0, size=4), s3("DeleteObject", "b/t.txt", SEC)],
+])
+def test_other_paths_with_the_same_last_segment_do_not_pair(events, tmp_path):
+    assert WTD_ID not in found(events, tmp_path)
+
+
+def test_one_multipart_upload_pairs_with_one_delete(tmp_path):
+    events = [http_upload("t.txt", 0, size=12), http_delete("/t.txt", 0.2 * SEC),
+              http_delete("/uploads/t.txt", 0.4 * SEC)]
+    assert found(events, tmp_path)[WTD_ID][0].count == 1
 
 
 @pytest.mark.parametrize("events", [

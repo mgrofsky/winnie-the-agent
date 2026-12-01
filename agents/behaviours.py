@@ -840,12 +840,13 @@ def _extension(base: str) -> str:
     return ext.lower() if dot and head else ""
 
 
-def _first_writes(rule: IncrementingNames, files: list) -> list[tuple]:
-    """(time, compared name, shown name) of the first write of each distinct file name the
-    rule's ``extensions`` lets count, in time order. Names longer than ``FILE_NAME_MAX``,
-    empty or holding a character that is not printable are left out."""
+def _writes(rule: IncrementingNames, files: list) -> list[tuple]:
+    """(time, compared name, shown name) of every write of a file name the rule's
+    ``extensions`` lets count, in time order; a name written again keeps each time, so a
+    later burst is seen. Names longer than ``FILE_NAME_MAX``, empty or holding a character
+    that is not printable are left out."""
     scripts = set(rule.script_extensions)
-    first: dict[str, tuple] = {}
+    out: list[tuple] = []
     for f in sorted((f for f in files if f.op == "write"), key=lambda f: f.ts):
         shown = _base_name(f.name)
         if not shown or len(shown) > FILE_NAME_MAX or not shown.isprintable():
@@ -854,9 +855,16 @@ def _first_writes(rule: IncrementingNames, files: list) -> list[tuple]:
         script = _extension(key) in scripts
         if rule.extensions == "script" and not script or rule.extensions == "other" and script:
             continue
-        if key not in first:
-            first[key] = (f.ts, key, shown)
-    return sorted(first.values(), key=lambda w: w[0])
+        out.append((f.ts, key, shown))
+    return out
+
+
+def _distinct(held: list[tuple]) -> list[tuple]:
+    """One member per compared name (its earliest in ``held``), in time order."""
+    seen: dict[str, tuple] = {}
+    for m in held:
+        seen.setdefault(m[1], m)
+    return list(seen.values())
 
 
 def _near_key(key: str) -> Optional[tuple]:
@@ -893,17 +901,19 @@ def _groups(writes: list[tuple], near: bool) -> dict:
 
 
 def _incrementing_names(rule: IncrementingNames, files: list):
-    """The group with the most distinct names first written inside one window of
-    ``window_seconds``, when it reaches ``min_files``."""
+    """The group with the most distinct names written inside one window of
+    ``window_seconds``, when it reaches ``min_files``. Every write counts toward its window
+    (at most the campaign's 300 file operations); a name written twice in one window is one
+    file."""
     best = None
-    for group, members in _groups(_first_writes(rule, files), rule.near_spread > 0).items():
-        if len(members) < rule.min_files:
+    for group, members in _groups(_writes(rule, files), rule.near_spread > 0).items():
+        if len({m[1] for m in members}) < rule.min_files:
             continue
         start = 0
         for end in range(len(members)):
             while (members[end][0] - members[start][0]).total_seconds() > rule.window_seconds:
                 start += 1
-            held = members[start:end + 1]
+            held = _distinct(members[start:end + 1])
             if group[0] == "near":
                 held = _within_spread(held, rule.near_spread)
             if len(held) >= rule.min_files and (best is None or len(held) > best[0]):
@@ -927,21 +937,30 @@ def _within_spread(held: list[tuple], spread: int) -> list[tuple]:
 def _write_then_delete(rule: WriteThenDelete, files: list):
     """Deletes of a name the source wrote at most ``within_seconds`` earlier (each write
     pairs with one delete), counting writes of at most ``max_bytes`` when it is set; a
-    write whose size the trap did not log does not count then."""
-    open_writes: dict[str, list] = defaultdict(list)
+    write whose size the trap did not log does not count then. A write and a delete pair on
+    the same full path (FTP, an HTTP PUT) or bucket and key (S3); an HTTP DELETE also pairs
+    with a ``multipart/form-data`` upload whose file name is its path's last segment."""
+    open_writes: dict[tuple, list] = defaultdict(list)
     pairs: list[str] = []
     for f in sorted(files, key=lambda f: f.ts):          # stable: log order within a ms
         if f.op == "write":
             if not rule.max_bytes or (f.size is not None and f.size <= rule.max_bytes):
-                open_writes[f.name].append(f.ts)
+                open_writes[("form" if f.form else "path", f.name)].append(f.ts)
             continue
         if f.op != "delete":
             continue
-        waiting = open_writes.get(f.name)
-        while waiting and (f.ts - waiting[0]).total_seconds() > rule.within_seconds:
-            waiting.pop(0)
-        if waiting:
-            waiting.pop()
+        keys = [("path", f.name)]
+        if f.service == "http":
+            keys.append(("form", _base_name(f.name)))
+        best = None
+        for key in keys:
+            waiting = open_writes.get(key)
+            while waiting and (f.ts - waiting[0]).total_seconds() > rule.within_seconds:
+                waiting.pop(0)
+            if waiting and (best is None or waiting[-1] > open_writes[best][-1]):
+                best = key
+        if best is not None:
+            open_writes[best].pop()
             pairs.append(f.name)
     if len(pairs) < rule.min_pairs:
         return None

@@ -449,11 +449,14 @@ one service inside a campaign: HTTP uploads (a PUT with a body, or the file part
 | `incrementing-file-names` | `incrementing_names` | the same shapes for every other extension (`probe1.txt`, `probe2.txt`, `probe3.txt`) | the same, `extensions = "other"` | low |
 | `write-then-delete` | `write_then_delete` | a file or object of at most 1,024 bytes written and deleted under the same name within two seconds | `within_seconds = 2`, `max_bytes = 1024`, `min_pairs = 1` | low |
 
-Names compare without case, by the part after the last `/`; a name written again, a part
-of a multipart upload and a request for a numbered path are not new files. Backup tools
+Names compare without case, by the part after the last `/`; every write counts toward its
+window, and a name written again in it, a part of a multipart upload and a request for a
+numbered path are not new files. Backup tools
 and cameras number their files too (`img001.jpg`, `img002.jpg`), so the rule without script
-extensions is low confidence and its label says so. A write then delete compares the full
-path or bucket and key, and counts the size the trap logged (an S3 write refused before
+extensions is low confidence and its label says so. A write then delete pairs a delete with a
+write of the same full path (FTP, an HTTP PUT) or bucket and key (S3); an HTTP DELETE also
+pairs with a `multipart/form-data` upload whose file name is the path's last segment
+(`t.txt` uploaded, then `DELETE /uploads/t.txt`). It counts the size the trap logged (an S3 write refused before
 its body was read counts its declared length). Each match lists up to eight of the names
 it counted, shown as text. Event times are logged to the millisecond, so the two-second
 window is measured exactly. A campaign covers one source on one service for one hour, so
