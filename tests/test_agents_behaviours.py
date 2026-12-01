@@ -149,16 +149,17 @@ def test_shipped_rules_load_and_name_agentic_reconnaissance(tmp_path):
                                          "object_enumeration", "recovery_probing",
                                          "marker_reuse", "single_probe", "service_chain",
                                          "client_mix", "path_set", "ordered_sequence"}
-    assert len(rs.rules) == 10
-    # The shipped files as they are, with or without the fetched wordlist: ten rules, each
+    assert len(rs.rules) == 11
+    # The shipped files as they are, with or without the fetched wordlist: eleven rules, each
     # loaded or inactive, and no errors.
     shipped = load_rules()
-    assert shipped.errors == [] and len(shipped.rules) + len(shipped.inactive) == 10
+    assert shipped.errors == [] and len(shipped.rules) + len(shipped.inactive) == 11
     assert set(shipped.kinds()) == {r.id for r in rs.rules}
     for r in rs.rules:
         assert r.label.startswith("agentic reconnaissance") == (r.kind in NARRATIVE_KINDS)
         # Only the rules that hold one tool's request data name the tool.
-        named = "artex" in r.label.lower() or "artex" in r.description.lower()
+        text = (r.label + " " + r.description).lower()
+        named = "artex" in text or "hexstrike" in text
         assert named == (r.kind in ("path_set", "ordered_sequence")), r.id
     probe = next(r for r in rs.rules if r.id == "single-get-probes")
     assert (probe.kind, probe.confidence, probe.min_targets, probe.max_per_target,

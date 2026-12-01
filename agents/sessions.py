@@ -40,6 +40,8 @@ MAX_COMMAND = 4096
 MAX_COMMANDS_KEPT = 500
 MAX_POST_LOGIN_KEPT = 200
 MAX_REQUESTS_KEPT = 300           # HTTP requests kept per campaign, in log order
+MAX_BODY_KEPT = 2048              # characters of each request's logged body kept
+MAX_FILE_NAME = 255               # characters of an object key segment or FTP file name
 MAX_DISTINCT = 1_000              # distinct keys per campaign counter (usernames, dialed, ...)
 MAX_CONNECTIONS_KEPT = 10_000     # connection ids kept per campaign; the rest are only counted
 MAX_ADDRESSES_KEPT = 20           # individual source addresses kept per campaign (IPv6 /64)
@@ -97,6 +99,7 @@ class HttpRequest:
     dst_port: Optional[int] = None      # the sensor port the request arrived on
     conn_close: bool = False            # the client asked to close the connection
     site: str = ""                      # the scenario site the host name chose
+    body: str = ""                      # the logged body, as sent (at most MAX_BODY_KEPT)
 
     @property
     def target(self) -> str:
@@ -125,7 +128,22 @@ def http_request(ts: datetime.datetime, conn: str, client, data: dict,
         object_id_count=_count(data.get("object_id_count")),
         marker=_text(data.get("marker"), 64), marker_src=data.get("marker_src") is True,
         dst_port=valid_port(dst_port), conn_close=data.get("conn_close") is True,
-        site=_text(data.get("site"), 64))
+        site=_text(data.get("site"), 64), body=_text(data.get("body"), MAX_BODY_KEPT))
+
+
+def file_name(protocol: str, data: dict) -> str:
+    """The file name a trap event names: the last segment of an S3 request's object key,
+    or the file name of an FTP download or upload (the last segment of its path). Empty
+    when the event names none; at most ``MAX_FILE_NAME`` characters."""
+    if protocol == "s3":
+        key = _text(data.get("key"), 500)
+    elif protocol == "ftp" and isinstance(data.get("cmd"), str) and data.get("cmd") in (
+            "RETR", "STOR", "APPE", "STOU"):
+        key = _text(data.get("path"), 500)
+    else:
+        return ""
+    name = key.rstrip("/").rsplit("/", 1)[-1]
+    return name[:MAX_FILE_NAME] if name.isprintable() else ""
 
 
 def _ts(value) -> Optional[datetime.datetime]:
@@ -226,6 +244,8 @@ class Campaign:
     post_login: list[str] = field(default_factory=list)
     # HTTP campaigns: each request in log order (at most MAX_REQUESTS_KEPT).
     requests: list[HttpRequest] = field(default_factory=list)
+    # S3 object key segments and FTP file names (``file_name``), at most MAX_DISTINCT.
+    file_names: Counter = field(default_factory=Counter)
     high_signal: Counter = field(default_factory=Counter)
     honeytokens: set = field(default_factory=set)
     events: int = 0
@@ -350,7 +370,7 @@ def merge_campaign(into: Campaign, other: Campaign) -> None:
     into.successes += other.successes
     into.events += other.events
     for name in ("usernames", "passwords", "pairs", "clients", "sip_extensions", "dialed",
-                 "sites", "high_signal"):
+                 "sites", "high_signal", "file_names"):
         mine = getattr(into, name)
         for key, n in getattr(other, name).items():
             _bump(mine, key, n)
@@ -591,6 +611,9 @@ def parse_log(path: os.PathLike | str, window_minutes: int = 60,
             if protocol == "http" and len(camp.requests) < MAX_REQUESTS_KEPT:
                 camp.requests.append(http_request(ts, task, client, data,
                                                  rec.get("dst_port")))
+            fname = file_name(protocol, data)
+            if fname:
+                _bump(camp.file_names, fname)
             if task in conn_success and len(camp.post_login) < MAX_POST_LOGIN_KEPT:
                 camp.post_login.append(text)
 

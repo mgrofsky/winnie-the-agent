@@ -3,8 +3,8 @@
 # User agents are trivially changed and some are shared with other tools, so no entry here
 # is more than medium confidence. A match is shown on the triage record and can be used in
 # a playbook condition; it never changes the record's judgement or reaches the blocklist.
-# Paths and queries are requests one report listed from this activity; they are low
-# confidence and carry no framework, since any scanner may request them.
+# Paths, queries and object names are requests reports listed from this activity; they are
+# low confidence and carry no framework, since any scanner may request them.
 
 [[indicators]]
 id = "artex-ua-enrich"
@@ -167,3 +167,272 @@ confidence = "low"
 sources = ["https://www.wiz.io/blog/artex-in-the-wild-storm-0940-expands-targeting-of-it-and-software-vendors"]
 reported = "2026-10-22"
 notes = "Wiz reports the agent checked which usernames existed, then hammered the reset endpoints; this is one of the requests it lists."
+
+[[indicators]]
+id = "hexstrike-ua-http-framework"
+type = "user_agent"
+match = "prefix"
+value = "HexStrike-HTTP-Framework/"
+framework = "HexStrike"
+label = "HexStrike HTTP testing framework user agent"
+confidence = "medium"
+sources = ["https://github.com/0x4m4/hexstrike-ai/blob/d689933ff579d839c676c82b231f8e98326c5f04/hexstrike_server.py#L13287"]
+reported = "2026-08-03"
+notes = "HexStrike's HTTP testing framework sets HexStrike-HTTP-Framework/1.0 (Advanced Security Testing) on its requests session, fixed in the server code. Trivially changed by editing one line."
+
+[[indicators]]
+id = "hexstrike-ua-browser-agent"
+type = "user_agent"
+match = "prefix"
+value = "HexStrike-BrowserAgent/"
+framework = "HexStrike"
+label = "HexStrike browser agent user agent"
+confidence = "medium"
+sources = ["https://github.com/0x4m4/hexstrike-ai/blob/d689933ff579d839c676c82b231f8e98326c5f04/hexstrike_server.py#L13644"]
+reported = "2026-08-03"
+notes = "HexStrike's browser agent starts headless Chrome with HexStrike-BrowserAgent/1.0 (Security Testing) as its user agent, fixed in the server code. Trivially changed by editing one line."
+
+[[indicators]]
+id = "hexstrike-ua-exploit-template"
+type = "user_agent"
+match = "exact"
+value = "Mozilla/5.0 (Compatible Exploit)"
+framework = "HexStrike"
+label = "HexStrike generated web exploit user agent"
+confidence = "low"
+sources = ["https://github.com/0x4m4/hexstrike-ai/blob/d689933ff579d839c676c82b231f8e98326c5f04/hexstrike_server.py#L7088-L7104"]
+reported = "2026-08-03"
+notes = "The string is in HexStrike's template for generated web remote code execution exploit scripts, which post the payload with it. A generated script is meant to be edited and run by its operator, so the string may be changed or absent."
+
+[[indicators]]
+id = "hexstrike-xss-marker"
+type = "query"
+match = "contains"
+value = "hexstrikeXSSTest123"
+framework = "HexStrike"
+label = "HexStrike reflected XSS test marker in a query"
+confidence = "low"
+sources = ["https://github.com/0x4m4/hexstrike-ai/blob/d689933ff579d839c676c82b231f8e98326c5f04/hexstrike_server.py#L13819-L13846"]
+reported = "2026-08-03"
+notes = "HexStrike's browser agent fills up to three text inputs of up to five GET forms with <hexstrikeXSSTest123> and requests the form's URL. Python requests sends it percent-encoded (%3ChexstrikeXSSTest123%3E); this entry matches the marker in either form. The request carries the requests library's default user agent."
+
+[[indicators]]
+id = "cyberstrikeai-ua-webshell"
+type = "user_agent"
+match = "contains"
+value = "CyberStrikeAI-WebShell/"
+framework = "CyberStrikeAI"
+label = "CyberStrikeAI web shell client user agent"
+confidence = "medium"
+sources = ["https://github.com/Sycun/CyberStrikeAI/blob/b089077058c49ebeb0485fe875bbfe5107d70987/internal/handler/webshell.go#L809"]
+reported = "2026-12-01"
+notes = "CyberStrikeAI's web shell client sends Mozilla/5.0 (compatible; CyberStrikeAI-WebShell/1.0) on each command, file and probe request to a web shell, with the shell password in pass and the command in cmd by default. The original CyberStrikeAI repository is no longer published; this is a maintained copy and may differ from it."
+
+[[indicators]]
+id = "cyberstrikeai-osprobe-body"
+type = "body"
+match = "contains"
+value = "%3AOSPROBE_%25OS%25%3AEND"
+framework = "CyberStrikeAI"
+label = "CyberStrikeAI web shell OS probe command in a request body"
+confidence = "low"
+sources = [
+    "https://github.com/Sycun/CyberStrikeAI/blob/b089077058c49ebeb0485fe875bbfe5107d70987/internal/handler/webshell_probe.go#L18",
+    "https://github.com/Sycun/CyberStrikeAI/blob/b089077058c49ebeb0485fe875bbfe5107d70987/internal/handler/webshell.go#L835-L838",
+]
+reported = "2026-12-01"
+notes = "CyberStrikeAI's web shell client tells Windows from POSIX shells by running echo :OSPROBE_%OS%:END. Its default POST sends the command form-encoded, so the body carries echo+%3AOSPROBE_%25OS%25%3AEND. The original CyberStrikeAI repository is no longer published; this is a maintained copy and may differ from it."
+
+[[indicators]]
+id = "cyberstrikeai-osprobe-query"
+type = "query"
+match = "contains"
+value = "%3AOSPROBE_%25OS%25%3AEND"
+framework = "CyberStrikeAI"
+label = "CyberStrikeAI web shell OS probe command in a query"
+confidence = "low"
+sources = [
+    "https://github.com/Sycun/CyberStrikeAI/blob/b089077058c49ebeb0485fe875bbfe5107d70987/internal/handler/webshell_probe.go#L18",
+    "https://github.com/Sycun/CyberStrikeAI/blob/b089077058c49ebeb0485fe875bbfe5107d70987/internal/handler/webshell.go#L841-L848",
+]
+reported = "2026-12-01"
+notes = "CyberStrikeAI's web shell client tells Windows from POSIX shells by running echo :OSPROBE_%OS%:END. A shell set to GET carries the command form-encoded in the query, as echo+%3AOSPROBE_%25OS%25%3AEND. The original CyberStrikeAI repository is no longer published; this is a maintained copy and may differ from it."
+
+[[indicators]]
+id = "artex-ua-pentest"
+type = "user_agent"
+match = "contains"
+value = "artex-pentest"
+framework = "ARTEX"
+label = "ARTEX run-time user agent (artex-pentest)"
+confidence = "low"
+sources = ["https://securitylabs.datadoghq.com/articles/artex-agentic-attacks-aws-environments/"]
+reported = "2026-11-09"
+notes = "Matches artex-pentest anywhere in the user agent, any case. Datadog lists it among user agents of ARTEX activity it observed in AWS environments. ARTEX agents choose these strings at run time; they are not in the public ARTEX code. Trivially changed."
+
+[[indicators]]
+id = "artex-ua-readonly"
+type = "user_agent"
+match = "contains"
+value = "artex-readonly"
+framework = "ARTEX"
+label = "ARTEX run-time user agent (artex-readonly)"
+confidence = "low"
+sources = ["https://securitylabs.datadoghq.com/articles/artex-agentic-attacks-aws-environments/"]
+reported = "2026-11-09"
+notes = "Matches artex-readonly anywhere in the user agent, any case. Datadog lists it among user agents of ARTEX activity it observed in AWS environments. ARTEX agents choose these strings at run time; they are not in the public ARTEX code. Trivially changed."
+
+[[indicators]]
+id = "artex-ua-audit"
+type = "user_agent"
+match = "contains"
+value = "artex-audit"
+framework = "ARTEX"
+label = "ARTEX run-time user agent (artex-audit)"
+confidence = "low"
+sources = ["https://securitylabs.datadoghq.com/articles/artex-agentic-attacks-aws-environments/"]
+reported = "2026-11-09"
+notes = "Matches artex-audit anywhere in the user agent, any case. Datadog lists it among user agents of ARTEX activity it observed in AWS environments. ARTEX agents choose these strings at run time; they are not in the public ARTEX code. Trivially changed."
+
+[[indicators]]
+id = "artex-ua-spawn"
+type = "user_agent"
+match = "contains"
+value = "artex-spawn"
+framework = "ARTEX"
+label = "ARTEX run-time user agent (artex-spawn)"
+confidence = "low"
+sources = ["https://securitylabs.datadoghq.com/articles/artex-agentic-attacks-aws-environments/"]
+reported = "2026-11-09"
+notes = "Matches artex-spawn anywhere in the user agent, any case. Datadog lists it among user agents of ARTEX activity it observed in AWS environments. ARTEX agents choose these strings at run time; they are not in the public ARTEX code. Trivially changed."
+
+[[indicators]]
+id = "artex-ua-verify"
+type = "user_agent"
+match = "contains"
+value = "artex-verify"
+framework = "ARTEX"
+label = "ARTEX run-time user agent (artex-verify)"
+confidence = "low"
+sources = [
+    "https://securitylabs.datadoghq.com/articles/artex-agentic-attacks-aws-environments/",
+    "https://www.wiz.io/blog/agentic-offensive-frameworks-intent-ids-artex-cairn",
+]
+reported = "2026-11-09"
+notes = "Matches artex-verify anywhere in the user agent, any case. Datadog lists it among user agents of ARTEX activity it observed in AWS environments. ARTEX agents choose these strings at run time; they are not in the public ARTEX code. Datadog shows it alone and after a browser string; Wiz reports artex-verify followed by an intent number. Trivially changed."
+
+[[indicators]]
+id = "artex-ua-worker"
+type = "user_agent"
+match = "contains"
+value = "ARTEX-worker/"
+framework = "ARTEX"
+label = "ARTEX run-time user agent (ARTEX-worker)"
+confidence = "low"
+sources = ["https://securitylabs.datadoghq.com/articles/artex-agentic-attacks-aws-environments/"]
+reported = "2026-11-09"
+notes = "Matches ARTEX-worker/ anywhere in the user agent, any case. Datadog lists it among user agents of ARTEX activity it observed in AWS environments. ARTEX agents choose these strings at run time; they are not in the public ARTEX code. Trivially changed."
+
+[[indicators]]
+id = "artex-ua-authorized-pentest"
+type = "user_agent"
+match = "contains"
+value = "ARTeX-authorized-pentest"
+framework = "ARTEX"
+label = "ARTEX run-time user agent (ARTeX-authorized-pentest)"
+confidence = "low"
+sources = ["https://securitylabs.datadoghq.com/articles/artex-agentic-attacks-aws-environments/"]
+reported = "2026-11-09"
+notes = "Matches ARTeX-authorized-pentest anywhere in the user agent, any case. Datadog lists it among user agents of ARTEX activity it observed in AWS environments. ARTEX agents choose these strings at run time; they are not in the public ARTEX code. Trivially changed."
+
+[[indicators]]
+id = "recon-notfound-canary"
+type = "path"
+match = "prefix"
+value = "/zzz-nonexistent"
+label = "Baseline not-found request before fuzzing (reconnaissance path)"
+confidence = "low"
+sources = [
+    "https://www.wiz.io/blog/artex-in-the-wild-storm-0940-expands-targeting-of-it-and-software-vendors",
+    "https://securitylabs.datadoghq.com/articles/artex-agentic-attacks-aws-environments/",
+]
+reported = "2026-10-22"
+notes = "Wiz reports that before every fuzzing run the agent requested GET /zzz-nonexistent-xyz123 to learn what a not-found answer looks like; Datadog reports the same habit. This entry matches any path starting /zzz-nonexistent."
+
+[[indicators]]
+id = "recon-oauth-callback-probe"
+type = "query"
+match = "contains"
+value = "code=AAAA&state=notvalidb64"
+label = "Fabricated OAuth callback code and state (reconnaissance query)"
+confidence = "low"
+sources = ["https://www.wiz.io/blog/artex-in-the-wild-storm-0940-expands-targeting-of-it-and-software-vendors"]
+reported = "2026-10-22"
+notes = "Wiz lists GET /sign_in/oauth/microsoft/callback?code=AAAA&state=notvalidb64!! among requests injecting fabricated authorization codes and malformed state parameters into an OAuth callback. This entry matches the parameters on any path."
+
+[[indicators]]
+id = "recon-unsigned-jwt"
+type = "query"
+match = "contains"
+value = "eyJhbGciOiJub25lIn0"
+label = "Unsigned JWT header in a query (reconnaissance query)"
+confidence = "low"
+sources = ["https://www.wiz.io/blog/artex-in-the-wild-storm-0940-expands-targeting-of-it-and-software-vendors"]
+reported = "2026-10-22"
+notes = "eyJhbGciOiJub25lIn0 is the base64url form of {\"alg\":\"none\"}. Wiz lists an unsigned token starting with it sent to more than 60 variations of single sign-on routes in two minutes. This entry matches the token header in any query."
+
+[[indicators]]
+id = "recon-register-user"
+type = "path"
+match = "exact"
+value = "/v2/register_user"
+label = "Account registration request (reconnaissance path)"
+confidence = "low"
+sources = ["https://www.wiz.io/blog/artex-in-the-wild-storm-0940-expands-targeting-of-it-and-software-vendors"]
+reported = "2026-10-22"
+notes = "Wiz lists POST /v2/register_user among requests that signed up with a throwaway mailbox and then tried to read another tenant's data."
+
+[[indicators]]
+id = "recon-generate-redirect-link"
+type = "path"
+match = "exact"
+value = "/api/users/generate_redirect_link"
+label = "Redirect link generation request (reconnaissance path)"
+confidence = "low"
+sources = ["https://www.wiz.io/blog/artex-in-the-wild-storm-0940-expands-targeting-of-it-and-software-vendors"]
+reported = "2026-10-22"
+notes = "Wiz lists GET /api/users/generate_redirect_link?role=admin among requests that tried to reach another tenant's data after signing up."
+
+[[indicators]]
+id = "recon-s3-placeholder-zzz"
+type = "file_name"
+match = "exact"
+value = "zzz_nonexistent_abc.txt"
+label = "Placeholder object key before guessing (storage reconnaissance)"
+confidence = "low"
+sources = ["https://securitylabs.datadoghq.com/articles/artex-agentic-attacks-aws-environments/"]
+reported = "2026-11-09"
+notes = "Datadog reports requests for S3 keys such as zzz_nonexistent_abc.txt, right before a burst of guesses, to learn what a missing object looks like. This entry matches the last segment of an object key or an FTP file name."
+
+[[indicators]]
+id = "recon-s3-placeholder-notexist"
+type = "file_name"
+match = "exact"
+value = "Notexist-xyz"
+label = "Placeholder object key before guessing (storage reconnaissance)"
+confidence = "low"
+sources = ["https://securitylabs.datadoghq.com/articles/artex-agentic-attacks-aws-environments/"]
+reported = "2026-11-09"
+notes = "Datadog reports requests for S3 keys such as Notexist-xyz, right before a burst of guesses, to learn what a missing object looks like. This entry matches the last segment of an object key or an FTP file name."
+
+[[indicators]]
+id = "artex-probe-file"
+type = "file_name"
+match = "prefix"
+value = "artex-probe-"
+framework = "ARTEX"
+label = "ARTEX access-probe file name"
+confidence = "low"
+sources = ["https://cloud.google.com/blog/topics/threat-intelligence/artex-and-friends-enter-agentic-offensive-frameworks"]
+reported = "2026-10-30"
+notes = "Google reports that during access probing ARTEX wrote files of various extensions named artex-probe- followed by a five-digit, somewhat incremental number. This entry matches an object key's last segment or an FTP file name starting artex-probe-."

@@ -123,14 +123,27 @@ def test_shipped_file_holds_only_what_the_sources_state():
     assert s.errors == [] and set(entries) <= set(s.by_id)
     assert not any(e["type"] in ("ipv4", "ipv6") for e in entries.values())
     uas = {e["value"]: e for e in entries.values() if e["type"] == "user_agent"}
-    assert set(uas) == {"artex-enrich/", "norma/", "ReconProbe/1.0", "ARTEX-Assessment/",
-                        "(spa-api-recon"}
-    assert all(uas[v]["confidence"] == "medium" for v in
-               ("artex-enrich/", "norma/", "ARTEX-Assessment/", "(spa-api-recon"))
-    assert all(e.get("framework") == "ARTEX" for e in uas.values())
-    assert uas["ReconProbe/1.0"]["confidence"] == "low"
-    others = [e for e in entries.values() if e["type"] != "user_agent"]
-    assert others and all(e["confidence"] == "low" and not e.get("framework") for e in others)
+    medium = {"artex-enrich/": "ARTEX", "norma/": "ARTEX", "ARTEX-Assessment/": "ARTEX",
+              "(spa-api-recon": "ARTEX", "HexStrike-HTTP-Framework/": "HexStrike",
+              "HexStrike-BrowserAgent/": "HexStrike",
+              "CyberStrikeAI-WebShell/": "CyberStrikeAI"}
+    low = {"ReconProbe/1.0": "ARTEX", "Mozilla/5.0 (Compatible Exploit)": "HexStrike",
+           **{v: "ARTEX" for v in ("artex-pentest", "artex-readonly", "artex-audit",
+                                  "artex-spawn", "artex-verify", "ARTEX-worker/",
+                                  "ARTeX-authorized-pentest")}}
+    assert set(uas) == set(medium) | set(low)
+    for value, framework in {**medium, **low}.items():
+        assert uas[value].get("framework") == framework
+        assert uas[value]["confidence"] == ("medium" if value in medium else "low")
+    # Request markers name the tool whose code sends them; observed requests name none,
+    # except the ARTEX probe file name. Everything that is not a user agent is low.
+    others = {e["id"]: e for e in entries.values() if e["type"] != "user_agent"}
+    named = {i: e["framework"] for i, e in others.items() if e.get("framework")}
+    assert named == {"hexstrike-xss-marker": "HexStrike",
+                     "cyberstrikeai-osprobe-body": "CyberStrikeAI",
+                     "cyberstrikeai-osprobe-query": "CyberStrikeAI",
+                     "artex-probe-file": "ARTEX"}
+    assert all(e["confidence"] == "low" for e in others.values())
     for e in entries.values():
         assert e["sources"] and e["notes"]
 

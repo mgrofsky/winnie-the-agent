@@ -260,7 +260,7 @@ Indicator entries live in `detections/indicators/*.toml`. Each `[[indicators]]` 
 ```toml
 [[indicators]]
 id = "artex-ua-norma"
-type = "user_agent"          # user_agent, path, query, ipv4, ipv6
+type = "user_agent"          # user_agent, path, query, body, file_name, ipv4, ipv6
 match = "prefix"             # exact, prefix, contains (addresses: exact only)
 value = "norma/"
 framework = "ARTEX"          # optional
@@ -272,7 +272,10 @@ notes = "Each source's own qualification."
 ```
 
 Matching is plain string comparison: user agents without case, a `query` entry against the
-path and query joined by `?`, addresses exactly. The key-by-key reference is in
+path and query joined by `?` (the query as sent, percent-encoding included), a `body` entry
+(`contains` only) against the logged request body as sent, a `file_name` entry against the
+last segment of an S3 object key or the name of an FTP download or upload, addresses
+exactly. The key-by-key reference is in
 [detections/README.md](../detections/README.md#indicator-lists).
 
 The first shipped file, `agentic-frameworks.toml`:
@@ -292,14 +295,52 @@ The first shipped file, `agentic-frameworks.toml`:
 | `recon-validate-username` | path, exact | `/Account/ValidateUserName` | low | Wiz, 2026-10-22 |
 | `recon-password-reset-token` | path, contains | `/GeneratePasswordResetToken` | low | Wiz, 2026-10-22 |
 | `recon-forgot-password` | path, exact | `/forgot_password` | low | Wiz, 2026-10-22 |
+| `hexstrike-ua-http-framework` | user agent, prefix | `HexStrike-HTTP-Framework/` | medium | HexStrike source |
+| `hexstrike-ua-browser-agent` | user agent, prefix | `HexStrike-BrowserAgent/` | medium | HexStrike source |
+| `hexstrike-ua-exploit-template` | user agent, exact | `Mozilla/5.0 (Compatible Exploit)` | low | HexStrike source (exploit template) |
+| `hexstrike-xss-marker` | query, contains | `hexstrikeXSSTest123` | low | HexStrike source |
+| `cyberstrikeai-ua-webshell` | user agent, contains | `CyberStrikeAI-WebShell/` | medium | CyberStrikeAI source (maintained copy) |
+| `cyberstrikeai-osprobe-body` | body, contains | `%3AOSPROBE_%25OS%25%3AEND` | low | CyberStrikeAI source (maintained copy) |
+| `cyberstrikeai-osprobe-query` | query, contains | `%3AOSPROBE_%25OS%25%3AEND` | low | CyberStrikeAI source (maintained copy) |
+| `artex-ua-pentest` | user agent, contains | `artex-pentest` | low | Datadog, 2026-11-09 |
+| `artex-ua-readonly` | user agent, contains | `artex-readonly` | low | Datadog, 2026-11-09 |
+| `artex-ua-audit` | user agent, contains | `artex-audit` | low | Datadog, 2026-11-09 |
+| `artex-ua-spawn` | user agent, contains | `artex-spawn` | low | Datadog, 2026-11-09 |
+| `artex-ua-verify` | user agent, contains | `artex-verify` | low | Datadog, 2026-11-09; Wiz, 2026-11-25 |
+| `artex-ua-worker` | user agent, contains | `ARTEX-worker/` | low | Datadog, 2026-11-09 |
+| `artex-ua-authorized-pentest` | user agent, contains | `ARTeX-authorized-pentest` | low | Datadog, 2026-11-09 |
+| `recon-notfound-canary` | path, prefix | `/zzz-nonexistent` | low | Wiz, 2026-10-22; Datadog |
+| `recon-oauth-callback-probe` | query, contains | `code=AAAA&state=notvalidb64` | low | Wiz, 2026-10-22 |
+| `recon-unsigned-jwt` | query, contains | `eyJhbGciOiJub25lIn0` | low | Wiz, 2026-10-22 |
+| `recon-register-user` | path, exact | `/v2/register_user` | low | Wiz, 2026-10-22 |
+| `recon-generate-redirect-link` | path, exact | `/api/users/generate_redirect_link` | low | Wiz, 2026-10-22 |
+| `recon-s3-placeholder-zzz` | file name, exact | `zzz_nonexistent_abc.txt` | low | Datadog, 2026-11-09 |
+| `recon-s3-placeholder-notexist` | file name, exact | `Notexist-xyz` | low | Datadog, 2026-11-09 |
+| `artex-probe-file` | file name, prefix | `artex-probe-` | low | Google, 2026-10-30 |
 
-The five user agents carry the framework ARTEX. `ARTEX-Assessment/` is the label an
+The ARTEX user agents carry the framework ARTEX. `ARTEX-Assessment/` is the label an
 operator turns on for an authorized assessment, per task and per listed origin;
 `(spa-api-recon` is fixed in the API reconnaissance skill's scripts. User agents are
 trivially changed, and the reports say so: Microsoft says threat actors using ARTEX can
 and do vary them, and Wiz says many in its list are not unique to this actor. The paths
 and queries carry no framework, since any scanner may request them. No port, request rate
 or address ships as an indicator.
+
+The ARTEX `artex-pentest`, `artex-readonly`, `artex-audit`, `artex-spawn`, `artex-verify`,
+`ARTEX-worker/` and `ARTeX-authorized-pentest` strings are ones the agents chose at run time
+in observed activity, so they are low confidence and match anywhere in the user agent. Each
+string gives one match, and none of them matches `artex-enrich/` or `ARTEX-Assessment/`.
+
+The HexStrike entries come from its server code: the HTTP testing framework and browser
+agent set their user agents in code, generated web exploit scripts carry
+`Mozilla/5.0 (Compatible Exploit)` from their template, and the browser agent's reflected
+XSS test puts `<hexstrikeXSSTest123>` in GET form fields, which Python `requests` sends as
+`%3ChexstrikeXSSTest123%3E`; the marker entry matches either form. The CyberStrikeAI
+entries come from its web shell client, which sends its user agent on every web shell
+request and tells Windows from POSIX shells with `echo :OSPROBE_%OS%:END`, form-encoded in
+the POST body or, for a shell set to GET, the query. Its source is a maintained copy of the
+project and may differ from the original. The placeholder object keys and `artex-probe-`
+file names match an S3 request's key (its last segment) and an FTP download or upload.
 
 The second shipped file, `scanner-tooling.toml`, holds the user agents scanner tools, HTTP
 client libraries and headless browsers send unless told otherwise. Each is a user agent
@@ -399,9 +440,20 @@ console. Four requests in a fixed order are short, so the rule is low confidence
 label says another client could send them. The trap logs a HEAD request with method
 `HEAD` and answers it as it answers a GET of the same path, without a body.
 
+`hexstrike.toml` holds the request order of HexStrike's fallback directory check:
+
+| id | kind | matches when | shipped thresholds | confidence |
+|---|---|---|---|---|
+| `hexstrike-directory-check` | `ordered_sequence` | HEAD of `/admin`, `/login`, `/api`, `/wp-admin`, `/phpmyadmin` and `/robots.txt` in that order on one host name and port inside thirty seconds, other requests allowed between them | `window_seconds = 30`, `interleaved = true` | low |
+
+The check sends one HEAD per path with a five-second timeout and follows redirects with
+HEAD, so redirected requests sit between steps; thirty seconds covers five gaps of one
+timeout. Every path is common, so the rule looks for the order and the label says other
+clients may send it.
+
 Scanners, uptime monitors and other clients share the `single-get-probes` shape, so it is
 labelled "probe shape" and a match of it alone does not ask the model for a narrative; the
-other five rules in `recon.toml` do. Matches of the `artex.toml` rules,
+other five rules in `recon.toml` do. Matches of the `artex.toml` and `hexstrike.toml` rules,
 `cross-service-chain` and `client-family-mix` do not ask for one either.
 
 The labels of the `recon.toml` rules say "agentic reconnaissance". On a record that also matched an

@@ -81,8 +81,8 @@ def test_shipped_rule():
     assert (rule.id, rule.confidence, rule.window_seconds, rule.min_families, rule.classes) \
         == (MIX_ID, "low", 600, 3, ["framework", "tool"])
     assert len(rule.label) <= 120 and "shared" in rule.label
-    # Ten shipped rules, the fetched wordlist rule loaded or inactive.
-    assert len(rs.rules) + len(rs.inactive) == 10 and rs.errors == []
+    # Eleven shipped rules, the fetched wordlist rule loaded or inactive.
+    assert len(rs.rules) + len(rs.inactive) == 11 and rs.errors == []
     assert rs.narrative([BehaviourMatch(id=MIX_ID, kind="client_mix", label="x",
                                         confidence="low", count=3)]) == []
 
@@ -102,8 +102,8 @@ def test_rule_bounds_are_enforced_at_load(bad):
 def test_family_names_that_count_today():
     allowed = FAMILIES.allowed(["framework", "tool"])
     assert sorted(allowed.values(), key=str.casefold) == [
-        "ARTEX", "AsyncSSH", "ffuf", "Go net/http", "Go SSH library", "Headless Chrome",
-        "httpx", "JSch", "LeakIX l9explore", "LeakIX l9tcpid", "libssh", "libssh2", "Nmap",
+        "ARTEX", "AsyncSSH", "CyberStrikeAI", "ffuf", "Go net/http", "Go SSH library",
+        "Headless Chrome", "HexStrike", "httpx", "JSch", "LeakIX l9explore", "LeakIX l9tcpid", "libssh", "libssh2", "Nmap",
         "nuclei", "Paramiko", "python-requests", "sippts", "sipsak", "SIPVicious", "sqlmap",
         "THC Hydra", "zgrab2"]
     research = set(FAMILIES.allowed(["research"]).values())
