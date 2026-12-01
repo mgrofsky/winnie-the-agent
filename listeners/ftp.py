@@ -516,7 +516,11 @@ class FtpSession:
             await self.stor(cmd, arg)
         elif cmd == "DELE":
             p = self.path(arg)
-            if tree.files.pop(p, None) is not None:
+            deleted = tree.files.pop(p, None) is not None
+            self.conn.emit("command", "FTP delete", username=self.user,
+                           data={"cmd": "DELE", "path": p, "filename": posixpath.basename(p),
+                                 "deleted": deleted})
+            if deleted:
                 await self.reply("250 Delete operation successful.")
             else:
                 await self.reply("550 Delete operation failed.")

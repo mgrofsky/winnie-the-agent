@@ -290,7 +290,9 @@ Protocol notes:
   caps, not by `max_conn_bytes`. An upload over `quarantine_max_file_bytes` is cut at the
   cap, stored, and logged as truncated with the size and SHA-256 of the part kept; over a
   per-source or total quota reading stops and nothing is stored. Identical files are stored
-  once; hitting a quota is a high-signal event. A session's fake tree holds at most 500
+  once; hitting a quota is a high-signal event. `DELE` logs an `FTP delete` event with the
+  resolved `path`, its `filename` and `deleted` (whether the file existed). A session's
+  fake tree holds at most 500
   files and directories (parents included) and paths at most 32 components deep.
 - **PostgreSQL**: SSL requests are declined; md5 password exchange by default (the password
   is recovered from the bundled common-password list when possible), `postgres_auth =
@@ -481,7 +483,7 @@ HTTP campaigns also carry their request sequence and what it matched:
 |---|---|---|
 | `request_sequence` | the campaign's first requests in log order: `seq` (the listener's per-source request number) and `at` (the event time) to find the raw line, `offset` (seconds since the first), connection, method, path, query, status, route, user agent, and the listener's `lure`, `discovered_via`, `flow`, `flow_step`, `marker` and `marker_src` | 100 entries; path 300 and query 200 characters |
 | `indicator_matches` | indicator entries matched over every user agent, kept request (path, query and logged body), S3 object key and FTP file name, and source address: `id`, `framework`, `label`, `confidence`, `count` | 20 |
-| `behaviours` | behaviour rules matched over the kept requests (up to 300 per campaign), over an SSH session's commands or a Telnet login's lines for a `secret_files` rule, or across services for a `service_chain` or `client_mix` rule (on campaigns of any protocol), or over the files the campaign wrote or deleted for an `incrementing_names` rule (up to 300 per campaign): `id`, `kind`, `label`, `confidence`, `count`, `first_seq`, `last_seq`, for a chain the `stages` with each one's `name`, `first`, `last`, `count` and `services`, for a client mix the `families` with each one's `name` and `services`, and for a `regular_interval` match the `interval`: `service`, `attempts`, `users`, `span_seconds`, `median_gap_ms`, `tolerance_ms` and `regular_percent`, and for a file rule the file `names` it counted | 100; 4 stages; 32 families; 8 names of 120 characters |
+| `behaviours` | behaviour rules matched over the kept requests (up to 300 per campaign), over an SSH session's commands or a Telnet login's lines for a `secret_files` rule, or across services for a `service_chain` or `client_mix` rule (on campaigns of any protocol), or over the files the campaign wrote or deleted for an `incrementing_names` or `write_then_delete` rule (up to 300 per campaign): `id`, `kind`, `label`, `confidence`, `count`, `first_seq`, `last_seq`, for a chain the `stages` with each one's `name`, `first`, `last`, `count` and `services`, for a client mix the `families` with each one's `name` and `services`, and for a `regular_interval` match the `interval`: `service`, `attempts`, `users`, `span_seconds`, `median_gap_ms`, `tolerance_ms` and `regular_percent`, and for a file rule the file `names` it counted | 100; 4 stages; 32 families; 8 names of 120 characters |
 
 Indicator entries and behaviour rules are data files (`[indicators]`, `[behaviours]`; see
 [detections/README.md](../detections/README.md)). Their matches are shown on the record,

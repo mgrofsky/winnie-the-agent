@@ -39,7 +39,8 @@ CASES = {
                 payloads=[_line(b"NLST ", b"*a" * 2000), _line(b"LIST ", b"[" * 4000),
                           _line(b"CWD ", b"../" * 1300), _line(b"SIZE ", b"?" * 4000),
                           _line(b"PORT ", b"1," * 1950), _line(b"EPRT ", b"|" * 3900),
-                          _line(b"EPRT |2|", b":" * 3900), _line(b"RMD ", b"/a" * 1950)]
+                          _line(b"EPRT |2|", b":" * 3900), _line(b"RMD ", b"/a" * 1950),
+                          _line(b"DELE ", b"../" * 1300), _line(b"DELE ", b"\x1b[" * 1300)]
                 + repeats("*?[]%\\", 70_000)),
     "smtp": dict(preamble=[b"EHLO a\r\n"],
                  payloads=[_line(b"AUTH PLAIN ", b"=" * 4000), _line(b"MAIL FROM:", b"<" * 4000),

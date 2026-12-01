@@ -1,4 +1,4 @@
-"""The file rules: ``incrementing_names`` over the files and
+"""The file rules: ``incrementing_names`` and ``write_then_delete`` over the files and
 objects a campaign's source wrote or deleted on the HTTP, FTP and S3 traps."""
 
 import datetime
@@ -16,7 +16,8 @@ IP = "203.0.113.52"
 OTHER = "198.51.100.23"
 SEC = 1 / 60                       # one second, in the minutes ``trap_event`` takes
 FINAL = T0 + datetime.timedelta(hours=3)
-SCRIPT_ID, OTHER_ID = "incrementing-script-names", "incrementing-file-names"
+SCRIPT_ID, OTHER_ID, WTD_ID = "incrementing-script-names", "incrementing-file-names", \
+    "write-then-delete"
 
 
 # ---- synthetic events --------------------------------------------------------------------
@@ -82,17 +83,19 @@ def rules(**kw) -> RuleSet:
 def test_shipped_rules():
     rs = load_rules()
     by_id = {r.id: r for r in rs.rules}
-    script, other = by_id[SCRIPT_ID], by_id[OTHER_ID]
+    script, other, wtd = by_id[SCRIPT_ID], by_id[OTHER_ID], by_id[WTD_ID]
     assert (script.kind, script.confidence, script.min_files, script.window_seconds,
             script.extensions, script.near_spread) == ("incrementing_names", "medium", 3, 600,
                                                        "script", 100)
     assert script.script_extensions == ["php", "jsp", "jspx", "asp", "aspx", "ashx"]
     assert (other.confidence, other.extensions) == ("low", "other")
-    assert "cameras" in other.label
-    # 16 shipped rules, the fetched wordlist rule loaded or inactive.
-    assert len(rs.rules) + len(rs.inactive) == 16 and rs.errors == []
+    assert (wtd.kind, wtd.confidence, wtd.within_seconds, wtd.max_bytes, wtd.min_pairs) == \
+        ("write_then_delete", "low", 2, 1024, 1)
+    assert "cameras" in other.label and "write-permission test" in wtd.label
+    # 17 shipped rules, the fetched wordlist rule loaded or inactive.
+    assert len(rs.rules) + len(rs.inactive) == 17 and rs.errors == []
     assert rs.narrative([BehaviourMatch(id=r, label="x", confidence="low", count=3)
-                         for r in (SCRIPT_ID, OTHER_ID)]) == []
+                         for r in (SCRIPT_ID, OTHER_ID, WTD_ID)]) == []
 
 
 @pytest.mark.parametrize("bad", [
@@ -107,6 +110,11 @@ def test_shipped_rules():
     {"kind": "incrementing_names", "script_extensions": ["PHP"]},
     {"kind": "incrementing_names", "script_extensions": ["php", "php"]},
     {"kind": "incrementing_names", "script_extensions": ["p" * 17]},
+    {"kind": "write_then_delete", "within_seconds": 0},
+    {"kind": "write_then_delete", "within_seconds": 301},
+    {"kind": "write_then_delete", "max_bytes": -1},
+    {"kind": "write_then_delete", "min_pairs": 0},
+    {"kind": "write_then_delete", "pairs": 1},
 ])
 def test_rule_bounds_are_enforced_at_load(bad):
     with pytest.raises(Exception):
@@ -239,6 +247,54 @@ def test_a_match_lists_at_most_eight_names(tmp_path):
     assert b.count == 39 and len(b.names) == 8
 
 
+# ---- write then delete --------------------------------------------------------------------
+
+def test_s3_write_then_delete_of_a_small_object_matches(tmp_path):
+    events = [s3("PutObject", "perm-test.txt", 0, size=12),
+              s3("DeleteObject", "perm-test.txt", 0.35 * SEC, status=204)]
+    got = found(events, tmp_path)
+    assert list(got) == [WTD_ID]
+    [b] = got[WTD_ID]
+    assert (b.count, b.names, b.kind) == (1, ["perm-test.txt"], "write_then_delete")
+
+
+def test_ftp_and_http_write_then_delete_match(tmp_path):
+    ftp = [ftp_stor("/pub/t.txt", 0, size=4), ftp_dele("/pub/t.txt", SEC)]
+    assert list(found(ftp, tmp_path)) == [WTD_ID]
+    http = [http_put("/dav/t.txt", 0, size=4),
+            trap_event("http", "command", IP, "h", SEC, dst_port=80,
+                       data={"method": "DELETE", "path": "/dav/t.txt", "status": 405})]
+    assert list(found(http, tmp_path)) == [WTD_ID]
+
+
+@pytest.mark.parametrize("events", [
+    [s3("PutObject", "a.txt", 0, size=12), s3("DeleteObject", "b.txt", 0.5 * SEC)],
+    [s3("PutObject", "a.txt", 0, size=12), s3("DeleteObject", "a.txt", 2.5 * SEC)],
+    [s3("PutObject", "a.txt", 0, size=5000), s3("DeleteObject", "a.txt", 0.5 * SEC)],
+    [s3("PutObject", "a.txt", 0), s3("DeleteObject", "a.txt", 0.5 * SEC)],     # size unknown
+    [s3("DeleteObject", "a.txt", 0), s3("PutObject", "a.txt", 0.5 * SEC, size=1)],
+    [s3("PutObject", "a.txt", 0, bucket="one", size=1),
+     s3("DeleteObject", "a.txt", 0.5 * SEC, bucket="two")],
+    [s3("PutObject", "a.txt", 0, size=1),
+     s3("DeleteObject", "a.txt", 0.5 * SEC, ip=OTHER)],
+])
+def test_other_write_and_delete_shapes_do_not_match(events, tmp_path):
+    assert WTD_ID not in found(events, tmp_path)
+
+
+def test_each_write_pairs_with_one_delete(tmp_path):
+    events = [s3("PutObject", "a.txt", 0, size=1), s3("DeleteObject", "a.txt", 0.2 * SEC),
+              s3("DeleteObject", "a.txt", 0.4 * SEC)]
+    assert found(events, tmp_path)[WTD_ID][0].count == 1
+    two = rules(kind="write_then_delete", min_pairs=2)
+    assert found(events, tmp_path, two) == {}
+
+
+def test_no_size_condition_when_max_bytes_is_zero(tmp_path):
+    events = [s3("PutObject", "a.bin", 0), s3("DeleteObject", "a.bin", 0.5 * SEC)]
+    assert "rr" in found(events, tmp_path, rules(kind="write_then_delete", max_bytes=0))
+
+
 # ---- the daily noise ---------------------------------------------------------------------
 
 def test_noise_shapes_stay_quiet(tmp_path):
@@ -273,7 +329,6 @@ def test_noise_shapes_stay_quiet(tmp_path):
 def _log():
     return ([http_upload(f"shell{i}.php", i) for i in range(1, 4)]
             + [s3("PutObject", "w.txt", 0, size=8), s3("DeleteObject", "w.txt", 0.4 * SEC)]
-            + [ftp_stor(f"/pub/img{i:03d}.jpg", i) for i in range(1, 3)]
             + [http_upload("index.php", 0, ip=OTHER)])
 
 
@@ -285,7 +340,7 @@ def test_matched_records_carry_the_names(tmp_path):
     log = write_log(tmp_path / "log.jsonl", _log())
     run_triage(log, tmp_path / "reports", None, now=FINAL, rules=load_rules())
     got = _matches(tmp_path / "reports")
-    assert sorted(got) == [("http", SCRIPT_ID)]
+    assert sorted(got) == [("http", SCRIPT_ID), ("s3", WTD_ID)]
     assert got[("http", SCRIPT_ID)].names == ["shell1.php", "shell2.php", "shell3.php"]
     records = load_records(tmp_path / "reports")
     r = next(r for r in records if r.protocol == "http" and r.src_ip == IP)
@@ -293,6 +348,8 @@ def test_matched_records_carry_the_names(tmp_path):
     assert line.endswith("medium confidence, 3 files: shell1.php, shell2.php, shell3.php")
     assert identity.of_record(r) == {"class": "behaviour",
                                      "label": "Incrementing script file names written"}
+    w = next(r for r in records if r.protocol == "s3")
+    assert findings_lines(w)[0].endswith("low confidence, 1 file: w.txt")
     assert not any(r.behaviours for r in records if r.src_ip == OTHER)
 
 
@@ -309,7 +366,7 @@ def test_a_file_match_changes_nothing_else_and_asks_no_model(tmp_path):
         runs[name] = ({r.id: r for r in load_records(tmp_path / name / "reports")}, llm)
     (plain, plain_llm), (found_, found_llm) = runs["plain"], runs["found"]
     assert plain.keys() == found_.keys()
-    assert sum(1 for r in found_.values() if r.behaviours) == 1
+    assert sum(1 for r in found_.values() if r.behaviours) == 2
     # The model is asked exactly as it would be without the rules.
     assert len(found_llm.calls) == len(plain_llm.calls)
     for r in found_.values():
@@ -326,6 +383,7 @@ def test_the_read_only_report_counts_the_rules(tmp_path):
     log = write_log(tmp_path / "log.jsonl", _log())
     report = behaviour_report(log, load_rules(), now=FINAL)
     assert report["rules"][SCRIPT_ID]["records"] == 1
+    assert report["rules"][WTD_ID]["records"] == 1
 
 
 def test_a_playbook_condition_can_name_the_rule(tmp_path):

@@ -72,6 +72,10 @@ A rule file (``detections/behaviours/*.toml``) holds ``[[rules]]`` entries. Each
   only those whose extension is in ``script_extensions``, or only the others. It reads the
   campaign's file writes (``Campaign.files``) and is evaluated with
   ``RuleSet.evaluate_files``.
+- ``write_then_delete``: at least ``min_pairs`` files written (at most ``max_bytes``, when
+  set) and deleted under the same name within ``within_seconds``. It reads the campaign's
+  file writes and deletes, and is evaluated with ``RuleSet.evaluate_files``.
+
 Every count is a single pass over at most ``MAX_REQUESTS_KEPT`` requests. A match is
 reported on the record (``behaviours``) and nowhere else: it never changes the record's
 judgement, high-signal counts, blocklist reasons or exports. A match of a kind in
@@ -266,6 +270,13 @@ class IncrementingNames(_Rule):
         if len(set(v)) != len(v):
             raise ValueError("an extension is listed twice")
         return v
+
+
+class WriteThenDelete(_Rule):
+    kind: Literal["write_then_delete"]
+    within_seconds: int = Field(default=2, ge=1, le=300)
+    max_bytes: int = Field(default=1024, ge=0, le=1 << 30)     # 0: any size
+    min_pairs: int = Field(default=1, ge=1, le=100)
 
 
 def _paths_file_name(value: str) -> str:
@@ -489,7 +500,7 @@ class SecretFiles(_Rule):
 Rule = Annotated[Union[DiscoveryThenUse, AdaptiveRetries, ObjectEnumeration, RecoveryProbing,
                        MarkerReuse, SingleProbe, ServiceChain, ClientMix, PathSet,
                        OrderedSequence, RegularInterval, SecretFiles, PairedLoads,
-                       IncrementingNames],
+                       IncrementingNames, WriteThenDelete],
                  Field(discriminator="kind")]
 
 # Kinds whose match asks the model for a narrative of the campaign.
@@ -540,7 +551,7 @@ class IntervalStats(Strict):
 RuleKind = Literal["discovery_then_use", "adaptive_retries", "object_enumeration",
                    "recovery_probing", "marker_reuse", "single_probe", "service_chain",
                    "client_mix", "path_set", "ordered_sequence", "regular_interval",
-                   "secret_files", "paired_loads", "incrementing_names"]
+                   "secret_files", "paired_loads", "incrementing_names", "write_then_delete"]
 NAMES_KEPT = 8                # file names listed on one match; ``count`` holds the total
 
 
@@ -913,7 +924,37 @@ def _within_spread(held: list[tuple], spread: int) -> list[tuple]:
     return top
 
 
-_FILE_EVAL = {"incrementing_names": _incrementing_names}
+def _write_then_delete(rule: WriteThenDelete, files: list):
+    """Deletes of a name the source wrote at most ``within_seconds`` earlier (each write
+    pairs with one delete), counting writes of at most ``max_bytes`` when it is set; a
+    write whose size the trap did not log does not count then."""
+    open_writes: dict[str, list] = defaultdict(list)
+    pairs: list[str] = []
+    for f in sorted(files, key=lambda f: f.ts):          # stable: log order within a ms
+        if f.op == "write":
+            if not rule.max_bytes or (f.size is not None and f.size <= rule.max_bytes):
+                open_writes[f.name].append(f.ts)
+            continue
+        if f.op != "delete":
+            continue
+        waiting = open_writes.get(f.name)
+        while waiting and (f.ts - waiting[0]).total_seconds() > rule.within_seconds:
+            waiting.pop(0)
+        if waiting:
+            waiting.pop()
+            pairs.append(f.name)
+    if len(pairs) < rule.min_pairs:
+        return None
+    shown = []
+    for name in pairs:
+        base = _base_name(name)[:FILE_NAME_MAX]
+        if base and base.isprintable() and base not in shown:
+            shown.append(base)
+    return len(pairs), shown
+
+
+_FILE_EVAL = {"incrementing_names": _incrementing_names,
+              "write_then_delete": _write_then_delete}
 
 
 _EVAL = {"discovery_then_use": _discovery_then_use, "adaptive_retries": _adaptive_retries,

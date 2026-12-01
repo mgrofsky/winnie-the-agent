@@ -31,3 +31,15 @@ window_seconds = 600
 near_spread = 100
 extensions = "other"
 script_extensions = ["php", "jsp", "jspx", "asp", "aspx", "ashx"]
+
+[[rules]]
+id = "write-then-delete"
+kind = "write_then_delete"
+label = "small file written then deleted within two seconds: a storage write-permission test"
+confidence = "low"
+description = "One source wrote a file or object of at most 1,024 bytes and deleted the same name within two seconds."
+sources = ["https://cloud.google.com/blog/topics/threat-intelligence/artex-and-friends-enter-agentic-offensive-frameworks"]
+notes = "Google Threat Intelligence Group and Mandiant (2026-10-30), on mapping the permissions of obtained Azure credentials: \"This activity included bursts of rapid activity, with ARTEX writing and immediately deleting a tiny test blob in ~330–400 ms\". The report describes Azure blob storage; the rule applies the same test shape to S3, FTP and HTTP."
+within_seconds = 2
+max_bytes = 1024
+min_pairs = 1
