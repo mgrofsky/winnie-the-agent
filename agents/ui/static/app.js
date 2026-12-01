@@ -2331,15 +2331,18 @@
           ? ", requests #" + num(b.first_seq) + " to #" + num(b.last_seq) : "";
         const stages = arr(b.stages).map(obj);
         const families = arr(b.families).map(obj);
+        const names = arr(b.names).map(str).filter(Boolean);
         const more = typeof b.count === "number" ? b.count - families.length : 0;
         const interval = b.interval && typeof b.interval === "object" ? obj(b.interval) : null;
+        const moreNames = typeof b.count === "number" ? b.count - names.length : 0;
         return el("li", null, el("strong", { text: str(b.label) }),
           like.length ? el("span", { text: " (" + like.map((x) => x + "-like").join(", ") + ")" }) : null,
           el("span", { cls: "muted", text: " · " + str(b.confidence) + " confidence · " +
             (stages.length ? num(stages.length) + " stage" + (stages.length === 1 ? "" : "s")
               : families.length ? num(b.count) + " client famil" + (b.count === 1 ? "y" : "ies")
                 : interval ? num(b.count) + " attempt" + (b.count === 1 ? "" : "s")
-                  : "count " + num(b.count)) + span }),
+                  : names.length ? num(b.count) + " file" + (b.count === 1 ? "" : "s")
+                    : "count " + num(b.count)) + span }),
           interval ? el("ul", { cls: "nl-list", attrs: { "aria-label": "Attempt interval" } },
             [el("li", { cls: "faint wrap", text: intervalText(interval) })]) : null,
           stages.length ? el("ul", "nl-list", stages.map((st) => el("li", { cls: "faint wrap",
@@ -2347,6 +2350,12 @@
           families.length ? el("ul", { cls: "nl-list", attrs: { "aria-label": "Client families" } },
             families.map((f) => el("li", { cls: "faint wrap", text: familyText(f) }))
               .concat(more > 0 ? [el("li", { cls: "faint", text: num(more) + " more" })] : []))
+            : null,
+          // File names the source chose, shown as text.
+          names.length ? el("ul", { cls: "nl-list", attrs: { "aria-label": "File names" } },
+            names.map((n) => el("li", { cls: "faint wrap", text: n }))
+              .concat(moreNames > 0 ? [el("li", { cls: "faint", text: num(moreNames) + " more" })]
+                : []))
             : null);
       })));
     }

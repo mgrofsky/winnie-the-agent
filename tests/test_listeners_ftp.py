@@ -632,3 +632,19 @@ async def test_ftp_proftpd_banner_family(ftp_server):
     assert await c.cmd("RMD /voicemail") == "550 /voicemail: Directory not empty"
     assert await c.cmd("MKD /e") == '257 "/e" created'
     assert await c.cmd("RMD /e") == "250 RMD command successful"
+
+
+async def test_dele_logs_the_resolved_path_and_whether_it_existed(ftp_server):
+    ctx, writer, port = await ftp_server(accept="all")
+    c = await Ctl.login(port)
+    assert (await c.cmd("CWD /voicemail")).startswith("250")
+    assert (await c.stor("t.txt", b"probe"))[1].startswith("226")
+    assert await c.cmd("DELE t.txt") == "250 Delete operation successful."
+    assert await c.cmd("DELE t.txt") == "550 Delete operation failed."
+    assert await c.cmd("DELE ../" + "a" * 600) == "550 Delete operation failed."
+    deletes = [e["data"] for e in events(writer, "command") if e["message"] == "FTP delete"]
+    assert [(d["cmd"], d["path"], d["filename"], d["deleted"]) for d in deletes[:2]] == [
+        ("DELE", "/voicemail/t.txt", "t.txt", True), ("DELE", "/voicemail/t.txt", "t.txt", False)]
+    assert len(deletes[2]["path"]) <= 512
+    upload = next(e["data"] for e in events(writer, "command") if e["message"] == "FTP upload")
+    assert upload["path"] == deletes[0]["path"]

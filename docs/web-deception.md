@@ -437,6 +437,31 @@ within one second of each other, both answered 2xx or 3xx. A browser tool that l
 page once for its content and once for a screenshot shows this shape; so do browsers,
 retrying clients, prefetch and scanners that run several templates against the same pages.
 
+`files.toml` holds three rules over the files and objects one source wrote or deleted on
+one service inside a campaign: HTTP uploads (a PUT with a body, or the file parts of a
+`multipart/form-data` POST or PUT, named by the trap's `upload_names`) and DELETEs, FTP
+`STOR`, `APPE`, `STOU` and `DELE`, and S3 `PutObject`, `CompleteMultipartUpload` and
+`DeleteObject`:
+
+| id | kind | matches when | shipped thresholds | confidence |
+|---|---|---|---|---|
+| `incrementing-script-names` | `incrementing_names` | inside ten minutes, three or more distinct files with a `.php`, `.jsp`, `.jspx`, `.asp`, `.aspx` or `.ashx` name written whose names differ only in their numbers (`shell1.php`, `shell2.php`, `shell3.php`), in one letter or digit (`a.jsp`, `b.jsp`, `c.jsp`), or are short names around numbers within 100 of each other (`cl1217.jsp`, `f1219a.jsp`, `z1219.jsp`) | `min_files = 3`, `window_seconds = 600`, `near_spread = 100`, `extensions = "script"` | medium |
+| `incrementing-file-names` | `incrementing_names` | the same shapes for every other extension (`probe1.txt`, `probe2.txt`, `probe3.txt`) | the same, `extensions = "other"` | low |
+| `write-then-delete` | `write_then_delete` | a file or object of at most 1,024 bytes written and deleted under the same name within two seconds | `within_seconds = 2`, `max_bytes = 1024`, `min_pairs = 1` | low |
+
+Names compare without case, by the part after the last `/`; every write counts toward its
+window, and a name written again in it, a part of a multipart upload and a request for a
+numbered path are not new files. Backup tools
+and cameras number their files too (`img001.jpg`, `img002.jpg`), so the rule without script
+extensions is low confidence and its label says so. A write then delete pairs a delete with a
+write of the same full path (FTP, an HTTP PUT) or bucket and key (S3); an HTTP DELETE also
+pairs with a `multipart/form-data` upload whose file name is the path's last segment
+(`t.txt` uploaded, then `DELETE /uploads/t.txt`). It counts the size the trap logged (an S3 write refused before
+its body was read counts its declared length). Each match lists up to eight of the names
+it counted, shown as text. Event times are logged to the millisecond, so the two-second
+window is measured exactly. A campaign covers one source on one service for one hour, so
+files written either side of the hour count in two campaigns.
+
 `artex.toml` holds the request data of one public tool, with each rule's `sources` linking
 the tool's file at a pinned commit:
 
@@ -482,7 +507,8 @@ Scanners, uptime monitors and other clients share the `single-get-probes` shape,
 labelled "probe shape" and a match of it alone does not ask the model for a narrative; the
 other five rules in `recon.toml` do. Matches of the `artex.toml` and `hexstrike.toml` rules,
 `cross-service-chain`, `client-family-mix`, `regular-interval-guessing`,
-`secret-file-reads` and `paired-page-loads` do not ask for one either.
+`secret-file-reads`, `paired-page-loads` and the `files.toml` rules do not ask for one
+either.
 
 The labels of the `recon.toml` rules say "agentic reconnaissance". On a record that also matched an
 indicator naming a framework, a behaviour is described as like it ("ARTEX-like"), never as

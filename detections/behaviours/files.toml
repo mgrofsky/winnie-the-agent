@@ -1,0 +1,45 @@
+# Behaviour rules over the files and objects one source wrote or deleted on one service
+# inside a campaign: HTTP uploads (a PUT with a body, a multipart/form-data file part) and
+# DELETEs, FTP STOR, APPE, STOU and DELE, S3 PutObject, CompleteMultipartUpload and
+# DeleteObject. Thresholds are set here. A match lists up to eight of the file names it
+# counted, is shown on the campaign record and can be used in a playbook condition. It
+# never changes the record's judgement, never reaches the blocklist and does not ask the
+# model for a narrative.
+
+[[rules]]
+id = "incrementing-script-names"
+kind = "incrementing_names"
+label = "incrementing script file names written: the shape of short-lived web shells"
+confidence = "medium"
+description = "Three or more distinct files with a script extension written inside ten minutes whose names differ only in their numbers, in one character, or are short names around nearby numbers (shell1.php, shell2.php, shell3.php; a.jsp, b.jsp, c.jsp; cl1217.jsp, f1219a.jsp, z1219.jsp)."
+sources = ["https://cloud.google.com/blog/topics/threat-intelligence/artex-and-friends-enter-agentic-offensive-frameworks"]
+notes = "Google Threat Intelligence Group and Mandiant (2026-10-30): \"Log activity shows multiple iterations of the above sequence, with ephemeral, somewhat-incremental file names (cl1217.jsp, f1219a.jsp, z1219.jsp) for each webshell candidate, each one executing a different command.\" The report names .jsp; the other extensions are the common server script types."
+min_files = 3
+window_seconds = 600
+near_spread = 100
+extensions = "script"
+script_extensions = ["php", "jsp", "jspx", "asp", "aspx", "ashx"]
+
+[[rules]]
+id = "incrementing-file-names"
+kind = "incrementing_names"
+label = "incrementing file names written: backup tools and cameras also number their files"
+confidence = "low"
+description = "Three or more distinct files without a script extension written inside ten minutes whose names differ only in their numbers, in one character, or are short names around nearby numbers (probe1.txt, probe2.txt, probe3.txt). Backup tools, cameras and scanners that number their files have the same shape."
+min_files = 3
+window_seconds = 600
+near_spread = 100
+extensions = "other"
+script_extensions = ["php", "jsp", "jspx", "asp", "aspx", "ashx"]
+
+[[rules]]
+id = "write-then-delete"
+kind = "write_then_delete"
+label = "small file written then deleted within two seconds: a storage write-permission test"
+confidence = "low"
+description = "One source wrote a file or object of at most 1,024 bytes and deleted the same name within two seconds."
+sources = ["https://cloud.google.com/blog/topics/threat-intelligence/artex-and-friends-enter-agentic-offensive-frameworks"]
+notes = "Google Threat Intelligence Group and Mandiant (2026-10-30), on mapping the permissions of obtained Azure credentials: \"This activity included bursts of rapid activity, with ARTEX writing and immediately deleting a tiny test blob in ~330–400 ms\". The report describes Azure blob storage; the rule applies the same test shape to S3, FTP and HTTP."
+within_seconds = 2
+max_bytes = 1024
+min_pairs = 1

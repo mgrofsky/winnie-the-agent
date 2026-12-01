@@ -1,7 +1,7 @@
 """Signals in Chromium: the Records filter bar's Signals and "What this is" panels, their
 filters in the route hash, the framework badge on a row, the map's framework ring entry and
 "only" toggle, hostile labels shown as text, a client mix match's families listed as text,
-and a regular interval match's measure."""
+a regular interval match's measure and a file rule's names listed as text."""
 
 from __future__ import annotations
 
@@ -378,4 +378,26 @@ def test_a_regular_interval_match_shows_what_it_measured(signed_in, lab):
     listed = page.get_by_role("list", name="Attempt interval").locator("li")
     expect(listed).to_have_text(["37 user names over 14 min on ssh: median gap 1.02 s, "
                                  "94% of gaps within 0.51 s of it"])
+    assert_nothing_injected(page)
+
+
+def test_a_file_rule_match_lists_its_names_as_text(signed_in, lab):
+    from agents.behaviours import BehaviourMatch
+
+    page, _ = signed_in
+    hostile = "<img src=x onerror=\"window.__winnie_xss=1\">.php"
+    match = BehaviourMatch(id="incrementing-script-names", kind="incrementing_names",
+                           label="incrementing script file names written",
+                           confidence="medium", count=4,
+                           names=[hostile, "shell2.php", "shell3.php"])
+    record = _record("campaign-http-203_0_113_52-files", "campaign", "http", "203.0.113.52",
+                     lab.tree.now - datetime.timedelta(minutes=4), "BENIGN",
+                     behaviours=[match])
+    triage.write_record(record, lab.tree.reports)
+    page.goto(f"{lab.base_url}/#/records/{record.id}")
+    page.wait_for_load_state("networkidle")
+    item = page.locator("li").filter(has_text="incrementing script file names")
+    expect(item.first).to_contain_text("medium confidence · 4 files")
+    listed = page.get_by_role("list", name="File names").locator("li")
+    expect(listed).to_have_text([hostile, "shell2.php", "shell3.php", "1 more"])
     assert_nothing_injected(page)

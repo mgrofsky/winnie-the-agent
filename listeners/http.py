@@ -187,6 +187,76 @@ def asks_close(req: Request) -> bool:
     return False
 
 
+MAX_UPLOAD_NAME = 120      # characters of an uploaded file name kept in the event
+MAX_UPLOAD_NAMES = 4       # file names kept from one request
+MAX_UPLOAD_PARTS = 64      # multipart parts read for file names
+MAX_PART_HEADER = 2048     # bytes of one part's header block read
+
+
+def _boundary(content_type: str) -> Optional[bytes]:
+    """The boundary of a ``multipart/form-data`` content type (RFC 2046: 1 to 70
+    characters), or None for any other type or a malformed one."""
+    head, _, params = content_type.partition(";")
+    if head.strip().lower() != "multipart/form-data":
+        return None
+    for param in params.split(";"):
+        name, sep, value = param.strip().partition("=")
+        if sep and name.strip().lower() == "boundary":
+            value = value.strip()
+            if len(value) >= 2 and value[0] == value[-1] == '"':
+                value = value[1:-1]
+            if 1 <= len(value) <= 70 and value.isascii() and value.isprintable():
+                return value.encode("ascii")
+            return None
+    return None
+
+
+def _disposition_filename(line: str) -> Optional[str]:
+    """The ``filename`` parameter of a ``Content-Disposition`` part header, quoted or not,
+    with any directory part dropped; None when absent or empty."""
+    _, sep, rest = line.partition(":")
+    if not sep:
+        return None
+    for param in rest.split(";")[1:]:
+        name, eq, value = param.strip().partition("=")
+        if not eq or name.strip().lower() != "filename":
+            continue
+        value = value.strip()
+        if value.startswith('"'):
+            value = value[1:].partition('"')[0]
+        name = value.replace("\\", "/").rpartition("/")[2].strip()
+        return name or None
+    return None
+
+
+def upload_files(content_type: str, body: bytes) -> tuple[list[str], int]:
+    """The file names of a ``multipart/form-data`` body's file parts (at most
+    ``MAX_UPLOAD_NAMES``, each cut to ``MAX_UPLOAD_NAME`` characters) and how many file parts it has. Reads at most
+    ``MAX_UPLOAD_PARTS`` parts and ``MAX_PART_HEADER`` bytes of each part's headers; any
+    other body gives no names."""
+    boundary = _boundary(content_type or "")
+    if boundary is None or not body:
+        return [], 0
+    names: list[str] = []
+    count = 0
+    parts = body.split(b"--" + boundary, MAX_UPLOAD_PARTS + 1)[1:MAX_UPLOAD_PARTS + 1]
+    for part in parts:
+        block = part[:MAX_PART_HEADER]
+        end = block.find(b"\r\n\r\n")
+        block = block[:end] if end >= 0 else block
+        for raw in block.split(b"\n"):
+            line = raw.strip().decode("utf-8", "replace")
+            if not line.lower().startswith("content-disposition:"):
+                continue
+            name = _disposition_filename(line)
+            if name is not None:
+                count += 1
+                if len(names) < MAX_UPLOAD_NAMES:
+                    names.append(name[:MAX_UPLOAD_NAME])
+            break
+    return names, count
+
+
 class HttpError(Exception):
     def __init__(self, status: int, reason: str) -> None:
         super().__init__(reason)
@@ -1392,6 +1462,11 @@ async def handle(conn: Conn) -> None:
                 data[k] = ex.ev[k]
         data["resp_type"] = ctype if body or status not in (204, 302, 301) else ""
         data["resp_bytes"] = 0 if req.method == "HEAD" else len(body)
+        if req.body and req.method in ("POST", "PUT"):
+            names, files = upload_files(req.header("content-type") or "", req.body)
+            if files:
+                # Names never hold "/", so the list is joined with it.
+                data["upload_names"], data["upload_files"] = "/".join(names), files
         token = conn.ctx.honeytoken_in(req.target, req.body[:MAX_BODY].decode("utf-8", "replace"))
         if token:
             data["honeytoken"] = token

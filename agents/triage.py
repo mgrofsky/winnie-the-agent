@@ -1761,6 +1761,7 @@ def campaign_findings(c: Campaign, indicators: Optional[IndicatorSet],
                     [(c.first_seen, shell_arguments(line))
                      for line in c.post_login[:SHELL_LINES_READ]],
                     span_seconds=(c.last_seen - c.first_seen).total_seconds())
+            found += rules.evaluate_files(c.files)
             if ledger is not None:
                 found += rules.evaluate_chain(ledger, c.src_ip, c.first_seen, c.last_seen)
                 found += rules.evaluate_mix(ledger, c.src_ip, c.first_seen, c.last_seen)
@@ -1816,6 +1817,10 @@ def _match_text(b) -> str:
         return _stage_text(b.stages)
     if b.families:
         return _family_text(b.families, b.count)
+    if b.names:
+        more = b.count - len(b.names)
+        shown = ", ".join(b.names) + (f", {more} more" if more > 0 else "")
+        return f"{_plural(b.count, 'file')}: {shown}"
     return f"count {b.count}"
 
 
