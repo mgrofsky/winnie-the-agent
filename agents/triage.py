@@ -1683,6 +1683,54 @@ def session_findings(s: Session, indicators: Optional[IndicatorSet],
         return []
 
 
+# ``secret_files`` input: the arguments of each simple command of a shell line, bounded.
+SHELL_LINES_READ = 1000       # command lines of one session or campaign read
+SHELL_ARGS_PER_LINE = 256     # arguments of one command line read
+
+
+def shell_arguments(cmd: str) -> list[str]:
+    """The arguments of every simple command of a shell line (``_pipelines``, past
+    wrappers), each also as its value after ``=`` for an option (``--file=x``) and its path
+    after ``:`` for a remote copy source (``host:path``); at most ``SHELL_ARGS_PER_LINE``."""
+    out: list[str] = []
+    for pipeline in _pipelines(cmd[:4000]):
+        for argv in pipeline:
+            for arg in _command_names(argv)[1]:
+                out.append(arg)
+                if arg.startswith("-") and "=" in arg:
+                    out.append(arg.partition("=")[2])
+                elif ":" in arg and not arg.startswith("/"):
+                    out.append(arg.partition(":")[2])
+                if len(out) >= SHELL_ARGS_PER_LINE:
+                    return out[:SHELL_ARGS_PER_LINE]
+    return out
+
+
+def _turn_time(value, default: datetime.datetime) -> datetime.datetime:
+    if isinstance(value, str) and len(value) <= 40:
+        try:
+            dt = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return default
+        return dt if dt.tzinfo else dt.replace(tzinfo=datetime.timezone.utc)
+    return default
+
+
+def session_behaviours(s: Session, rules: Optional[RuleSet]) -> list[BehaviourMatch]:
+    """The ``secret_files`` matches of an SSH session over its commands, each at its logged
+    time (the session start when a command has none). Never raises."""
+    if rules is None or not rules.secret_rules():
+        return []
+    try:
+        start = s.start or datetime.datetime.fromtimestamp(0, datetime.timezone.utc)
+        lines = [(_turn_time(t.ts, start), shell_arguments(t.text))
+                 for t in s.turns if t.role == "input"][:SHELL_LINES_READ]
+        return rules.evaluate_shell(lines)
+    except Exception as exc:  # noqa: BLE001 - a rule bug must not stop triage
+        log.error("behaviours for %s failed: %s", s.session_id, type(exc).__name__)
+        return []
+
+
 def campaign_findings(c: Campaign, indicators: Optional[IndicatorSet],
                       rules: Optional[RuleSet], ledger: Optional[chain.Ledger] = None,
                       names: Iterable[str] = ()
@@ -1706,6 +1754,13 @@ def campaign_findings(c: Campaign, indicators: Optional[IndicatorSet],
         if rules is not None:
             found = rules.evaluate(c.requests)
             found += rules.evaluate_interval(c)
+            if c.protocol == "telnet" and c.post_login and c.first_seen and c.last_seen:
+                # Telnet lines carry no time of their own: the campaign's span stands in,
+                # and a rule whose window is shorter than that span is not evaluated.
+                found += rules.evaluate_shell(
+                    [(c.first_seen, shell_arguments(line))
+                     for line in c.post_login[:SHELL_LINES_READ]],
+                    span_seconds=(c.last_seen - c.first_seen).total_seconds())
             if ledger is not None:
                 found += rules.evaluate_chain(ledger, c.src_ip, c.first_seen, c.last_seen)
                 found += rules.evaluate_mix(ledger, c.src_ip, c.first_seen, c.last_seen)
@@ -1961,7 +2016,7 @@ def run_triage(log_path: os.PathLike | str, reports_dir: os.PathLike | str, llm:
             continue
         name = _ptr(rdns, s.src_ip)
         record = with_findings(record, session_findings(s, indicators, [name] if name else []),
-                               [])
+                               session_behaviours(s, rules))
         if record_events is not None:
             record_events[record.id] = s.events
         if on_record is not None:

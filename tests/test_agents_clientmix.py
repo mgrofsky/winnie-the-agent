@@ -3,12 +3,14 @@
 
 import datetime
 import json
+import tomllib
 
 import pytest
 
 from agent_fakes import GOOD_TRIAGE, T0, FakeJsonLLM, trap_event, ts, write_log
 from agents import chain, identity
-from agents.behaviours import BehaviourMatch, ClientFamily, RuleFile, RuleSet, load_rules
+from agents.behaviours import DEFAULT_DIR, BehaviourMatch, ClientFamily, RuleFile, RuleSet, \
+    load_rules
 from agents.indicators import load_indicators
 from agents.sessions import parse_log
 from agents.triage import LEDGER_FILE, findings_lines, load_records, run_triage
@@ -81,8 +83,10 @@ def test_shipped_rule():
     assert (rule.id, rule.confidence, rule.window_seconds, rule.min_families, rule.classes) \
         == (MIX_ID, "low", 600, 3, ["framework", "tool"])
     assert len(rule.label) <= 120 and "shared" in rule.label
-    # 12 shipped rules, the fetched wordlist rule loaded or inactive.
-    assert len(rs.rules) + len(rs.inactive) == 12 and rs.errors == []
+    # Every shipped rule, the fetched wordlist rule loaded or inactive.
+    shipped = sum(len(tomllib.loads(p.read_text())["rules"])
+                  for p in sorted(DEFAULT_DIR.glob("*.toml")))
+    assert len(rs.rules) + len(rs.inactive) == shipped and rs.errors == []
     assert rs.narrative([BehaviourMatch(id=MIX_ID, kind="client_mix", label="x",
                                         confidence="low", count=3)]) == []
 

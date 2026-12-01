@@ -1,0 +1,18 @@
+# Behaviour rule over a campaign's HTTP request sequence: pages fetched twice in quick
+# succession, the shape of a browser tool that loads each page once for its content and
+# once for a screenshot. A match is shown on the record and can be used in a playbook
+# condition. It never changes the record's judgement, never reaches the blocklist and does
+# not ask the model for a narrative. Set enabled = true to use it.
+
+[[rules]]
+id = "paired-page-loads"
+kind = "paired_loads"
+enabled = false
+label = "pages fetched twice within a second: screenshot tools do this, and so do retries and prefetch"
+confidence = "low"
+description = "Five or more distinct URLs inside ten minutes, each fetched by two GETs within one second of each other, both answered 2xx or 3xx. Browsers, retrying clients and prefetch do the same."
+sources = ["https://github.com/vxcontrol/pentagi/blob/cffed9485aa1cca70762cd08a57ac62a80406258/backend/pkg/tools/browser.go"]
+notes = "In this browser tool, the markdown, HTML and links actions each fetch the page's content and its screenshot for the same URL at the same time, through two calls to a scraper service, so the target sees two loads of each page. Off by default: scanners running several templates against the same pages can show the same shape."
+within_ms = 1000
+min_urls = 5
+window_seconds = 600

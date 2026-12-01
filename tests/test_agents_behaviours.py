@@ -149,12 +149,13 @@ def test_shipped_rules_load_and_name_agentic_reconnaissance(tmp_path):
                                          "object_enumeration", "recovery_probing",
                                          "marker_reuse", "single_probe", "service_chain",
                                          "client_mix", "path_set", "ordered_sequence",
-                                         "regular_interval"}
-    assert len(rs.rules) == 12
-    # The shipped files as they are, with or without the fetched wordlist: 12 rules, each
+                                         "regular_interval", "secret_files",
+                                         "paired_loads"}
+    assert len(rs.rules) == 14
+    # The shipped files as they are, with or without the fetched wordlist: 14 rules, each
     # loaded or inactive, and no errors.
     shipped = load_rules()
-    assert shipped.errors == [] and len(shipped.rules) + len(shipped.inactive) == 12
+    assert shipped.errors == [] and len(shipped.rules) + len(shipped.inactive) == 14
     assert set(shipped.kinds()) == {r.id for r in rs.rules}
     for r in rs.rules:
         assert r.label.startswith("agentic reconnaissance") == (r.kind in NARRATIVE_KINDS)

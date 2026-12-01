@@ -406,6 +406,12 @@ HexStrike and CyberStrikeAI are further examples, in the same
 - [HexStrike server source](https://github.com/0x4m4/hexstrike-ai/blob/d689933ff579d839c676c82b231f8e98326c5f04/hexstrike_server.py): the HTTP framework and browser agent user agents, the generated exploit template's user agent, the reflected XSS test marker and the HEAD directory check sequence, pinned to the reviewed commit.
 - [CyberStrikeAI web shell client source](https://github.com/Sycun/CyberStrikeAI/tree/b089077058c49ebeb0485fe875bbfe5107d70987/internal/handler): the web shell client's user agent and its form-encoded OS probe command, pinned to a commit of a maintained copy of the project.
 
+The [secret-file rule](detections/behaviours/secrets.toml) takes its list of secret files
+from the hunting query for commands that read several kinds of credential and secret files
+in the Microsoft analysis above. The [paired page loads rule](detections/behaviours/pages.toml),
+off by default, follows the [PentAGI browser tool](https://github.com/vxcontrol/pentagi/blob/cffed9485aa1cca70762cd08a57ac62a80406258/backend/pkg/tools/browser.go),
+which fetches each page's content and its screenshot at the same time.
+
 These sources inform the patterns; Winnie defines the matching thresholds and confidence
 labels. Client strings can be changed or copied, and other tools can send the same requests.
 A match does not confirm ARTEX, HexStrike, CyberStrikeAI, an AI agent, or the identity of
