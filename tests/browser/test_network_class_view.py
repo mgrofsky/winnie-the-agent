@@ -1,5 +1,5 @@
 """Network class in Chromium: the glyph and label beside a source's place, the Records
-"Network" chip row and its filter in the route hash, the record page's provider and source,
+filter bar's "Network" panel and its filter in the route hash, the record page's provider and source,
 the map's Network filter, and a hostile provider name shown as text."""
 
 from __future__ import annotations
@@ -36,8 +36,10 @@ def test_records_show_the_class_as_text_and_filter_by_it(signed_in, lab):
     kinds = cloud.evaluate("(n) => [...n.querySelectorAll('*')].flatMap((e) => "
                            "[...e.childNodes].map((c) => c.nodeType))")
     assert set(kinds) == {3}
-    group = page.get_by_role("group", name="Network")
-    labels = group.locator(".chip-label").all_inner_texts()
+    bar = page.get_by_role("group", name="Record filters")
+    bar.get_by_role("button", name=re.compile("^Network")).click()
+    group = bar.get_by_role("group", name="Network", exact=True)
+    labels = group.locator(".filterbar-label").all_inner_texts()
     assert any(label.endswith("Cloud provider") for label in labels)
     assert any(label.endswith("Business") for label in labels)
     group.locator("button", has_text="Hosting").click()
@@ -47,7 +49,8 @@ def test_records_show_the_class_as_text_and_filter_by_it(signed_in, lab):
     page.reload()
     page.wait_for_load_state("networkidle")
     expect(rows(page)).to_have_count(1)
-    page.get_by_role("group", name="Network").get_by_role("button", name="Clear").click()
+    expect(bar.get_by_role("button", name=re.compile(r"^Network\s*1 selected"))).to_be_visible()
+    bar.get_by_role("button", name=re.compile("^Remove filter: .*Hosting")).click()
     expect(page).not_to_have_url(re.compile(r"net="))
     assert_nothing_injected(page)
 

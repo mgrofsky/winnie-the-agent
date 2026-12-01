@@ -975,7 +975,7 @@ restart.
   Each class has its own glyph shape (for example ☁ cloud, ▤ hosting, ◐ VPN or proxy,
   ◉ Tor exit, ⌂ residential ISP, ⌖ research scanner, ? unknown); the label is the text
   alternative and the colour only repeats it.
-- Records has a **Network** chip row and the Map a **Network** filter (see
+- Records has a **Network** filter in its filter bar and the Map a **Network** filter (see
   [Records](#records) and [Map](#map)).
 - The digest's Who line adds `network: Cloud provider (Example Cloud)` (not for
   `unknown`).
@@ -1708,19 +1708,30 @@ header expands the section names or collapses the sidebar to icons.
 The Records screen lists triage records, newest first or by rank, with filters for kind,
 protocol, judgement, honeytoken use, source, country and text.
 
-- **What this is** is a row of chips above the list, one per identity class with its
-  number of records (for example `Tool 12`, see [What this is](#what-this-is)). The row is
-  shown once some record has an identity, or while its filter is on.
-- **Network** is the next row: one chip per network class of the sources, with its
-  glyph and number of records (see [What kind of network](#what-kind-of-network)).
-- **Signals** is the row below it: frameworks (for example `ARTEX 4`), then the most
-  common ATT&CK techniques, then behaviours and indicators, each with the number of
-  records it selects. **More** shows the rest of the chips. The row is absent while no
-  record has a signal.
-- A chip filters the list and is kept in the address, so a filtered view can be bookmarked
-  or shared. One chip of each kind can be on at a time, together with the other filters.
-  Each row's **Clear** turns its own chips off.
-- A technique chip also selects its sub-techniques: `T1110` includes `T1110.001`.
+- A filter bar under the search form holds three buttons, **What this is**, **Network**
+  and **Signals**, each showing how many of its filters are on. A button opens a panel of
+  that group's options with the number of records each selects, most records first:
+  - **What this is**: one option per identity class (for example `Tool 12`, see
+    [What this is](#what-this-is)), shown once some record has an identity or while its
+    filter is on.
+  - **Network**: one option per network class of the sources, with its glyph (see
+    [What kind of network](#what-kind-of-network)).
+  - **Signals**: frameworks (for example `ARTEX 4`), the most common ATT&CK techniques,
+    behaviours and indicators, each under its own heading. It is shown once some record
+    has a signal.
+- A panel with more than ten options starts with a box that narrows the list as you type,
+  and scrolls within a fixed height, so the screen keeps its size however many labels the
+  records carry. New behaviour and indicator labels appear in the panel as records match
+  them.
+- An option filters the list and is kept in the address, so a filtered view can be
+  bookmarked or shared. One option of each kind can be on at a time, together with the
+  other filters. The panel stays open on the option, so several groups can be set in turn.
+- The filters that are on show as chips on the same line; a chip's **×** removes that
+  filter and **Clear all** removes them all. With none on, the bar is one line.
+- The bar works from the keyboard: Tab reaches the buttons and options, Space or Enter
+  toggles one, and Esc closes a panel and returns to its button. A click outside closes
+  it too. On a narrow screen a panel spans the width of the bar.
+- A technique option also selects its sub-techniques: `T1110` includes `T1110.001`.
 - A record that matched an indicator naming a framework shows a framework badge (a dashed
   ring and the name) beside its judgement; its tooltip gives the confidence. The badge
   means the record matched that framework's indicator, as on the record page. It is
