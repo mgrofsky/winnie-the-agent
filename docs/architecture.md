@@ -480,7 +480,7 @@ HTTP campaigns also carry their request sequence and what it matched:
 | Field | What it holds | Cap |
 |---|---|---|
 | `request_sequence` | the campaign's first requests in log order: `seq` (the listener's per-source request number) and `at` (the event time) to find the raw line, `offset` (seconds since the first), connection, method, path, query, status, route, user agent, and the listener's `lure`, `discovered_via`, `flow`, `flow_step`, `marker` and `marker_src` | 100 entries; path 300 and query 200 characters |
-| `indicator_matches` | indicator entries matched over every user agent, kept request and source address: `id`, `framework`, `label`, `confidence`, `count` | 20 |
+| `indicator_matches` | indicator entries matched over every user agent, kept request (path, query and logged body), S3 object key and FTP file name, and source address: `id`, `framework`, `label`, `confidence`, `count` | 20 |
 | `behaviours` | behaviour rules matched over the kept requests (up to 300 per campaign), or across services for a `service_chain` or `client_mix` rule (on campaigns of any protocol): `id`, `kind`, `label`, `confidence`, `count`, `first_seq`, `last_seq`, for a chain the `stages` with each one's `name`, `first`, `last`, `count` and `services`, and for a client mix the `families` with each one's `name` and `services` | 100; 4 stages; 32 families |
 
 Indicator entries and behaviour rules are data files (`[indicators]`, `[behaviours]`; see

@@ -53,7 +53,7 @@ point at other files. Each `[[indicators]]` entry has:
 | `id` | lower-case letters, digits, `.`, `_`, `-`; unique across files |
 | `type` | what the value is compared with (below) |
 | `protocol` | with `type = "client"` only: `ftp`, `telnet`, `postgres`, `mysql`, `redis`, `smtp`, `mssql` or `mllp` |
-| `match` | `exact`, `prefix` or `contains`; `suffix` for `rdns`; addresses `exact` only |
+| `match` | `exact`, `prefix` or `contains`; `suffix` for `rdns`; addresses `exact` only; `body` `contains` only |
 | `value` | up to 200 characters |
 | `class` | `framework`, `tool` or `research` (optional, below) |
 | `framework`, `tool`, `label` | the framework, a short tool or operator name (up to 40 characters), and a longer label |
@@ -69,11 +69,14 @@ another service's client:
 | `sip_user_agent` | the SIP `User-Agent` of SIP campaigns |
 | `ssh_client` | the client's SSH identification string (`SSH-2.0-...`) on SSH campaigns and sessions |
 | `client` | the client value of the trap named by `protocol`: MySQL connection attributes (`program_name`, `_client_name`, `_client_version`), the PostgreSQL `application_name`, the MSSQL application name and client interface, the SMTP `HELO`/`EHLO` name |
-| `path`, `query` | an HTTP request's path, or its path and query joined by `?` |
+| `path`, `query` | an HTTP request's path, or its path and query joined by `?` (the query as sent, percent-encoding included) |
+| `body` | an HTTP request's logged body as sent (its first 2,048 characters), `contains` only |
+| `file_name` | the last segment of an S3 request's object key, or the file name of an FTP download or upload (`RETR`, `STOR`, `APPE`, `STOU`), up to 255 characters; a campaign keeps up to 1,000 distinct names |
 | `ipv4`, `ipv6` | a source address |
 | `rdns` | the source's forward-confirmed reverse-DNS name (`[rdns]`, see [operations.md](../docs/operations.md#reverse-dns-of-a-source)): `exact`, or `suffix` on a label boundary (`scan.example` matches `a.scan.example` and `scan.example`, never `evilscan.example`) |
 
-Client values and host names compare without case; paths and queries compare exactly. The
+Client values and host names compare without case; paths, queries, bodies and file names
+compare exactly. The
 class says what a match stands for: `framework` (an agent framework), `tool` (scanner or
 attack tooling, including SSH client libraries) or `research` (an internet-measurement
 scanner whose operator publishes how its traffic identifies itself). An entry without
@@ -85,9 +88,15 @@ file that does not validate is left out whole and logged. Shipped files:
 
 - `agentic-frameworks.toml`: the ARTEX user agents `artex-enrich/`, `norma/`, the opt-in
   assessment label `ARTEX-Assessment/` and the API reconnaissance scripts' `(spa-api-recon`
-  (medium) and `ReconProbe/1.0` (low), and low-confidence paths and queries one report
-  listed from the same activity. The paths carry no framework, since any scanner may
-  request them.
+  (medium) and `ReconProbe/1.0` (low), the user agents ARTEX agents chose at run time in
+  observed activity (`artex-pentest`, `artex-readonly`, `artex-audit`, `artex-spawn`,
+  `artex-verify`, `ARTEX-worker/`, `ARTeX-authorized-pentest`, low) and its
+  `artex-probe-` file names (low); HexStrike's HTTP framework and browser agent user agents
+  (medium), its exploit template's user agent and its reflected XSS test marker (low);
+  CyberStrikeAI's web shell client user agent (medium) and its form-encoded OS probe
+  command in a body or query (low); and low-confidence paths, queries and placeholder
+  object names reports listed from ARTEX activity. The paths, queries and placeholder
+  names carry no framework, since any scanner may request them.
 - `scanner-tooling.toml`: the fixed HTTP user agents of Nmap's scripting engine, Hydra,
   sqlmap, ffuf, httpx, older nuclei releases, zgrab2 and LeakIX's `l9explore` and
   `l9tcpid`, and the defaults of headless Chromium (`HeadlessChrome/`), Go's `net/http`
@@ -232,6 +241,14 @@ task-start target fingerprint, with its `notes` giving the timeouts, the 405 fal
 the settings that turn the probes on. Its label says the sequence is short and that other
 clients may send it. Any rule may carry `sources` (up to five https links) and `notes` (up to
 1,000 characters).
+
+`hexstrike.toml` ships `hexstrike-directory-check` (`ordered_sequence`, low confidence,
+`window_seconds = 30`, `interleaved = true`): HEAD of `/admin`, `/login`, `/api`,
+`/wp-admin`, `/phpmyadmin` and `/robots.txt` in that order, the fallback directory check of
+HexStrike's server, which gives each request a five-second timeout and follows redirects
+with HEAD. Its label says the paths are common and other clients may send the sequence.
+The match gives the record the `behaviour` identity and does not ask the model for a
+narrative.
 
 Indicator and behaviour matches appear on the triage record, in the digest and in the
 console, and playbooks can use them (`behaviours_any`, `indicator_confidence_at_least`; see

@@ -1700,7 +1700,8 @@ def campaign_findings(c: Campaign, indicators: Optional[IndicatorSet],
     try:
         if indicators is not None:
             matched = indicators.match(c.clients, c.requests, c.addresses,
-                                       protocol=c.protocol, names=names)
+                                       protocol=c.protocol, names=names,
+                                       files=c.file_names)
         if rules is not None:
             found = rules.evaluate(c.requests)
             if ledger is not None:

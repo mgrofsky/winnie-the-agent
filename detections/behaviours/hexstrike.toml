@@ -1,0 +1,40 @@
+# Behaviour rules for the request patterns of one public tool. Each rule's sources link the
+# file it was read from, pinned to a commit. Anyone can copy a public request sequence, so a
+# match says what was requested, never who sent it. A match is shown on the triage record
+# and can be used in a playbook condition. It never changes the record's judgement, never
+# reaches the blocklist and does not ask the model for a narrative.
+
+[[rules]]
+id = "hexstrike-directory-check"
+kind = "ordered_sequence"
+label = "HexStrike directory check: HEAD of six common paths in order (common paths; other clients may send it)"
+confidence = "low"
+description = "HEAD of /admin, /login, /api, /wp-admin, /phpmyadmin and /robots.txt in that order within thirty seconds, on one host name and port, other requests allowed between them. HexStrike's fallback directory check sends this when its web discovery tools fail. Every path is common, so the order is what the rule looks for."
+window_seconds = 30
+interleaved = true
+sources = ["https://github.com/0x4m4/hexstrike-ai/blob/d689933ff579d839c676c82b231f8e98326c5f04/hexstrike_server.py#L2328-L2346"]
+notes = "The check sends one HEAD per path, one after another, each with a five-second timeout and redirects followed. Thirty seconds covers five gaps of one timeout each; against a server that answers at once the run takes well under a second. Redirects are followed with HEAD, so each redirected request sits between steps. The requests carry the Python requests library's default user agent. A target URL with a path puts that path before each step's path, and such a run does not match."
+
+[[rules.steps]]
+path = "/admin"
+methods = ["HEAD"]
+
+[[rules.steps]]
+path = "/login"
+methods = ["HEAD"]
+
+[[rules.steps]]
+path = "/api"
+methods = ["HEAD"]
+
+[[rules.steps]]
+path = "/wp-admin"
+methods = ["HEAD"]
+
+[[rules.steps]]
+path = "/phpmyadmin"
+methods = ["HEAD"]
+
+[[rules.steps]]
+path = "/robots.txt"
+methods = ["HEAD"]

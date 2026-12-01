@@ -395,10 +395,21 @@ and [request-pattern rules](detections/behaviours/artex.toml) draw on these sour
 - [Wiz field observations](https://www.wiz.io/blog/artex-in-the-wild-storm-0940-expands-targeting-of-it-and-software-vendors): client strings, reconnaissance paths and use of discovered routes.
 - [API wordlist source](https://github.com/BaaRai/ARTEX/blob/becc47a58fa8859274a9fcd5cd9e599173f5445b/skills/api-recon/wordlists/api.txt): the paths used by the path-set rule, pinned to the reviewed commit. The file is AGPL-3.0 and is fetched at install with `python -m agents wordlists fetch`; the rule is inactive until then.
 - [Request sequence source](https://github.com/BaaRai/ARTEX/blob/becc47a58fa8859274a9fcd5cd9e599173f5445b/server/target_fingerprint.go): the optional GET/HEAD fingerprint sequence, pinned to the reviewed commit.
+- [Datadog Security Labs report](https://securitylabs.datadoghq.com/articles/artex-agentic-attacks-aws-environments/): user agents the agents chose at run time and placeholder S3 object keys requested before guessing.
+- [Google Threat Intelligence report](https://cloud.google.com/blog/topics/threat-intelligence/artex-and-friends-enter-agentic-offensive-frameworks): the `artex-probe-` file names written during access probing.
+- [Wiz intent ID analysis](https://www.wiz.io/blog/agentic-offensive-frameworks-intent-ids-artex-cairn): `artex-verify` user agents carrying an intent number.
+
+HexStrike and CyberStrikeAI are further examples, in the same
+[indicator file](detections/indicators/agentic-frameworks.toml) and in
+[hexstrike.toml](detections/behaviours/hexstrike.toml):
+
+- [HexStrike server source](https://github.com/0x4m4/hexstrike-ai/blob/d689933ff579d839c676c82b231f8e98326c5f04/hexstrike_server.py): the HTTP framework and browser agent user agents, the generated exploit template's user agent, the reflected XSS test marker and the HEAD directory check sequence, pinned to the reviewed commit.
+- [CyberStrikeAI web shell client source](https://github.com/Sycun/CyberStrikeAI/tree/b089077058c49ebeb0485fe875bbfe5107d70987/internal/handler): the web shell client's user agent and its form-encoded OS probe command, pinned to a commit of a maintained copy of the project.
 
 These sources inform the patterns; Winnie defines the matching thresholds and confidence
 labels. Client strings can be changed or copied, and other tools can send the same requests.
-A match does not confirm ARTEX, an AI agent, or the identity of the operator.
+A match does not confirm ARTEX, HexStrike, CyberStrikeAI, an AI agent, or the identity of
+the operator.
 
 ## Safety design
 

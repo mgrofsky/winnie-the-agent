@@ -16,6 +16,10 @@ another service's client:
   (MySQL connection attributes, the PostgreSQL ``application_name``, the MSSQL application
   name, the SMTP ``EHLO`` name).
 - ``path`` and ``query``: an HTTP request's path, or its path and query joined by ``?``.
+- ``body``: an HTTP request's logged body (its first 2,048 characters, as sent), by
+  ``contains`` only.
+- ``file_name``: the last segment of an S3 request's object key, or the file name of an FTP
+  download or upload.
 - ``ipv4`` and ``ipv6``: a source address, exactly.
 - ``rdns``: the source's forward-confirmed reverse-DNS name (``agents.rdns``), exactly or by
   ``suffix`` on a label boundary.
@@ -27,7 +31,7 @@ other is ``tool``.
 
 Matching is plain string comparison in linear time over values that are already capped:
 no regular expression is built from a data file. Client values and host names compare
-without regard to case; paths and queries compare exactly.
+without regard to case; paths, queries, bodies and file names compare exactly.
 
 A match is reported on the record (``indicator_matches``) and nowhere else: it never
 changes the record's judgement, high-signal counts, blocklist reasons or exports.
@@ -65,7 +69,9 @@ HOST_MAX = 253
 Confidence = Literal["low", "medium", "high"]
 CONFIDENCE_RANK = {"low": 0, "medium": 1, "high": 2}
 IndicatorType = Literal["user_agent", "sip_user_agent", "ssh_client", "client", "path",
-                        "query", "ipv4", "ipv6", "rdns"]
+                        "query", "body", "file_name", "ipv4", "ipv6", "rdns"]
+# Types compared exactly (with case): request text and file names.
+EXACT_CASE_TYPES = ("path", "query", "body", "file_name")
 IndicatorClass = Literal["framework", "tool", "research"]
 # Services whose trap logs a client value that only the ``client`` type matches.
 ClientProtocol = Literal["ftp", "telnet", "postgres", "mysql", "redis", "smtp", "mssql", "mllp"]
@@ -146,6 +152,8 @@ class Indicator(Classed):
             raise ValueError("protocol is given exactly when type is client")
         if self.match == "suffix" and self.type != "rdns":
             raise ValueError("suffix matching is only for rdns")
+        if self.type == "body" and self.match != "contains":
+            raise ValueError("a body indicator matches only by contains")
         if self.type == "rdns":
             if self.match not in ("exact", "suffix"):
                 raise ValueError("an rdns indicator matches exactly or by suffix")
@@ -186,7 +194,7 @@ class IndicatorMatch(Classed):
 
 
 def _hit(ind: Indicator, value: str) -> bool:
-    if ind.type in ("path", "query"):
+    if ind.type in EXACT_CASE_TYPES:
         want = ind.value
     else:
         value, want = value.casefold(), ind.value.casefold()
@@ -225,12 +233,14 @@ class IndicatorSet:
         self.by_id = {e.id: e for e in self.entries}
 
     def match(self, clients: Counter, requests: Iterable, addresses: Iterable[str] = (),
-              protocol: Optional[str] = None, names: Iterable[str] = ()
-              ) -> list[IndicatorMatch]:
+              protocol: Optional[str] = None, names: Iterable[str] = (),
+              files: Optional[Counter] = None) -> list[IndicatorMatch]:
         """Matches over a campaign's full client counter (compared only with the entries
-        for its ``protocol``), its requests (``HttpRequest``), its source addresses and its
-        source's confirmed host names, strongest first."""
+        for its ``protocol``), its requests (``HttpRequest``), its source addresses, its
+        source's confirmed host names and its file name counter (S3 object key segments and
+        FTP file names), strongest first."""
         requests = list(requests)
+        files = files if files is not None else Counter()
         canon = {c for c in (_canonical_ip(a) for a in addresses) if c}
         hosts = {h for h in (host_name(n) for n in names) if h}
         counts: Counter = Counter()
@@ -246,6 +256,10 @@ class IndicatorSet:
                 n = sum(1 for r in requests if _hit(ind, r.path))
             elif ind.type == "query":
                 n = sum(1 for r in requests if r.query and _hit(ind, r.target))
+            elif ind.type == "body":
+                n = sum(1 for r in requests if getattr(r, "body", "") and _hit(ind, r.body))
+            elif ind.type == "file_name":
+                n = sum(k for v, k in files.items() if isinstance(v, str) and _hit(ind, v))
             elif _canonical_ip(ind.value) in canon:
                 n = 1
             if n:
