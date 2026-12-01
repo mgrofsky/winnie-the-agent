@@ -189,6 +189,30 @@ def test_a_path_in_a_query_value_and_an_encoded_path_count():
     assert [b.count for b in SHIPPED.evaluate(reqs) if b.id == RULE_ID] == [5]
 
 
+def test_one_request_counts_every_kind_it_names_once():
+    def count(reqs):
+        return [b.count for b in SHIPPED.evaluate(reqs) if b.id == RULE_ID]
+
+    # Path and query value name two kinds; the encoded and plain path name one kind once.
+    two = req(0, "/.env", "file=/.aws/credentials")
+    assert count([two, req(1, "/.git-credentials"), req(2, "/web.config"),
+                  req(3, "/.kube/config")]) == [5]
+    assert count([req(0, "/.env", "file=/.env&f2=%2e%65nv"), req(1, "/.git-credentials"),
+                  req(2, "/web.config"), req(3, "/.kube/config")]) == []
+    many = req(0, "/.env", "&".join(f"f{i}=/{p}" for i, p in enumerate(
+        [".aws/credentials", ".git-credentials", "web.config", ".kube/config"])))
+    found = [b for b in SHIPPED.evaluate([many]) if b.id == RULE_ID]
+    assert [(b.count, b.first_seq, b.last_seq) for b in found] == [(5, 0, 0)]
+
+
+def test_one_command_line_counts_every_kind_it_names():
+    rs = ruleset()
+    assert rs.evaluate_shell(lines("cat /etc/shadow ~/.ssh/id_rsa", "cat .env"))[0].count == 3
+    assert rs.evaluate_shell(lines("cat /etc/shadow ~/.ssh/id_rsa ~/.ssh/id_ed25519")) == []
+    assert SHIPPED.evaluate_shell(lines(
+        "cat /etc/shadow ~/.aws/credentials; base64 /root/.kube/config"))[0].count == 3
+
+
 def test_http_kinds_outside_the_window_do_not_count():
     reqs = [req(i, p, seconds=i * 151) for i, p in enumerate(FIVE)]      # 604 s first to last
     assert [b for b in SHIPPED.evaluate(reqs) if b.id == RULE_ID] == []

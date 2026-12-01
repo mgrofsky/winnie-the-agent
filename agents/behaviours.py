@@ -733,14 +733,11 @@ def request_tokens(r) -> list[str]:
 
 def _secret_files(rule: SecretFiles, reqs: list):
     """The HTTP form: the kinds named by the request paths and query values inside a window,
-    when they reach ``http_min_kinds``."""
+    when they reach ``http_min_kinds``. A request counts each kind its texts name once."""
     items = []
     for r in reqs:
-        for token in request_tokens(r):
-            kind = rule.kind_of(token)
-            if kind:
-                items.append((r.ts, kind, r))
-                break
+        for kind in sorted({k for k in map(rule.kind_of, request_tokens(r)) if k}):
+            items.append((r.ts, kind, r))
     best = _most_kinds(rule.window_seconds, items)
     return best if best and best[0] >= rule.http_min_kinds else None
 
