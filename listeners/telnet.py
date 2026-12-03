@@ -62,6 +62,8 @@ class TelnetReader:
             if b in (0x0A, 0x00) and self.last_cr:
                 self.last_cr = False
                 continue
+            if b == 0x00:       # NUL is padding on the wire, never part of a line
+                continue
             self.last_cr = b == 0x0D
             if b in (0x0D, 0x0A):
                 self.lines.append(bytes(self.buf))
