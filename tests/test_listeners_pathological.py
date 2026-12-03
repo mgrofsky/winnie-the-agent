@@ -58,7 +58,8 @@ CASES = {
                             _line(b"EVAL \"", b"return KEYS[" * 300 + b"\" 0"),
                             _line(b"ZADD k ", b"1 a " * 900)]
                   + repeats("*?[]\\\r", 70_000)),
-    "telnet": dict(payloads=[b"\xff\xfb" * 35_000, b"\xff\xfa" * 35_000, b"\xff" * 70_000]),
+    "telnet": dict(payloads=[b"\xff\xfb" * 35_000, b"\xff\xfa" * 35_000, b"\xff" * 70_000,
+                             b"\x00" * 70_000, b"a\x00" * 35_000, b"\r\x00" * 35_000]),
     "http": dict(probe_request=b"GET / HTTP/1.1\r\nHost: x\r\n\r\n",
                  payloads=[_line(b"GET /", b"%" * 4000 + b" HTTP/1.1"),
                            b"GET / HTTP/1.1\r\nX: " + b"," * 8000 + b"\r\n\r\n",

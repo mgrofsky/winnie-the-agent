@@ -223,6 +223,25 @@ async def test_telnet_iot_botnet_opener_gets_what_it_expects(telnet_server):
     assert cmds[4]["data"]["response"].startswith("ECCHI: applet not found")
 
 
+async def test_telnet_nul_bytes_from_a_bot_are_dropped_from_lines(telnet_server):
+    """A loader that sends its C string terminators: the name, the password and each
+    command arrive without them, so the applet probe gets its answer."""
+    writer, reader, w = await telnet_server(accept="all")
+    await login(reader, w, b"root\x00", b"vizxv\x00")
+    await read_until(reader, b"root@srv01:~# ")
+    w.write(b"sh\x00\r\n")
+    assert await read_until(reader, b"root@srv01:~# ") == b"root@srv01:~# "
+    w.write(b"/bin/busybox UNSTABLE\x00\r\n")
+    assert await read_until(reader, b"root@srv01:~# ") == \
+        b"UNSTABLE: applet not found\r\nroot@srv01:~# "
+    w.write(b"\x00/bin/busybox ECCHI\r\x00")
+    assert await read_until(reader, b"root@srv01:~# ") == \
+        b"ECCHI: applet not found\r\nroot@srv01:~# "
+    assert events(writer, "auth_attempt")[0]["username"] == "root"
+    assert [c["data"]["input"] for c in events(writer, "command")] == [
+        "sh", "/bin/busybox UNSTABLE", "/bin/busybox ECCHI"]
+
+
 async def test_telnet_persona_answers_host_facts_without_the_model(telnet_server):
     fake = FakeHistory({"": "root@srv01:~# ", "logout": "YYY-END-OF-SESSION-YYY"})
     writer, reader, w = await telnet_server(persona=fake, accept="all")
