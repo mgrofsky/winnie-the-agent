@@ -688,10 +688,13 @@ class FeedsSettings:
 class FeedMatcher:
     """The feeds that hold a record's source, for triage: one ``FeedReader`` on the store,
     opened once and reused, and the networks no match may name (``[respond] never_act_on``
-    and the sensor's own address). Reads the store file only. Never raises."""
+    and the sensor's own address). With ``only``, the ids of the feeds that may match (the
+    feeds that are on); a feed still in the store after it was turned off does not match.
+    Reads the store file only. Never raises."""
 
-    def __init__(self, store, exclude=()) -> None:
+    def __init__(self, store, exclude=(), only=None) -> None:
         self.reader = feedstore.FeedReader(store)
+        self.only = None if only is None else frozenset(only)
         nets = []
         for item in exclude or ():
             try:
@@ -712,17 +715,21 @@ class FeedMatcher:
             if any(net.version == n.version and net.overlaps(n) for n in self.exclude):
                 return []
             return self.reader.lookup_address(str(net.network_address), now=now,
-                                              exclude=self.exclude)
+                                              exclude=self.exclude, only=self.only)
         except Exception:  # noqa: BLE001 - never raises into triage
             return []
 
 
 def matcher(settings: FeedsSettings, exclude=()) -> Optional[FeedMatcher]:
     """The matcher for a triage run, or None when ``[feeds] enabled`` is off or the store
-    file does not exist yet (nothing is looked up for any record)."""
+    file does not exist yet (nothing is looked up for any record). Only the feeds that are
+    on in the catalog and the operator file match. Raises ``CatalogError`` or
+    ``OperatorError`` when those cannot be read."""
     if not settings.enabled or not settings.store.is_file():
         return None
-    return FeedMatcher(settings.store, exclude)
+    active, _unknown = load_feeds(settings)
+    return FeedMatcher(settings.store, exclude,
+                       only=[f.feed.id for f in active if f.enabled])
 
 
 def _caps(feed: FeedDef, settings: FeedsSettings) -> tuple[int, int]:

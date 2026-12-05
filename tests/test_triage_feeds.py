@@ -54,6 +54,28 @@ def add_feed(store, feed_id="test-drop", name="Test drop list", nets=("198.51.10
                            [ipaddress.ip_network(n) for n in nets])
 
 
+CATALOG_ENTRY = """
+[[feed]]
+id = "%s"
+name = "Test list %s"
+url = "https://feeds.example.com/%s.txt"
+format = "lines"
+kind = "address"
+interval_minutes = 120
+needs_key = false
+terms_url = "https://feeds.example.com/terms"
+expires_hours = 48
+"""
+
+
+def feeds_on(catalog, operator_file, on=("test-drop",), known=("test-drop", "second")):
+    """A catalog holding ``known`` and an operator file that turns ``on`` on."""
+    catalog.parent.mkdir(parents=True, exist_ok=True)
+    operator_file.parent.mkdir(parents=True, exist_ok=True)
+    catalog.write_text("".join(CATALOG_ENTRY % (i, i, i) for i in known))
+    operator_file.write_text("".join(f"[catalog.{i}]\nenabled = true\n" for i in on))
+
+
 def redis_takeover(ip=SRC):
     """A campaign that triage judges malicious without a model: a fake login and a
     high-signal Redis command."""
@@ -120,6 +142,7 @@ def test_feeds_off_and_a_missing_store_cost_nothing(tmp_path):
                              operator_file=tmp_path / "f.toml", enabled=True)
     assert feeds.matcher(on) is None                        # no store yet
     add_feed(store)
+    feeds_on(on.catalog, on.operator_file)
     assert feeds.matcher(off) is None
     assert isinstance(feeds.matcher(on), feeds.FeedMatcher)
     # A store that goes away answers with no matches.
@@ -243,10 +266,12 @@ def test_the_digest_lists_the_match(tmp_path):
 
 # ---- the command line ----------------------------------------------------------------------
 
-def _cli_triage(tmp_path, config: str, events) -> list[TriageRecord]:
+def _cli_triage(tmp_path, config: str, events, on=("test-drop",)) -> list[TriageRecord]:
     from agents.__main__ import run as cli_run
 
     tmp_path.mkdir(parents=True, exist_ok=True)
+    feeds_on(tmp_path / "detections" / "feeds" / "catalog.toml",
+             tmp_path / "state" / "feeds.toml", on)
     log = write_log(tmp_path / "events.jsonl", events)
     store = tmp_path / "feeds.sqlite"
     if not store.exists():
@@ -270,6 +295,31 @@ def test_cli_triage_matches_and_leaves_out_never_act_on_and_the_sensor(tmp_path)
         redis_takeover(SRC) + redis_takeover(OTHER) + redis_takeover(third))
     found = {r.src_ip: [m.feed_id for m in r.feed_matches] for r in records}
     assert found == {SRC: ["test-drop"], OTHER: [], third: []}
+
+
+def test_a_feed_turned_off_stops_matching_while_its_entries_are_still_stored(tmp_path):
+    """The store keeps a feed's entries until the next fetch removes them; triage matches
+    only the feeds that are on, and the cap counts only those."""
+    store = tmp_path / "feeds.sqlite"
+    add_feed(store, "test-drop", nets=(f"{SRC}/32",))
+    add_feed(store, "second", nets=("198.51.100.0/24",))
+    settings = feeds.FeedsSettings(catalog=tmp_path / "c.toml", store=store,
+                                   operator_file=tmp_path / "f.toml", enabled=True)
+    feeds_on(settings.catalog, settings.operator_file, on=("test-drop", "second"))
+    assert [m.feed_id for m in feeds.matcher(settings)(SRC)] == ["test-drop", "second"]
+    feeds_on(settings.catalog, settings.operator_file, on=("second",))
+    assert [m.feed_id for m in feeds.matcher(settings)(SRC)] == ["second"]
+    feeds_on(settings.catalog, settings.operator_file, on=())
+    assert feeds.matcher(settings)(SRC) == []
+    # Ten stored feeds hold the source and only the last two are on: both still match.
+    for i in range(10):
+        add_feed(store, f"f{i:02d}", nets=(f"{SRC}/32",))
+    known = tuple(f"f{i:02d}" for i in range(10))
+    feeds_on(settings.catalog, settings.operator_file, on=known[-2:], known=known)
+    assert [m.feed_id for m in feeds.matcher(settings)(SRC)] == ["f08", "f09"]
+    records = _cli_triage(tmp_path / "cli", "[feeds]\nenabled = true\nstore = STORE\n",
+                          redis_takeover(), on=())
+    assert [r.feed_matches for r in records] == [[]]
 
 
 def test_cli_triage_with_feeds_off_or_a_bad_never_act_on_looks_nothing_up(tmp_path):
