@@ -744,6 +744,26 @@ stale_hours = 48
 # firewall lets this process reach (deploy/aws/host/sensor-egress.sh).
 #addresses_file = /egress/otx-addresses
 
+# MalwareBazaar lookups of captured uploads (off by default; python -m agents ship, also
+# run-all; python -m agents bazaar lookup [--force] [<sha256>] or status). The process with
+# egress asks mb-api.abuse.ch (fixed in code) about the SHA-256 of each upload the quarantine
+# kept whole, newest first, and keeps the answers in bazaar.json in the state directory.
+# Triage shows the family, first-seen date and file type on the file's row
+# (files[].family, first_seen, file_type), and the console lists each family as a signal.
+# Uploads from never_act_on networks or the sensor's own address are not looked up. A
+# MalwareBazaar key is needed, sent only in the Auth-Key header.
+#[connector.malwarebazaar]
+#enabled = false
+# The API key: an environment variable name or a file (one line), not both.
+#secret_env = WINNIE_MALWAREBAZAAR_KEY
+#secret_file = /run/malwarebazaar-key
+# Lookups per run and per UTC day.
+#max_per_run = 20
+#max_per_day = 200
+# Days before a hash, found or not, is asked about again.
+#recheck_days = 7
+#timeout_seconds = 15
+
 # STIX 2.1 bundle in a local file (off by default): python -m agents stix, and run-all when
 # enabled. Nothing is sent anywhere and no credential is used. Observed-data for proven
 # source addresses and stored files; indicators only for sources and file hashes that pass

@@ -514,6 +514,16 @@ class SeqEntry(Strict):
 
 FILES_KEPT = 100                 # file writes and deletes a record keeps, in log order
 FILE_FEED_MATCHES_MAX = 4        # hash feed matches kept per file
+# What a MalwareBazaar lookup (``agents.bazaar``) may say about a captured upload: plain
+# words only, so a family name never carries markup or control characters.
+MALWARE_FAMILY_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9 ._()+/-]{0,63}$"
+MALWARE_FIRST_SEEN_PATTERN = r"^\d{4}-\d{2}-\d{2}$"
+MALWARE_FILE_TYPE_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,31}$"
+MALWARE_TAG_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9 ._+-]{0,31}$"
+
+
+def _or_empty(pattern: str) -> str:
+    return "^(" + pattern[1:-1] + ")?$"
 
 
 class FileEntry(Strict):
@@ -521,8 +531,9 @@ class FileEntry(Strict):
     ``name`` is attacker text; ``sha256`` is the captured upload's SHA-256, empty when the
     bytes were not kept whole in the quarantine. ``feed_matches`` are the enabled hash feeds
     that held that SHA-256 when the record was written (``FeedMatchInfo`` of kind ``hash``
-    naming this file's hash); empty, and left out of the stored record, without one. Shown
-    only."""
+    naming this file's hash); empty, and left out of the stored record, without one.
+    ``family``, ``first_seen`` (a date) and ``file_type`` are what MalwareBazaar said about
+    the hash (``agents.bazaar``), each empty and left out when it said nothing. Shown only."""
     at: str = Field(max_length=40)
     op: Literal["write", "delete"]
     name: str = Field(max_length=MAX_FILE_OP_NAME)
@@ -532,11 +543,19 @@ class FileEntry(Strict):
     sha256: str = Field(default="", pattern=r"^([0-9a-f]{64})?$")
     feed_matches: list[FeedMatchInfo] = Field(default_factory=list,
                                               max_length=FILE_FEED_MATCHES_MAX)
+    family: str = Field(default="", max_length=64, pattern=_or_empty(MALWARE_FAMILY_PATTERN))
+    first_seen: str = Field(default="", pattern=_or_empty(MALWARE_FIRST_SEEN_PATTERN))
+    file_type: str = Field(default="", max_length=32,
+                           pattern=_or_empty(MALWARE_FILE_TYPE_PATTERN))
 
     @model_validator(mode="after")
     def _matches_name_this_hash(self) -> "FileEntry":
         if any(m.kind != "hash" or m.value != self.sha256 for m in self.feed_matches):
             raise ValueError("a file's feed match must be a hash match of the file's SHA-256")
+        if (self.family or self.first_seen or self.file_type) and not self.sha256:
+            raise ValueError("a MalwareBazaar answer needs the file's SHA-256")
+        if self.first_seen:
+            datetime.date.fromisoformat(self.first_seen)
         return self
 
 
@@ -1717,7 +1736,8 @@ def write_record(record: TriageRecord, reports_dir: Path) -> Path:
 def file_entry_unset(f: FileEntry) -> set[str]:
     """The optional keys of a file entry that are empty, which are left out when it is
     written or served."""
-    return {"feed_matches"} if not f.feed_matches else set()
+    return {k for k in ("feed_matches", "family", "first_seen", "file_type")
+            if not getattr(f, k)}
 
 
 GeoLookupFn = Callable[[str], Optional[GeoInfo]]
@@ -1832,6 +1852,43 @@ def _file_feed_matches(files: list[FileEntry],
         return None
     return [f.model_copy(update={"feed_matches": found[f.sha256]})
             if not f.feed_matches and found.get(f.sha256) else f for f in files]
+
+
+BazaarLookupFn = Callable[[str], Optional[dict]]
+_BAZAAR_KEYS = ("family", "first_seen", "file_type")
+
+
+def with_bazaar(record: TriageRecord, bazaar: Optional[BazaarLookupFn]) -> TriageRecord:
+    """``record`` with each captured upload's MalwareBazaar answer (``family``,
+    ``first_seen``, ``file_type``) from ``bazaar`` (``agents.bazaar.BazaarReader``, a read of
+    the local answer file, no network call). Each distinct SHA-256 is asked once, at most
+    ``FILES_KEPT`` per record; an entry that already has an answer keeps it, and an answer
+    that does not validate is left out. Only the file entries change. Never raises."""
+    if bazaar is None or not record.files:
+        return record
+    found: dict[str, dict] = {}
+    for f in record.files:
+        if not f.sha256 or any(getattr(f, k) for k in _BAZAAR_KEYS) or f.sha256 in found:
+            continue
+        if len(found) >= FILES_KEPT:
+            break
+        try:
+            info = bazaar(f.sha256)
+        except Exception:  # noqa: BLE001 - the reader promises not to raise; belt and braces
+            info = None
+        found[f.sha256] = {k: info[k] for k in _BAZAAR_KEYS
+                           if isinstance(info, dict) and isinstance(info.get(k), str)}
+    files, changed = [], False
+    for f in record.files:
+        extra = found.get(f.sha256) if not any(getattr(f, k) for k in _BAZAAR_KEYS) else None
+        if extra:
+            try:
+                f = FileEntry.model_validate({**f.model_dump(), **extra})
+                changed = True
+            except (ValidationError, ValueError, TypeError):
+                pass
+        files.append(f)
+    return record.model_copy(update={"files": files}) if changed else record
 
 
 def with_findings(record: TriageRecord, indicators: list[IndicatorMatch],
@@ -2090,7 +2147,8 @@ def run_triage(log_path: os.PathLike | str, reports_dir: os.PathLike | str, llm:
                ledger: Optional[chain.Ledger] = None,
                rdns: Optional[PtrLookup] = None,
                record_events: Optional[dict] = None,
-               feeds: Optional[FeedLookupFn] = None) -> dict:
+               feeds: Optional[FeedLookupFn] = None,
+               bazaar: Optional[BazaarLookupFn] = None) -> dict:
     """Triage what finished since the last run.
 
     The cursor is saved after every item, so a crash or provider outage loses nothing.
@@ -2101,7 +2159,9 @@ def run_triage(log_path: os.PathLike | str, reports_dir: os.PathLike | str, llm:
     older than ``retention_days`` are removed at the end of the run. With ``geo`` (an
     ``agents.enrich.GeoLookup``), each record stores where its source address was; with
     ``shodan`` (``agents.internetdb.InternetDbReader.info``), what InternetDB knew about it;
-    with ``feeds`` (``agents.feeds.FeedMatcher``), the enabled threat feeds that held it.
+    with ``feeds`` (``agents.feeds.FeedMatcher``), the enabled threat feeds that held it
+    and its captured uploads' hashes; with ``bazaar`` (``agents.bazaar.BazaarReader``), what
+    MalwareBazaar said about those hashes.
     With ``indicators`` and ``rules``, each campaign record lists the indicator entries
     and behaviour rules it matched (``campaign_findings``). With ``analyses_store`` and a
     model, a session or campaign whose command sequence has a stored analysis gets it with
@@ -2258,8 +2318,8 @@ def run_triage(log_path: os.PathLike | str, reports_dir: os.PathLike | str, llm:
         if on_record is not None:
             on_record(record)
         if not dry_run:
-            write_record(with_feeds(with_rdns(with_shodan(
-                with_geo(_attribute(record, ht_sources), geo), shodan), name), feeds),
+            write_record(with_bazaar(with_feeds(with_rdns(with_shodan(
+                with_geo(_attribute(record, ht_sources), geo), shodan), name), feeds), bazaar),
                 reports_dir)
             for cid in member_ids:
                 cursor.mark(cid, c.last_offset)

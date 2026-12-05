@@ -509,6 +509,7 @@ that held its source when it was written:
 |---|---|---|
 | `feed_matches` | the enabled feeds in the local feed store (`agents/feedstore.py`) whose entries held the source address, or for an IPv6 campaign its /64, most specific entry first: `feed_id`, `feed_name`, `kind`, `value` (the matched network in CIDR form) and `feed_date` (when the feed was fetched, UTC) | 8; names of 120 characters |
 | `files[].feed_matches` | on a file entry with a `sha256`: the enabled hash feeds that held that SHA-256, by feed id, in the same shape with `kind` `hash` and `value` the file's SHA-256. Each distinct hash is looked up once per record | 4 per file |
+| `files[].family`, `first_seen`, `file_type` | with `[connector.malwarebazaar]`, on a file entry with a `sha256`: what MalwareBazaar said about it when the record was written (`agents/bazaar.py`, read from `<state dir>/bazaar.json`): the malware family, the date it first saw the file and the file type, each left out when it said nothing | family 64, file type 32 characters |
 
 The lookup reads the store file only. A feed past its expiry does not match, and no address
 match names a `[respond] never_act_on` network or the sensor's own address (`[listeners]
@@ -518,6 +519,13 @@ Records Signals filter, whether it held the source or a captured upload's hash; 
 page's Files table names the hash feeds beside each matched hash. They never feed `judgement`, blocklists, playbooks, OTX, STIX or
 sightings. The keys are written only when there is a match, so other records and file entries
 are stored as before.
+
+The MalwareBazaar answer on a file entry is the same: shown on the record page's Files row
+and as a signal per family (`malware.<family in lower case, dashes for other characters>`,
+grouped with the feeds), and never used for any decision. The lookup itself runs in the
+exchange stage of `ship` and `run-all`, in the process with egress (see
+[operations.md](operations.md#malwarebazaar-lookups)); triage only reads its answer file, so
+a file shows an answer on records written after the answer arrived.
 
 The `service_chain` and `client_mix` rules read `<state dir>/chain_ledger.json`, which
 triage updates from every line it reads and saves before its cursor moves: per source and

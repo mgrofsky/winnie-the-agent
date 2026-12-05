@@ -1884,7 +1884,7 @@
     // An active filter keeps its option even when nothing matches it now.
     if (f.framework) sig.add("framework", f.framework, f.framework, 0, "chip-fw", "Frameworks");
     if (f.technique) sig.add("technique", f.technique, f.technique, 0, "", "Techniques");
-    if (f.signal) sig.add("signal", f.signal, f.signal, 0, "", f.signal.startsWith("feed.") ? "Feeds" : "Behaviours and indicators");
+    if (f.signal) sig.add("signal", f.signal, f.signal, 0, "", f.signal.startsWith("feed.") || f.signal.startsWith("malware.") ? "Feeds" : "Behaviours and indicators");
     drawFilterBar(bar, [
       { key: "identity", name: "What this is", opts: ids.opts },
       { key: "net", name: "Network", opts: nets.opts },
@@ -2436,7 +2436,8 @@
   // The files and objects a campaign's source wrote or deleted, in log order. Names are
   // attacker text, set as text. A captured upload's SHA-256 shows as its first 12
   // characters with the full value in the title; a value of any other shape shows "-".
-  // The threat feeds that held the hash are named beside it, as text.
+  // The threat feeds that held the hash, and the malware family MalwareBazaar knew it as,
+  // are named beside it, as text.
   function fileOps(rows) {
     // A record keeps at most FILES_KEPT (100) entries; a full list may have had more.
     const s = section("Files (" + (rows.length >= 100 ? "first " : "") + num(rows.length) + ")", { flush: true });
@@ -2453,12 +2454,23 @@
         .filter((m) => m.kind === "hash" && str(m.value) === str(f.sha256))
         .map((m) => str(m.feed_name)).filter(Boolean))]
       : [];
+    // MalwareBazaar's answer: the family, when it first saw the file and the file type.
+    const malware = (f) => {
+      if (!isHash(f.sha256)) return [];
+      const family = str(f.family), seen = str(f.first_seen), type = str(f.file_type);
+      if (!family && !seen && !type) return [];
+      const detail = [seen ? "first seen " + seen : "", type ? "type " + type : ""].filter(Boolean).join(", ");
+      return [el("span", { cls: "muted", text: " · MalwareBazaar: " }),
+        el("strong", { cls: "wrap", text: family || "known", attrs: { title: "MalwareBazaar" + (family ? " family " + family : "") + (detail ? ", " + detail : "") } }),
+        detail ? el("span", { cls: "faint", text: " (" + detail + ")" }) : ""];
+    };
     const hashCell = (f) => {
       const names = feedNames(f);
-      if (!names.length) return hash(f.sha256);
-      return el("span", "wrap", hash(f.sha256),
-        el("span", { cls: "muted", text: " · in feed: " }),
-        el("strong", { cls: "wrap", text: names.join(", "), attrs: { "aria-label": "Hash feed matches: " + names.join(", ") } }));
+      const known = malware(f);
+      if (!names.length && !known.length) return hash(f.sha256);
+      return el("span", "wrap", hash(f.sha256), ...known,
+        ...(names.length ? [el("span", { cls: "muted", text: " · in feed: " }),
+          el("strong", { cls: "wrap", text: names.join(", "), attrs: { "aria-label": "Hash feed matches: " + names.join(", ") } })] : []));
     };
     s.body.append(table([
       { label: "Time" }, { label: "Action" }, { label: "Name" }, { label: "Bytes", num: true },

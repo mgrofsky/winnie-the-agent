@@ -80,6 +80,42 @@ def test_a_hash_feed_match_shows_its_feed_name_beside_the_hash(signed_in, lab):
     assert seen.problems() == []
 
 
+def test_a_malwarebazaar_family_shows_beside_the_hash_with_the_feed_name(signed_in, lab):
+    from agents.feedstore import FeedMatch
+    from agents.triage import FileEntry, with_bazaar, with_feeds, write_record
+
+    page, seen = signed_in
+    rid = "campaign-ftp-198.51.100.95-family"
+
+    class Matcher:
+        def __call__(self, src):
+            return []
+
+        def lookup_hash(self, sha):
+            return [FeedMatch("example-hashes", "Example hash list", "hash", SHA,
+                              "2026-12-03T06:00:00Z")]
+
+    answer = {"family": "Examplebot (v2)", "first_seen": "2026-11-30", "file_type": "elf"}
+    record = with_feeds(_record(rid, "campaign", "ftp", "198.51.100.95", lab.tree.now,
+                                "SUSPICIOUS",
+                                files=[FileEntry(at="2026-11-01T12:00:00+00:00", op="write",
+                                                 name="/up/a.bin", size=40, service="ftp",
+                                                 sha256=SHA)]), Matcher())
+    write_record(with_bazaar(record, lambda sha: answer), lab.tree.reports)
+    page.goto(f"{lab.base_url}/#/records/{rid}")
+    page.wait_for_load_state("networkidle")
+    files = page.locator("section.section", has=page.get_by_role("heading", name="Files (1)"))
+    cell = files.locator("tbody tr").nth(0).locator("td").last
+    expect(cell).to_contain_text(SHA[:12] + "…")
+    expect(cell).to_contain_text("MalwareBazaar: Examplebot (v2) (first seen 2026-11-30, "
+                                 "type elf)")
+    expect(cell).to_contain_text("in feed: Example hash list")
+    expect(cell.get_by_text("Examplebot (v2)", exact=True)).to_have_attribute(
+        "title", "MalwareBazaar family Examplebot (v2), first seen 2026-11-30, type elf")
+    assert_nothing_injected(page)
+    assert seen.problems() == []
+
+
 def test_a_record_without_files_has_no_files_section(signed_in, lab):
     from agents.triage import write_record
 

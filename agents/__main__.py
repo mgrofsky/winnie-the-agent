@@ -1,5 +1,5 @@
 """CLI: python -m agents {triage,respond,digest,tune,detect,ship,run-all,queue,approve,reject,unblock,
-enforce,playbooks,ui,stix,learned,analyses,behaviours,netclass,wordlists,feeds}.
+enforce,playbooks,ui,stix,learned,analyses,behaviours,netclass,wordlists,feeds,bazaar}.
 
 Directories:
 - ``--data-dir``: the front-ends' data directory (log, sensor seed). Only read here, except
@@ -28,6 +28,11 @@ process with ``submit = true`` (on AWS the exporter) adds them to the day's OTX 
 ``feeds fetch [--force] [<id>]`` fetches the enabled threat feeds that are due (``--force``:
 all of them, or the one named) into the feed store; ``feeds status`` shows each feed's
 state; ``feeds test <id>`` fetches and parses one feed without saving it (``agents.feeds``).
+
+``bazaar lookup [--force] [<sha256>]`` asks MalwareBazaar about the captured uploads' hashes
+that are due (``--force``: also those that are not; or the one named) and ``bazaar status``
+shows the answers kept (``agents.bazaar``, ``[connector.malwarebazaar]``). ``ship`` and
+``run-all`` run the lookup when it is enabled.
 
 ``enforce <address>`` moves one tracked blocklist entry to enforced (``[respond]
 track_before_enforce``).
@@ -398,6 +403,28 @@ def _feeds(cp: ConfigParser, args, state: Path, detections: Path, transport=None
                          dry_run=args.dry_run, transport=transport, resolver=resolver)
 
 
+def _bazaar(cp: ConfigParser, args, state: Path, base, networks, transport=None,
+            resolver=None) -> dict:
+    """``bazaar lookup|status``: see ``agents.bazaar.command``. ``networks`` is a callable
+    giving the networks whose uploads are never looked up; it may raise ValueError."""
+    from agents import bazaar, otx
+
+    try:
+        settings = bazaar.BazaarSettings.from_config(cp)
+    except bazaar.ConfigError as exc:
+        return {"error": f"[{bazaar.SECTION}]: {str(exc)[:200]}"}
+    excluded: list = []
+    if args.target == "lookup" and settings.enabled:
+        try:
+            excluded = networks() + otx.own_networks(cp)
+        except ValueError as exc:
+            return {"error": f"[respond]: {str(exc)[:160]}; nothing looked up"}
+    return bazaar.command(settings, args.target, args.item, state,
+                          otx.quarantine_dir(cp, base, args.data_dir), otx.max_file_bytes(cp),
+                          excluded, force=args.force, dry_run=args.dry_run,
+                          transport=transport, resolver=resolver)
+
+
 def _analyses_store(cp: ConfigParser, state: Path, llm):
     """The stored-analyses store for a triage run, or None (reuse off, no model, or a bad
     setting, which is logged)."""
@@ -440,14 +467,17 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
                                             "ship", "run-all", "queue", "approve", "reject", "unblock",
                                             "enforce", "playbooks", "ui", "stix", "learned",
                                             "analyses", "behaviours", "netclass",
-                                            "wordlists", "feeds"])
+                                            "wordlists", "feeds", "bazaar"])
     parser.add_argument("target", nargs="?", help="approval id for approve / reject; address "
                                                   "or network for unblock; address for "
                                                   "enforce; fetch or verify for wordlists; "
-                                                  "fetch, status or test for feeds")
-    parser.add_argument("item", nargs="?", help="feeds fetch / test: the feed id")
+                                                  "fetch, status or test for feeds; lookup "
+                                                  "or status for bazaar")
+    parser.add_argument("item", nargs="?", help="feeds fetch / test: the feed id; bazaar "
+                                                "lookup: one SHA-256")
     parser.add_argument("--force", action="store_true",
-                        help="feeds fetch: fetch even when a feed is not due")
+                        help="feeds fetch: fetch even when a feed is not due; bazaar lookup: "
+                             "look up even what is not due")
     parser.add_argument("--log", help="honeypot JSON-lines log (default: [honeypot] log_file)")
     parser.add_argument("--config", help="path to SSH/config.ini (read only)")
     parser.add_argument("--dry-run", action="store_true", help="print what would change, write nothing")
@@ -506,9 +536,9 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
     # Intermixed: a flag between or before the positionals ("feeds fetch --force <id>")
     # still leaves every positional its value.
     args = parser.parse_intermixed_args(argv)
-    # The second positional and --force belong to feeds only; any other command refuses
-    # them as an unrecognized argument, as it always has.
-    if args.command != "feeds":
+    # The second positional and --force belong to feeds and bazaar only; any other command
+    # refuses them as an unrecognized argument, as it always has.
+    if args.command not in ("feeds", "bazaar"):
         stray = ([args.item] if args.item is not None else []) + \
             (["--force"] if args.force else [])
         if stray:
@@ -578,6 +608,9 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
         return results
     if args.command == "feeds":
         results["feeds"] = _feeds(cp, args, state, detections)
+        return results
+    if args.command == "bazaar":
+        results["bazaar"] = _bazaar(cp, args, state, base, lambda: _settings().networks())
         return results
     if args.command == "netclass":
         results["netclass"] = _netclass(cp, validate=args.validate)
@@ -718,6 +751,33 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
         _internetdb_stage()
         _otx_stage()
         _feeds_stage()
+        _bazaar_stage()
+
+    def _bazaar_stage() -> None:
+        """MalwareBazaar lookups of the captured uploads' hashes. Off unless
+        ``[connector.malwarebazaar]`` is enabled; a failure never stops a run."""
+        from agents import bazaar, otx
+
+        try:
+            settings = bazaar.BazaarSettings.from_config(cp)
+            if not settings.enabled:
+                return
+            try:
+                networks = _settings().networks() + otx.own_networks(cp)
+            except ValueError as exc:
+                results["bazaar"] = {"error": f"[respond]: {str(exc)[:160]}; no lookups"}
+                log.error("bazaar: %s", results["bazaar"]["error"])
+                return
+            results["bazaar"] = bazaar.run(settings, state,
+                                           otx.quarantine_dir(cp, base, args.data_dir),
+                                           otx.max_file_bytes(cp), networks,
+                                           dry_run=args.dry_run)
+        except bazaar.ConfigError as exc:
+            results["bazaar"] = {"error": f"[{bazaar.SECTION}]: {exc}"}
+            log.error("%s", results["bazaar"]["error"])
+        except Exception as exc:  # noqa: BLE001 - the type only; a lookup never stops a run
+            results["bazaar"] = {"error": f"MalwareBazaar lookup failed ({type(exc).__name__})"}
+            log.error("%s", results["bazaar"]["error"])
 
     def _feeds_stage() -> None:
         """Threat feeds that are due. Off unless ``[feeds] enabled``; a failure is recorded
@@ -976,6 +1036,12 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
                 log.warning("feed matches are off this run (%s)", type(exc).__name__)
             return None
 
+        def _bazaar_reader():
+            # The local MalwareBazaar answer file, read only; None when the lookup is off.
+            from agents.bazaar import reader_from_config
+
+            return reader_from_config(cp, state)
+
         if args.command in ("triage", "run-all"):
             log_state, log_error = runtime.event_log_state(log_path)
             if log_state == "missing":
@@ -1005,7 +1071,8 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
                         geo=_geo(), shodan=_shodan(),
                         indicators=indicators_from_config(cp), rules=rules_from_config(cp),
                         analyses_store=_analyses_store(cp, state, llm),
-                        rdns=rdns_from_config(cp, state), feeds=_feed_matcher())
+                        rdns=rdns_from_config(cp, state), feeds=_feed_matcher(),
+                        bazaar=_bazaar_reader())
 
                 stage("triage", _triage)
         if args.command in ("respond", "run-all") and \
@@ -1112,7 +1179,7 @@ def log_rotation_status(results: dict, *, log_path, state, readers, local=None,
 
 def main(argv=None) -> int:
     results = run(argv)
-    for name in ("learned", "analyses", "behaviours", "wordlists", "feeds"):
+    for name in ("learned", "analyses", "behaviours", "wordlists", "feeds", "bazaar"):
         item = results.get(name)
         if isinstance(item, dict) and "text" in item:
             print(item.pop("text"))
