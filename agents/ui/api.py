@@ -618,6 +618,18 @@ def feed_signal_id(feed_id: str) -> str:
     return FEED_SIGNAL_PREFIX + feed_id
 
 
+MALWARE_SIGNAL_PREFIX = "malware."
+_SLUG_RUN = re.compile(r"[^a-z0-9]+")
+
+
+def malware_signal_id(family: str) -> Optional[str]:
+    """The Signals id of a malware family a captured upload's hash was known as: the family
+    in lower case with every other run of characters a dash, after ``malware.``; None when
+    nothing is left."""
+    slug = _SLUG_RUN.sub("-", str(family).lower()).strip("-")[:56].strip("-")
+    return MALWARE_SIGNAL_PREFIX + slug if slug else None
+
+
 def _net_of(r: TriageRecord) -> str:
     g = r.src_geo
     return g.netclass.klass if g is not None and g.netclass is not None else ""
@@ -644,6 +656,10 @@ def _signals_of(r: TriageRecord, kinds: Optional[dict] = None) -> _Signals:
     for f in [*r.feed_matches, *(m for fe in r.files for m in fe.feed_matches)]:
         sid = feed_signal_id(f.feed_id)
         signals.setdefault(sid, (sid, f.feed_name, "feed"))
+    # The malware family MalwareBazaar knew a captured upload as, grouped with the feeds.
+    for fe in r.files:
+        if fe.family and (sid := malware_signal_id(fe.family)) is not None:
+            signals.setdefault(sid, (sid, fe.family, "feed"))
     return _Signals(frameworks=frameworks,
                     framework_keys=frozenset(f.casefold() for f in frameworks),
                     techniques=techniques,

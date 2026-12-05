@@ -117,11 +117,11 @@ def redis_takeover(ip=SRC):
                              "signal": "redis_takeover"})]
 
 
-def triage(tmp_path, events, matcher=None, name="reports"):
+def triage(tmp_path, events, matcher=None, name="reports", bazaar=None):
     log = write_log(tmp_path / f"{name}.jsonl", events)
     reports = tmp_path / name
     run_triage(log, reports, None, now=LATER, state_dir=tmp_path / f"{name}-state",
-               feeds=matcher)
+               feeds=matcher, bazaar=bazaar)
     return reports
 
 
@@ -557,14 +557,14 @@ def test_cli_triage_still_writes_records_when_the_matcher_cannot_start(tmp_path,
 
 # ---- display only --------------------------------------------------------------------------
 
-def _outputs(tmp_path, name, matcher, events=None):
+def _outputs(tmp_path, name, matcher, events=None, bazaar=None):
     """Triage the same campaigns, then run the response engine, approve its queued
     blocklist entry, and write the STIX bundle and OTX candidates, all at fixed times."""
     from agents.playbooks import Playbook, load_playbooks
     from agents.respond import approve, list_queue, run_respond
     from test_respond import SEED, FakeConnectors
 
-    reports = triage(tmp_path, events or redis_takeover(), matcher, name)
+    reports = triage(tmp_path, events or redis_takeover(), matcher, name, bazaar)
     state = tmp_path / f"{name}-state"
     shipped, errors = load_playbooks()
     assert errors == []
@@ -637,3 +637,22 @@ def test_a_file_hash_match_changes_nothing_but_the_files_new_field(tmp_path):
     for key in ("responded", "queue", "calls", "stix", "stix_out", "otx", "otx_out",
                 "blocklists"):
         assert plain[key] == matched[key], key
+
+
+def test_a_malwarebazaar_answer_changes_nothing_but_the_files_new_fields(tmp_path):
+    answer = {"family": "Examplebot", "first_seen": "2026-11-30", "file_type": "elf"}
+    events = redis_takeover() + ftp_upload(sha=H1)
+    plain = _outputs(tmp_path, "plain", None, events)
+    known = _outputs(tmp_path, "known", None, events,
+                     bazaar=lambda sha: answer if sha == H1 else None)
+    by_proto = [{r.protocol: r for r in out["records"]} for out in (plain, known)]
+    a, b = by_proto[0]["ftp"], by_proto[1]["ftp"]
+    assert (b.files[0].family, b.files[0].first_seen, b.files[0].file_type) == (
+        "Examplebot", "2026-11-30", "elf")
+    blank = {"family": "", "first_seen": "", "file_type": ""}
+    assert a == b.model_copy(update={"files": [f.model_copy(update=blank) for f in b.files]})
+    assert by_proto[0]["redis"] == by_proto[1]["redis"]
+    assert plain["responded"]["runs"] and plain["calls"]
+    for key in ("responded", "queue", "calls", "stix", "stix_out", "otx", "otx_out",
+                "blocklists"):
+        assert plain[key] == known[key], key

@@ -318,10 +318,13 @@ FILE_SHA = "a1b2c3d4e5f60718" * 4                  # synthetic
 FILE_SHA_OTHER = "0f1e2d3c4b5a6978" * 4            # synthetic
 
 
-def add_file_feed_records(tree: Tree, name: str = "Example hash list") -> dict[str, str]:
+def add_file_feed_records(tree: Tree, name: str = "Example hash list",
+                          family: str = "") -> dict[str, str]:
     """Write one FTP campaign record whose first captured upload's hash is in a hash feed
     (``example-hashes``, named ``name``) and whose second upload and delete match nothing,
-    through ``triage.with_feeds`` as triage keeps them. Returns its id as ``file_a``."""
+    through ``triage.with_feeds`` as triage keeps them. With ``family``, the first upload
+    also carries a MalwareBazaar answer through ``triage.with_bazaar``. Returns its id as
+    ``file_a``."""
     from agents.feedstore import FeedMatch
     from agents.triage import FileEntry
 
@@ -342,6 +345,9 @@ def add_file_feed_records(tree: Tree, name: str = "Example hash list") -> dict[s
     record = triage.with_feeds(_record("campaign-ftp-198_51_100_83-files", "campaign", "ftp",
                                        "198.51.100.83", tree.now - datetime.timedelta(minutes=16),
                                        "SUSPICIOUS", files=files), Matcher())
+    if family:
+        answer = {"family": family, "first_seen": "2026-11-30", "file_type": "elf"}
+        record = triage.with_bazaar(record, lambda sha: answer if sha == FILE_SHA else None)
     triage.write_record(record, tree.reports)
     return {"file_a": record.id}
 

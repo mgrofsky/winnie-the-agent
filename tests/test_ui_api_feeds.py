@@ -147,6 +147,35 @@ def test_a_hostile_hash_feed_name_is_inert_text(api, tree):
     assert label == name
 
 
+def test_a_malwarebazaar_family_is_a_feed_signal_and_listed_on_its_file(api, tree):
+    ids = ui_fixture.add_file_feed_records(tree, family="Examplebot (Mirai-like) v2.1")
+    facets = ok(api, "/api/records")["facets"]["signals"]
+    assert {"id": "malware.examplebot-mirai-like-v2-1", "label": "Examplebot (Mirai-like) v2.1",
+            "type": "feed", "records": 1} in facets
+    body = ok(api, "/api/records", signal="malware.examplebot-mirai-like-v2-1", per=200)
+    assert [i["id"] for i in body["items"]] == [ids["file_a"]]
+    first, second, gone = ok(api, f"/api/records/{ids['file_a']}")["record"]["files"]
+    assert (first["family"], first["first_seen"], first["file_type"]) == (
+        "Examplebot (Mirai-like) v2.1", "2026-11-30", "elf")
+    for entry in (second, gone):
+        assert not {"family", "first_seen", "file_type"} & set(entry)
+
+
+def test_a_record_without_a_family_has_no_malware_signal(api, tree):
+    ui_fixture.add_file_feed_records(tree)
+    facets = ok(api, "/api/records")["facets"]["signals"]
+    assert not [f for f in facets if f["id"].startswith("malware.")]
+
+
+def test_malware_signal_ids_have_the_signal_form():
+    from agents.ui.api import SIGNAL_RE, malware_signal_id
+
+    for family in ("A", "x" * 64, "Mirai", "Example.Bot/2 (b)", "9-lives_x"):
+        sid = malware_signal_id(family)
+        assert sid.startswith("malware.") and SIGNAL_RE.fullmatch(sid), sid
+    assert malware_signal_id("") is None and malware_signal_id("()") is None
+
+
 def test_the_files_table_sets_feed_names_as_text():
     from pathlib import Path
 
@@ -155,6 +184,7 @@ def test_the_files_table_sets_feed_names_as_text():
     body = js[start:js.index("\n  }\n", start)]
     assert "innerHTML" not in body and "insertAdjacentHTML" not in body
     assert "f.feed_matches" in body and "m.feed_name" in body
+    assert "text: family" in body and "str(f.family)" in body
 
 
 def test_the_page_sets_feed_matches_as_text():

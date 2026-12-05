@@ -1364,6 +1364,50 @@ writes the candidates and does nothing else. The process that sends needs tcp 44
 `otx.alienvault.com`. `addresses_file` limits it to the addresses listed there, as for the
 exporter's InternetDB lookups; on AWS the host firewall writes it.
 
+## MalwareBazaar lookups
+
+With `[connector.malwarebazaar]` on, Winnie asks abuse.ch MalwareBazaar what it knows about
+each file a captured FTP or S3 upload left whole in the quarantine. A known file's row on
+the record page then shows its malware family, the date MalwareBazaar first saw it and its
+file type, and the Records Signals filter lists each family under Feeds
+(`malware.<family>`). Nothing acts on an answer.
+
+What is sent: the SHA-256 of the upload, taken from the quarantine's own metadata file,
+never a hash named in attacker text, in `POST https://mb-api.abuse.ch/api/v1/` with
+`query=get_info`, and the key in the `Auth-Key` header. Nothing else about the sensor or
+the source. Uploads from a `[respond] never_act_on` network or the sensor's own address
+(`[listeners] ftp_pasv_address`) are not looked up. The host is fixed in code; the
+connection goes to a checked public address of it, follows no redirect and has one
+deadline and a 64 KB answer cap.
+
+How it runs: in the exchange stage of `ship` and `run-all` (or `python -m agents bazaar
+lookup`), newest uploads first, at most `max_per_run` lookups a run and `max_per_day` a UTC
+day. Answers, found or not found, go to `<state-dir>/bazaar.json` and are asked again after
+`recheck_days`. An answer of an unexpected shape is not kept; that hash is tried again after
+an hour, then two, and so on up to `recheck_days`. A failed request (an HTTP error, a
+redirect, a timeout) stops the run and waits 15 minutes, doubling up to a day. Triage reads
+the answer file when it writes a record, so a record written before the answer arrived
+shows none. The process that runs the lookup needs tcp 443 to `mb-api.abuse.ch`, the
+quarantine directory and the agents' state directory.
+
+One lookup runs at a time per state directory. A `bazaar lookup` started while a scheduled
+lookup is running reports `busy` and sends nothing.
+
+```ini
+[connector.malwarebazaar]
+enabled = true
+secret_env = WINNIE_MALWAREBAZAAR_KEY   ; or secret_file = /run/malwarebazaar-key (one line)
+#max_per_run = 20
+#max_per_day = 200
+#recheck_days = 7
+```
+
+The key is read only when a lookup is about to be sent. It never reaches the answer file,
+the logs, the events or an error message. `python -m agents bazaar status` shows how many
+hashes are answered, how many lookups were made today and the families seen;
+`python -m agents bazaar lookup <sha256>` asks about one hash, and `--force` asks again
+about hashes whose answer is not yet due.
+
 ## Using the intelligence outside the sensor
 
 The sensor produces addresses and indicators: `detections/pending/blocklist-candidates.csv`,
