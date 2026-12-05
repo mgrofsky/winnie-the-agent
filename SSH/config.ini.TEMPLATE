@@ -563,6 +563,29 @@ max_entries = 5000
 # The console marks the file stale when its generated_at is older than this.
 stale_hours = 48
 
+# Optional threat feeds (python -m agents ship; also run-all; python -m agents feeds fetch,
+# status or test <id>). The catalog (detections/feeds/catalog.toml) lists the feeds that
+# ship with Winnie, every one off. operator_file turns catalog feeds on and adds custom feeds;
+# a keyed feed names its key's environment variable (secret_env) or file (secret_file) there,
+# never the key itself. Each feed is fetched over HTTPS (port 443, public addresses only, no
+# redirects) at its own interval, never more often than hourly for a custom feed, and stored
+# in one SQLite file. A failed or refused download keeps the last good copy.
+#[feeds]
+#enabled = false
+# Defaults: detections/feeds/catalog.toml, and feeds.sqlite and feeds.toml in the agents'
+# state directory.
+#catalog = /app/detections/feeds/catalog.toml
+#store = /agents/state/feeds.sqlite
+#operator_file = /agents/state/feeds.toml
+# Caps for every feed: download size (compressed and decompressed), entries per feed, feeds
+# turned on, and the time for one download. While it is parsed and stored, a feed of
+# 500,000 addresses needs about 0.5 GB of memory and 10 seconds, and 500,000 hashes about
+# 0.15 GB; memory grows in step with max_entries (at most 5000000).
+#max_bytes = 67108864
+#max_entries = 500000
+#max_feeds = 50
+#timeout_seconds = 60
+
 # Where source addresses are: country, region, city and network owner (AS number), shown in
 # the console and the digest and stored on each triage record. Read from MaxMind-format
 # .mmdb files on disk (MaxMind GeoLite2 City / ASN or DB-IP Lite City / ASN) with the

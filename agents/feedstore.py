@@ -8,13 +8,13 @@ One file (by default ``<state-dir>/feeds.sqlite``) holds every enabled feed:
   prefix length and network value. IPv4 values are the 32-bit network address; IPv6 values
   are the upper 64 bits of the network address stored as a signed 64-bit integer (the
   unsigned value minus 2**64 when the top bit is set). IPv4 prefixes run from /8 to /32 and
-  IPv6 prefixes from /32 to /64.
+  IPv6 prefixes from /19 to /64.
 - ``feed_values``: exact-match keys for hashes (the 32 raw bytes of a SHA-256), domains and
   URLs (their UTF-8 bytes).
 
 Both entry tables are ``WITHOUT ROWID`` with the lookup key as primary key, so the table is
 its own index. A lookup for one address asks for that address's network at every allowed
-prefix length in one query: 25 (IPv4) or 33 (IPv6) primary key probes.
+prefix length in one query: 25 (IPv4) or 46 (IPv6) primary key probes.
 
 A refresh builds a new file beside the old one, copies the other feeds' rows across, and
 puts it in place with ``os.replace``, so a reader sees the old store or the new one. A

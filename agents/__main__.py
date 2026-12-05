@@ -1,5 +1,5 @@
 """CLI: python -m agents {triage,respond,digest,tune,detect,ship,run-all,queue,approve,reject,unblock,
-enforce,playbooks,ui,stix,learned,analyses,behaviours,netclass,wordlists}.
+enforce,playbooks,ui,stix,learned,analyses,behaviours,netclass,wordlists,feeds}.
 
 Directories:
 - ``--data-dir``: the front-ends' data directory (log, sensor seed). Only read here, except
@@ -12,7 +12,8 @@ Directories:
 ``ship`` sends the event log to S3 when ``[connector.s3_events]`` is enabled, the tracked
 export when ``[connector.tracked_export]`` is, fetches sightings when
 ``[connector.sightings]`` is, and looks up interesting sources in Shodan InternetDB when
-``[connector.internetdb]`` is; ``run-all`` runs it as its last step. With
+``[connector.internetdb]`` is, and fetches the threat feeds that are due when ``[feeds]`` is;
+``run-all`` runs it as its last step. With
 ``[connector.internetdb] mode = delivered`` ``run-all`` writes the wanted list, and
 ``[connector.internetdb_exchange]`` moves it and the answers through the object store
 (``kind = s3``) or, with ``kind = lookup``, asks InternetDB itself in the process that runs
@@ -23,6 +24,10 @@ process with ``submit = true`` (on AWS the exporter) adds them to the day's OTX 
 ``wordlists fetch`` downloads the rule data files that ``path_set`` rules pin
 (``paths_file``, ``paths_url``, ``paths_sha256``) into ``[behaviours] data_path``
 (default ``detections/data``); ``wordlists verify`` checks them without a request.
+
+``feeds fetch [--force] [<id>]`` fetches the enabled threat feeds that are due (``--force``:
+all of them, or the one named) into the feed store; ``feeds status`` shows each feed's
+state; ``feeds test <id>`` fetches and parses one feed without saving it (``agents.feeds``).
 
 ``enforce <address>`` moves one tracked blocklist entry to enforced (``[respond]
 track_before_enforce``).
@@ -371,6 +376,19 @@ def _wordlists(cp: ConfigParser, action: Optional[str], transport=None,
     return out
 
 
+def _feeds(cp: ConfigParser, args, state: Path, detections: Path, transport=None,
+           resolver=None) -> dict:
+    """``feeds fetch|status|test``: see ``agents.feeds.command``."""
+    from agents import feeds
+
+    try:
+        settings = feeds.FeedsSettings.from_config(cp, state, detections)
+    except feeds.ConfigError as exc:
+        return {"error": str(exc)[:200]}
+    return feeds.command(settings, args.target, args.item, state, force=args.force,
+                         dry_run=args.dry_run, transport=transport, resolver=resolver)
+
+
 def _analyses_store(cp: ConfigParser, state: Path, llm):
     """The stored-analyses store for a triage run, or None (reuse off, no model, or a bad
     setting, which is logged)."""
@@ -413,10 +431,14 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
                                             "ship", "run-all", "queue", "approve", "reject", "unblock",
                                             "enforce", "playbooks", "ui", "stix", "learned",
                                             "analyses", "behaviours", "netclass",
-                                            "wordlists"])
+                                            "wordlists", "feeds"])
     parser.add_argument("target", nargs="?", help="approval id for approve / reject; address "
                                                   "or network for unblock; address for "
-                                                  "enforce; fetch or verify for wordlists")
+                                                  "enforce; fetch or verify for wordlists; "
+                                                  "fetch, status or test for feeds")
+    parser.add_argument("item", nargs="?", help="feeds fetch / test: the feed id")
+    parser.add_argument("--force", action="store_true",
+                        help="feeds fetch: fetch even when a feed is not due")
     parser.add_argument("--log", help="honeypot JSON-lines log (default: [honeypot] log_file)")
     parser.add_argument("--config", help="path to SSH/config.ini (read only)")
     parser.add_argument("--dry-run", action="store_true", help="print what would change, write nothing")
@@ -472,7 +494,16 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
     parser.add_argument("--all", action="store_true", help="queue: include decided/expired items")
     parser.add_argument("--source-state", default=None, help="per-source state file "
                         "(default $WINNIE_SOURCE_STATE or <repo>/decoy/source_state.json)")
-    args = parser.parse_args(argv)
+    # Intermixed: a flag between or before the positionals ("feeds fetch --force <id>")
+    # still leaves every positional its value.
+    args = parser.parse_intermixed_args(argv)
+    # The second positional and --force belong to feeds only; any other command refuses
+    # them as an unrecognized argument, as it always has.
+    if args.command != "feeds":
+        stray = ([args.item] if args.item is not None else []) + \
+            (["--force"] if args.force else [])
+        if stray:
+            parser.error("unrecognized arguments: " + " ".join(stray))
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 
     cp, base, cfg_error = _load_config(args.config)
@@ -535,6 +566,9 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
         return results
     if args.command == "wordlists":
         results["wordlists"] = _wordlists(cp, args.target)
+        return results
+    if args.command == "feeds":
+        results["feeds"] = _feeds(cp, args, state, detections)
         return results
     if args.command == "netclass":
         results["netclass"] = _netclass(cp, validate=args.validate)
@@ -674,6 +708,25 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
             log.error("sightings fetch failed: %s", results["sightings_fetch"]["error"])
         _internetdb_stage()
         _otx_stage()
+        _feeds_stage()
+
+    def _feeds_stage() -> None:
+        """Threat feeds that are due. Off unless ``[feeds] enabled``; a failure is recorded
+        and never stops the other stages."""
+        from agents import feeds
+
+        try:
+            settings = feeds.FeedsSettings.from_config(cp, state, detections)
+            if settings.enabled:
+                results["feeds"] = feeds.run_fetch(settings, state, dry_run=args.dry_run)
+        except feeds.ConfigError as exc:
+            message = str(exc)[:200]
+            results["feeds"] = {"error": message}
+            log.error("%s", message)
+        except Exception as exc:  # noqa: BLE001 - the type only; the fetch never stops a run
+            message = f"feed fetch failed ({type(exc).__name__})"
+            results["feeds"] = {"error": message}
+            log.error("%s", message)
 
     def _otx_stage() -> None:
         """Indicators to AlienVault OTX. Off unless ``[connector.otx]`` is enabled. run-all
@@ -1030,7 +1083,7 @@ def log_rotation_status(results: dict, *, log_path, state, readers, local=None,
 
 def main(argv=None) -> int:
     results = run(argv)
-    for name in ("learned", "analyses", "behaviours", "wordlists"):
+    for name in ("learned", "analyses", "behaviours", "wordlists", "feeds"):
         item = results.get(name)
         if isinstance(item, dict) and "text" in item:
             print(item.pop("text"))

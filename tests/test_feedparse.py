@@ -169,8 +169,15 @@ def test_documentation_ranges_are_public_only_under_the_test_override():
 
 def test_over_wide_networks_are_refused():
     assert normalize_address("192.0.0.0/7")[1] == "IPv4 network wider than /8"
-    assert normalize_address("2001:db8::/31")[1] == "IPv6 network wider than /32"
+    assert normalize_address("2001:db8::/18")[1] == "IPv6 network wider than /19"
     assert normalize_address("2001:db8::/32")[0] == [net("2001:db8::/32")]
+    with public_for_tests("3fff::/20"):
+        # A /29, the width of a regional registry allocation.
+        assert normalize_address("3fff:100::/29")[0] == [net("3fff:100::/29")]
+    with public_for_tests("4000::/16"):
+        assert normalize_address("4000::/19")[0] == [net("4000::/19")]
+        assert normalize_address("4000::1-4000:1fff::1")[0]
+        assert normalize_address("4000::1-4000:2000::1")[1] == "IPv6 network wider than /19"
 
 
 def test_ipv6_is_widened_to_slash_64_and_mapped_becomes_ipv4():
