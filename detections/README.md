@@ -151,6 +151,39 @@ precedence are in [operations.md](../docs/operations.md#what-kind-of-network).
 Check them with `python -m agents netclass --validate`. A file that does not validate is
 left out whole and logged.
 
+## Threat feeds
+
+`detections/feeds/catalog.toml` lists the threat feeds Winnie can fetch, every one off. The
+operator turns a feed on in `<state-dir>/feeds.toml` or on the console's Feeds screen;
+`[feeds] catalog` points at another catalog. How feeds are fetched, stored and shown is in
+[operations.md](../docs/operations.md#threat-feeds).
+
+Each `[[feed]]` table has:
+
+- `id`: lower-case letters, digits, `_` and `-`, at most 48 characters, unique.
+- `name`: up to 120 printable characters, shown on records and in the console.
+- `url`: `https`, port 443, no user information, no fragment, and no query string unless
+  `allow_query = true`.
+- `format`: `lines`, `csv` (with `column`, a number from 0 or a header name with
+  `has_header = true`), `json` (with `list_path` and `value_path`, dotted keys) or `jsonl`
+  (with `value_path`).
+- `kind`: `address`, `hash` (SHA-256), `domain` or `url`.
+- `interval_minutes`: from 5 to 10080. Use the provider's stated download interval.
+- `expires_hours`: from 1 to 2160, covering at least two intervals. A feed not refreshed
+  within it stops matching and shows as stale.
+- `needs_key`: `true` for a feed that takes a key, with `key_header` (the header the key
+  goes in) and optionally `key_prefix` (for example `"Bearer "`). The key itself is named
+  in `feeds.toml`, never here.
+- `terms_url`: the provider's terms page, required for a catalog entry.
+- Optional: `attribution` (a credit line the console shows), `allow_empty` (an empty list
+  is a valid answer), `max_bytes` and `max_entries` (below the `[feeds]` caps).
+
+To add an entry, check the provider's current URL, format, key requirement, terms and
+download interval, append a `[[feed]]` table, then run `uv run pytest -q tests/test_feeds.py`
+(the shipped catalog must load) and `python -m agents feeds test <id>`, which fetches and
+parses the feed once without saving it (a keyed feed needs its key named in `feeds.toml`
+first). An unknown field or a wrong type refuses the whole catalog.
+
 ## Behaviour rules
 
 `detections/behaviours/*.toml` hold rules over a campaign's HTTP request sequence, one kind

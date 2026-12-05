@@ -10,7 +10,7 @@ format = "lines"
 kind = "address"
 interval_minutes = 60
 needs_key = false
-terms_url = "https://feodotracker.abuse.ch/blocklist/"
+terms_url = "https://abuse.ch/terms-of-use/"
 expires_hours = 24
 # The list is often empty; an empty list is a valid answer.
 allow_empty = true
@@ -51,7 +51,7 @@ kind = "address"
 # Updated about once a day; the provider asks for no more than one download an hour.
 interval_minutes = 720
 needs_key = false
-terms_url = "https://rules.emergingthreats.net/blockrules/"
+terms_url = "https://rules.emergingthreats.net/OPEN_download_instructions.html"
 expires_hours = 72
 
 [[feed]]
@@ -63,5 +63,5 @@ kind = "address"
 # Generated every 30 minutes.
 interval_minutes = 60
 needs_key = false
-terms_url = "https://www.blocklist.de/en/export.html"
+terms_url = "https://www.blocklist.de/en/terms.html"
 expires_hours = 24
