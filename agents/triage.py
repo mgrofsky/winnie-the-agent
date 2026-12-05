@@ -25,7 +25,8 @@ from enum import Enum
 from pathlib import Path
 from typing import Annotated, Callable, Iterable, Literal, Mapping, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import (BaseModel, ConfigDict, Field, ValidationError, field_validator,
+                      model_validator)
 
 from agents import analyses, chain, feedparse, feedstore, identity
 from agents.analyses import AnalysisStore, Keyed
@@ -512,12 +513,16 @@ class SeqEntry(Strict):
 
 
 FILES_KEPT = 100                 # file writes and deletes a record keeps, in log order
+FILE_FEED_MATCHES_MAX = 4        # hash feed matches kept per file
 
 
 class FileEntry(Strict):
     """One file or object a campaign's source wrote or deleted (``sessions.FileOp``).
     ``name`` is attacker text; ``sha256`` is the captured upload's SHA-256, empty when the
-    bytes were not kept whole in the quarantine."""
+    bytes were not kept whole in the quarantine. ``feed_matches`` are the enabled hash feeds
+    that held that SHA-256 when the record was written (``FeedMatchInfo`` of kind ``hash``
+    naming this file's hash); empty, and left out of the stored record, without one. Shown
+    only."""
     at: str = Field(max_length=40)
     op: Literal["write", "delete"]
     name: str = Field(max_length=MAX_FILE_OP_NAME)
@@ -525,6 +530,14 @@ class FileEntry(Strict):
     service: str = Field(default="", max_length=16)
     form: bool = False
     sha256: str = Field(default="", pattern=r"^([0-9a-f]{64})?$")
+    feed_matches: list[FeedMatchInfo] = Field(default_factory=list,
+                                              max_length=FILE_FEED_MATCHES_MAX)
+
+    @model_validator(mode="after")
+    def _matches_name_this_hash(self) -> "FileEntry":
+        if any(m.kind != "hash" or m.value != self.sha256 for m in self.feed_matches):
+            raise ValueError("a file's feed match must be a hash match of the file's SHA-256")
+        return self
 
 
 class TriageRecord(Strict):
@@ -591,8 +604,8 @@ class TriageRecord(Strict):
     # judgement, high_signal, blocklist reasons or exports.
     indicator_matches: list[IndicatorMatch] = Field(default_factory=list, max_length=20)
     behaviours: list[BehaviourMatch] = Field(default_factory=list, max_length=100)
-    # Campaigns: the first FILES_KEPT file writes and deletes (``FileEntry``); empty on
-    # records written before they existed.
+    # Campaigns: the first FILES_KEPT file writes and deletes (``FileEntry``), each captured
+    # upload with its hash feed matches; empty on records written before they existed.
     files: list[FileEntry] = Field(default_factory=list, max_length=FILES_KEPT)
     # The enabled threat feeds that held src_ip when the record was written
     # (``FeedMatchInfo``), most specific first; empty with feeds off, before they existed, or
@@ -1692,8 +1705,19 @@ def write_record(record: TriageRecord, reports_dir: Path) -> Path:
         exclude["behaviours"] = unset_keys
     if not record.feed_matches:
         exclude["feed_matches"] = True
+    # A file entry is written as before its optional keys existed until they are set.
+    unset_files = {i: keys for i, f in enumerate(record.files)
+                   if (keys := file_entry_unset(f))}
+    if unset_files:
+        exclude["files"] = unset_files
     _atomic_write(path, record.model_dump_json(indent=2, exclude=exclude or None))
     return path
+
+
+def file_entry_unset(f: FileEntry) -> set[str]:
+    """The optional keys of a file entry that are empty, which are left out when it is
+    written or served."""
+    return {"feed_matches"} if not f.feed_matches else set()
 
 
 GeoLookupFn = Callable[[str], Optional[GeoInfo]]
@@ -1761,18 +1785,53 @@ def with_feeds(record: TriageRecord, feeds: Optional[FeedLookupFn]) -> TriageRec
     """``record`` with ``feed_matches`` filled from ``feeds`` (``agents.feeds.FeedMatcher``,
     a read of the local feed store, no network call) for its source: an address, or a
     campaign's IPv6 /64. At most ``FEED_MATCHES_MAX``; a match that does not validate is
-    dropped. Only this field changes. Never raises."""
-    if feeds is None or record.feed_matches or record.unverified_source \
-            or record.src_ip == UNVERIFIED_SOURCE:
+    dropped. When ``feeds`` also has ``lookup_hash``, each file entry's SHA-256 is looked up
+    too and its hash feed matches kept on the entry (``_file_feed_matches``). Only these
+    fields change. Never raises."""
+    if feeds is None:
         return record
-    try:
-        found = list(feeds(record.src_ip) or ())[:FEED_MATCHES_MAX]
-    except Exception:  # noqa: BLE001 - the matcher promises not to raise; belt and braces
-        return record
-    kept = [info for m in found if (info := feed_match_info(m)) is not None]
-    if not kept:
-        return record
-    return record.model_copy(update={"feed_matches": kept})
+    update: dict = {}
+    if not (record.feed_matches or record.unverified_source
+            or record.src_ip == UNVERIFIED_SOURCE):
+        try:
+            found = list(feeds(record.src_ip) or ())[:FEED_MATCHES_MAX]
+        except Exception:  # noqa: BLE001 - the matcher promises not to raise; belt and braces
+            found = []
+        kept = [info for m in found if (info := feed_match_info(m)) is not None]
+        if kept:
+            update["feed_matches"] = kept
+    files = _file_feed_matches(record.files, getattr(feeds, "lookup_hash", None))
+    if files is not None:
+        update["files"] = files
+    return record.model_copy(update=update) if update else record
+
+
+def _file_feed_matches(files: list[FileEntry],
+                       lookup: Optional[Callable[[str], list]]) -> Optional[list[FileEntry]]:
+    """``files`` with each captured upload's hash feed matches, or None when none match.
+    Each distinct SHA-256 is looked up once, at most ``FILES_KEPT`` lookups per record; an
+    entry that already has matches keeps them. A match is kept only when it validates and is
+    a hash match naming the file's own SHA-256; at most ``FILE_FEED_MATCHES_MAX`` per file.
+    Never raises."""
+    if not callable(lookup) or not files:
+        return None
+    found: dict[str, list[FeedMatchInfo]] = {}
+    for f in files:
+        if not f.sha256 or f.feed_matches or f.sha256 in found:
+            continue
+        if len(found) >= FILES_KEPT:
+            break
+        try:
+            raw = list(lookup(f.sha256) or ())[:FEED_MATCHES_MAX]
+        except Exception:  # noqa: BLE001 - the matcher promises not to raise; belt and braces
+            raw = []
+        found[f.sha256] = [info for m in raw if (info := feed_match_info(m)) is not None
+                           and info.kind == "hash"
+                           and info.value == f.sha256][:FILE_FEED_MATCHES_MAX]
+    if not any(found.values()):
+        return None
+    return [f.model_copy(update={"feed_matches": found[f.sha256]})
+            if not f.feed_matches and found.get(f.sha256) else f for f in files]
 
 
 def with_findings(record: TriageRecord, indicators: list[IndicatorMatch],

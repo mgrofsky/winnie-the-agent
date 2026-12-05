@@ -46,7 +46,8 @@ the next try waits for the feed's interval or the back-off, whichever is longer.
 read when the request is built and is sent only in the feed's key header.
 
 Triage looks up each record's source in the store with ``FeedMatcher`` and keeps the
-matches on the record (``TriageRecord.feed_matches``), shown only.
+matches on the record (``TriageRecord.feed_matches``), and each captured upload's SHA-256
+against the hash feeds (``FileEntry.feed_matches``), shown only.
 """
 
 from __future__ import annotations
@@ -709,15 +710,17 @@ class FeedsSettings:
 # ---- matching for triage -------------------------------------------------------------------
 
 class FeedMatcher:
-    """The feeds that hold a record's source, for triage: one ``FeedReader`` on the store,
-    opened once and reused, and the networks no match may name (``[respond] never_act_on``
-    and the sensor's own address). With ``only``, the ids of the feeds that may match (the
-    feeds that are on); a feed still in the store after it was turned off does not match.
+    """The feeds that hold a record's source or a captured upload's hash, for triage: one
+    ``FeedReader`` on the store, opened once and reused for both lookups, and the networks
+    no address match may name (``[respond] never_act_on`` and the sensor's own address).
+    With ``only``, the ids of the feeds that may match (the feeds that are on); a feed
+    still in the store after it was turned off does not match.
     Reads the store file only. Never raises."""
 
     def __init__(self, store, exclude=(), only=None) -> None:
         self.reader = feedstore.FeedReader(store)
-        self.only = None if only is None else frozenset(only)
+        # The ids of the feeds that are on; None matches every feed in the store.
+        self.only = frozenset(only) if only is not None else None
         nets = []
         for item in exclude or ():
             try:
@@ -739,6 +742,14 @@ class FeedMatcher:
                 return []
             return self.reader.lookup_address(str(net.network_address), now=now,
                                               exclude=self.exclude, only=self.only)
+        except Exception:  # noqa: BLE001 - never raises into triage
+            return []
+
+    def lookup_hash(self, sha256: str, now: Optional[datetime.datetime] = None) -> list:
+        """``feedstore.FeedMatch`` items of the enabled hash feeds holding a captured
+        upload's SHA-256, from the same reader. Empty for anything else."""
+        try:
+            return self.reader.lookup_hash(sha256, now=now, only=getattr(self, "only", None))
         except Exception:  # noqa: BLE001 - never raises into triage
             return []
 
@@ -1003,12 +1014,16 @@ def download(feed: ActiveFeed, settings: FeedsSettings, *, transport=None, resol
                     _valid_last_modified(got.get("last-modified")))
 
 
-def parse(feed: FeedDef, body: bytes, settings: FeedsSettings) -> feedparse.ParseResult:
+def parse(feed: FeedDef, body: bytes, settings: FeedsSettings, *,
+          compact: bool = False) -> feedparse.ParseResult:
+    """The feed body parsed under the feed's caps. ``compact`` (the fetch, which only
+    stores the entries) keeps a hash feed's entries as raw bytes; see ``parse_feed``."""
     _, max_entries = _caps(feed, settings)
     return feedparse.parse_feed(body, fmt=feed.format, kind=feed.kind, column=feed.column,
                                 has_header=feed.has_header, list_path=feed.list_path,
                                 value_path=feed.value_path, max_entries=max_entries,
-                                max_line_bytes=MAX_LINE_BYTES, allow_empty=feed.allow_empty)
+                                max_line_bytes=MAX_LINE_BYTES, allow_empty=feed.allow_empty,
+                                compact=compact)
 
 
 # ---- the scheduled fetch -------------------------------------------------------------------
@@ -1048,9 +1063,11 @@ def _fetch_one(feed: ActiveFeed, state: Optional[FetchState], settings: FeedsSet
             new = replace(new, etag=conditional.etag, last_modified=conditional.last_modified)
         else:
             try:
-                parsed = parse(feed.feed, got.body, settings)
+                parsed = parse(feed.feed, got.body, settings, compact=True)
             except feedparse.FeedParseError as exc:
                 raise FeedFetchError(f"the feed is refused: {str(exc)[:200]}") from None
+            # The body is not needed once parsed; let it go before the store is built.
+            got = replace(got, body=b"")
             try:
                 count = feedstore.replace_feed(
                     settings.store,

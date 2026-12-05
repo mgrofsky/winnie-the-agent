@@ -1735,9 +1735,10 @@ protocol, judgement, honeytoken use, source, country and text.
     [What kind of network](#what-kind-of-network)).
   - **Signals**: frameworks (for example `ARTEX 4`), the most common ATT&CK techniques,
     behaviours, indicators and threat feeds (one option per feed whose entries held a
-    record's source, `[feeds]`), each under its own heading. It is shown once some record
-    has a signal. A record's page lists its feed matches with the feed's name, the matched
-    network and the feed's date.
+    record's source or the SHA-256 of a file it uploaded, `[feeds]`), each under its own
+    heading. It is shown once some record has a signal. A record's page lists its address
+    feed matches with the feed's name, the matched network and the feed's date, and its
+    Files table names the hash feeds beside each matched upload's hash.
 - A panel with more than ten options starts with a box that narrows the list as you type,
   and scrolls within a fixed height, so the screen keeps its size however many labels the
   records carry. New behaviour and indicator labels appear in the panel as records match

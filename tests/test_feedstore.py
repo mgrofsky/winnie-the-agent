@@ -111,6 +111,25 @@ def test_dedupe_within_a_feed(store):
     assert replace_feed(store, meta("h", "hash"), [sha(1), sha(1).upper()]) == 1
 
 
+def test_a_hash_feed_takes_raw_32_byte_keys_as_well_as_hex(store):
+    raw = [bytes.fromhex(sha(n)) for n in (3, 1, 2, 1)]
+    assert replace_feed(store, meta("h", "hash"), raw + [sha(2), sha(4)]) == 4
+    r = FeedReader(store)
+    for n in (1, 2, 3, 4):
+        [m] = r.lookup_hash(sha(n), now=NOW)
+        assert (m.feed_id, m.value) == ("h", sha(n))
+    assert r.feeds_status(NOW)[0].entry_count == 4
+    for bad in ([bytes.fromhex(sha(1))[:31]], [bytes.fromhex(sha(1)) + b"\x00"],
+                [sha(1).encode()], [bytearray(32)]):
+        with pytest.raises(FeedStoreError):
+            replace_feed(store, meta("h2", "hash"), bad)
+    # Raw keys are for hash feeds only.
+    for kind in ("domain", "url"):
+        with pytest.raises(FeedStoreError):
+            replace_feed(store, meta("x", kind), [b"x" * 32])
+    assert [s.feed_id for s in r.feeds_status(NOW)] == ["h"]
+
+
 def test_file_mode_is_0600_and_path_with_space(tmp_path):
     path = tmp_path / "a dir" / "feeds store.sqlite"
     replace_feed(path, meta("a"), [net("192.0.2.1/32")])

@@ -19,7 +19,7 @@ Kinds and their normalized form:
   IPv4-mapped IPv6 becomes IPv4; an IPv6 network longer than /64 widens to its /64. A
   network that is not wholly public, an IPv4 network wider than /8 or an IPv6 network wider
   than /19 is dropped (a range drops whole when any of its networks would).
-- ``hash``: a SHA-256, 64 hex characters, lowercased.
+- ``hash``: a SHA-256, 64 hex characters, lowercased (or its 32 raw bytes, ``compact``).
 - ``domain``: lowercased, trailing dot removed, labels checked, length bounded.
 - ``url``: ``http`` or ``https`` with a host, length bounded, no spaces or control characters.
 
@@ -91,7 +91,8 @@ class FeedParseError(ValueError):
 @dataclass(frozen=True)
 class ParseResult:
     kind: str
-    entries: tuple            # networks for ``address``, strings otherwise; deduplicated
+    entries: tuple            # networks for ``address``, strings otherwise (32 raw bytes per
+                              # hash with ``compact``); deduplicated
     dropped: int              # values and lines that were refused
     reasons: tuple = field(default_factory=tuple)   # the first few, each bounded
 
@@ -256,11 +257,22 @@ def normalize_value(kind: str, text: str) -> Optional[str]:
 
 # ---- reading the body ----------------------------------------------------------------------
 
+def _raw_lines(body: bytes) -> Iterator[bytes]:
+    """The body's lines split on ``\\n`` only, as ``body.split(b"\\n")`` gives them, one at a
+    time, so a large body is never held a second time as a list of lines."""
+    start = len(_BOM) if body.startswith(_BOM) else 0
+    while True:
+        end = body.find(b"\n", start)
+        if end < 0:
+            yield body[start:]
+            return
+        yield body[start:end]
+        start = end + 1
+
+
 def _lines(body: bytes, max_line_bytes: int, drops: _Drops) -> Iterator[str]:
     """Decoded lines, split on ``\\n`` only; over-long and undecodable lines are dropped."""
-    if body.startswith(_BOM):
-        body = body[len(_BOM):]
-    for raw in body.split(b"\n"):
+    for raw in _raw_lines(body):
         if raw.endswith(b"\r"):
             raw = raw[:-1]
         if len(raw) > max_line_bytes:
@@ -425,14 +437,19 @@ def _values_jsonl(body, max_line_bytes, value_path, drops) -> Iterator[str]:
 def parse_feed(body: bytes, *, fmt: str, kind: str, column: Optional[int | str] = None,
                has_header: bool = False, list_path: Optional[str] = None,
                value_path: Optional[str] = None, max_entries: int, max_line_bytes: int,
-               allow_empty: bool = False) -> ParseResult:
+               allow_empty: bool = False, compact: bool = False) -> ParseResult:
     """Parse a feed body. Raises ``FeedParseError`` when the body cannot be used: a bad
     format or option, more than ``max_entries`` entries, or no accepted entries (unless
-    ``allow_empty`` and nothing was dropped either)."""
+    ``allow_empty`` and nothing was dropped either).
+
+    ``compact`` changes a ``hash`` feed's entries to the 32 raw bytes of each SHA-256, in no
+    set order, which is what the store keeps (``feedstore.replace_feed`` takes them as they
+    are) at less than half the memory of the hex strings. Other kinds are unchanged."""
     try:
         return _parse(body, fmt=fmt, kind=kind, column=column, has_header=has_header,
                       list_path=list_path, value_path=value_path, max_entries=max_entries,
-                      max_line_bytes=max_line_bytes, allow_empty=allow_empty)
+                      max_line_bytes=max_line_bytes, allow_empty=allow_empty,
+                      compact=bool(compact) and kind == "hash")
     except FeedParseError:
         raise
     except Exception as exc:  # noqa: BLE001 - hostile input never escapes as anything else
@@ -440,7 +457,7 @@ def parse_feed(body: bytes, *, fmt: str, kind: str, column: Optional[int | str] 
 
 
 def _parse(body, *, fmt, kind, column, has_header, list_path, value_path, max_entries,
-           max_line_bytes, allow_empty) -> ParseResult:
+           max_line_bytes, allow_empty, compact=False) -> ParseResult:
     if fmt not in FORMATS:
         raise FeedParseError("unknown format %s" % preview(fmt))
     if kind not in KINDS:
@@ -462,6 +479,8 @@ def _parse(body, *, fmt, kind, column, has_header, list_path, value_path, max_en
     else:
         values = _values_jsonl(body, max_line_bytes, value_path, drops)
 
+    if compact:
+        return _parse_compact_hashes(values, max_entries, allow_empty, drops)
     seen: set = set()
     entries: list = []
     ranges = range_networks = 0
@@ -498,3 +517,21 @@ def _parse(body, *, fmt, kind, column, has_header, list_path, value_path, max_en
     if not entries and not (allow_empty and drops.count == 0):
         raise FeedParseError("feed has no usable entries (%d dropped)" % drops.count)
     return ParseResult(kind, tuple(entries), drops.count, tuple(drops.reasons))
+
+
+def _parse_compact_hashes(values: Iterator[str], max_entries: int, allow_empty: bool,
+                          drops: _Drops) -> ParseResult:
+    """A hash feed's distinct SHA-256 values as 32 raw bytes each. The set is the only
+    copy held: no list of entries and no hex string outlives its line."""
+    seen: set = set()
+    for value in values:
+        norm = normalize_hash(value) if isinstance(value, str) else None
+        if norm is None:
+            drops.add("not a valid hash", value)
+            continue
+        seen.add(bytes.fromhex(norm))
+        if len(seen) > max_entries:
+            raise FeedParseError("feed over %d entries" % max_entries)
+    if not seen and not (allow_empty and drops.count == 0):
+        raise FeedParseError("feed has no usable entries (%d dropped)" % drops.count)
+    return ParseResult("hash", tuple(seen), drops.count, tuple(drops.reasons))

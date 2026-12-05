@@ -314,6 +314,38 @@ def add_feed_records(tree: Tree, name: str = "Example drop list") -> dict[str, s
     return {name: r.id for name, r in records.items()}
 
 
+FILE_SHA = "a1b2c3d4e5f60718" * 4                  # synthetic
+FILE_SHA_OTHER = "0f1e2d3c4b5a6978" * 4            # synthetic
+
+
+def add_file_feed_records(tree: Tree, name: str = "Example hash list") -> dict[str, str]:
+    """Write one FTP campaign record whose first captured upload's hash is in a hash feed
+    (``example-hashes``, named ``name``) and whose second upload and delete match nothing,
+    through ``triage.with_feeds`` as triage keeps them. Returns its id as ``file_a``."""
+    from agents.feedstore import FeedMatch
+    from agents.triage import FileEntry
+
+    class Matcher:
+        def __call__(self, src):
+            return []
+
+        def lookup_hash(self, sha):
+            return [FeedMatch("example-hashes", name, "hash", FILE_SHA,
+                              "2026-12-03T06:00:00Z")] if sha == FILE_SHA else []
+
+    at = (tree.now - datetime.timedelta(minutes=16)).isoformat(timespec="seconds")
+    files = [FileEntry(at=at, op="write", name="/up/a.bin", size=40, service="ftp",
+                       sha256=FILE_SHA),
+             FileEntry(at=at, op="write", name="/up/b.bin", size=41, service="ftp",
+                       sha256=FILE_SHA_OTHER),
+             FileEntry(at=at, op="delete", name="/up/a.bin", service="ftp")]
+    record = triage.with_feeds(_record("campaign-ftp-198_51_100_83-files", "campaign", "ftp",
+                                       "198.51.100.83", tree.now - datetime.timedelta(minutes=16),
+                                       "SUSPICIOUS", files=files), Matcher())
+    triage.write_record(record, tree.reports)
+    return {"file_a": record.id}
+
+
 def _write_json(path: Path, payload) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, indent=2), encoding="utf-8")

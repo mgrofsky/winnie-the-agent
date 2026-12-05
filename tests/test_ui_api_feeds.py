@@ -119,6 +119,44 @@ def test_a_feed_match_never_enters_the_queue_summary_or_its_view_hash(api, tree)
     assert [c["record"] for c in before] == [c["record"] for c in after]
 
 
+def test_a_file_hash_match_is_a_feed_signal_and_listed_on_its_file(api, tree):
+    ids = ui_fixture.add_file_feed_records(tree)
+    facets = ok(api, "/api/records")["facets"]["signals"]
+    assert {"id": "feed.example-hashes", "label": "Example hash list", "type": "feed",
+            "records": 1} in facets
+    body = ok(api, "/api/records", signal="feed.example-hashes", per=200)
+    assert [i["id"] for i in body["items"]] == [ids["file_a"]]
+    record = ok(api, f"/api/records/{ids['file_a']}")["record"]
+    first, second, gone = record["files"]
+    assert first["feed_matches"] == [
+        {"feed_id": "example-hashes", "feed_name": "Example hash list", "kind": "hash",
+         "value": ui_fixture.FILE_SHA, "feed_date": "2026-12-03T06:00:00Z"}]
+    # Entries without a match are served exactly as before.
+    assert "feed_matches" not in second and "feed_matches" not in gone
+    assert "feed_matches" not in record
+
+
+def test_a_hostile_hash_feed_name_is_inert_text(api, tree):
+    ids = ui_fixture.add_file_feed_records(tree, name=HOSTILE_NAME)
+    record = ok(api, f"/api/records/{ids['file_a']}")["record"]
+    name = record["files"][0]["feed_matches"][0]["feed_name"]
+    assert len(name) <= feedstore.MAX_NAME_LEN and name.startswith("<img src=x onerror=")
+    assert not any(ord(c) < 0x20 or c in "‮\x7f" for c in name)
+    label = {f["id"]: f["label"] for f in ok(api, "/api/records")["facets"]["signals"]}[
+        "feed.example-hashes"]
+    assert label == name
+
+
+def test_the_files_table_sets_feed_names_as_text():
+    from pathlib import Path
+
+    js = (Path(__file__).resolve().parents[1] / "agents/ui/static/app.js").read_text()
+    start = js.index("function fileOps")
+    body = js[start:js.index("\n  }\n", start)]
+    assert "innerHTML" not in body and "insertAdjacentHTML" not in body
+    assert "f.feed_matches" in body and "m.feed_name" in body
+
+
 def test_the_page_sets_feed_matches_as_text():
     from pathlib import Path
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 import configparser
 import datetime
 import gzip
+import hashlib
 import json
 import logging
 import os
@@ -884,6 +885,18 @@ def test_test_works_for_a_feed_that_is_off(tmp_path):
     s = make_settings(tmp_path, operator=None)
     out = feeds.try_feed(s, "test-list", transport=FakeTransport(ok(BODY)), resolver=PUBLIC)
     assert out["entries"] == 3 and not s.store.exists()
+
+
+def test_a_hash_feed_is_stored_from_raw_keys_and_tested_as_hex(tmp_path):
+    hashes = [hashlib.sha256(b"synthetic-%d" % n).hexdigest() for n in range(4)]
+    body = ("# hashes\n" + "\n".join(hashes + [hashes[0].upper(), "nothex"]) + "\n").encode()
+    s = make_settings(tmp_path, catalog=[feed_table(kind="hash")], operator=ON)
+    out = run(s, FakeTransport(ok(body)))
+    assert out["feeds"]["test-list"] == {"status": "fetched", "entries": 4, "dropped": 1}
+    reader = feedstore.FeedReader(s.store)
+    assert [m.value for m in reader.lookup_hash(hashes[2].upper(), now=NOW)] == [hashes[2]]
+    tried = feeds.try_feed(s, "test-list", transport=FakeTransport(ok(body)), resolver=PUBLIC)
+    assert tried["entries"] == 4 and tried["samples"] == hashes
 
 
 @pytest.mark.parametrize("argv", [

@@ -52,6 +52,55 @@ def test_bom_and_crlf_are_handled():
     assert r.entries == (net("192.0.2.1/32"), net("192.0.2.2/32"))
 
 
+@pytest.mark.parametrize("body", [
+    b"", b"\n", b"a", b"a\n", b"a\nb", b"\n\na\n\n", b"a\r\nb\r\n", b"\xef\xbb\xbfa\nb",
+    b"\xef\xbb\xbf", b"\xef\xbb\xbf\n", b"a\rb\n", b"\xef\xbb\xbf\xef\xbb\xbfa\n",
+])
+def test_lines_are_read_as_a_split_on_newline_gives_them(body):
+    from agents.feedparse import _BOM, _raw_lines
+
+    expected = (body[len(_BOM):] if body.startswith(_BOM) else body).split(b"\n")
+    assert list(_raw_lines(body)) == expected
+
+
+def test_compact_keeps_the_same_hashes_as_raw_bytes():
+    body = ("# list\n" + "\n".join([sha(1), sha(2).upper(), sha(1), "nothex", sha(3) + " x"])
+            + "\n").encode()
+    text = lines(body, kind="hash")
+    raw = lines(body, kind="hash", compact=True)
+    assert text.entries == (sha(1), sha(2), sha(3))
+    assert sorted(raw.entries) == sorted(bytes.fromhex(h) for h in text.entries)
+    assert all(isinstance(e, bytes) and len(e) == 32 for e in raw.entries)
+    assert (raw.dropped, raw.reasons, raw.kind) == (text.dropped, text.reasons, "hash") == \
+        (1, ("not a valid hash: 'nothex'",), "hash")
+    for fmt, extra, data in (
+            ("csv", {"column": 1}, b"a," + sha(5).encode() + b"\nb," + sha(6).encode() + b"\n"),
+            ("json", {"value_path": "h"}, json.dumps([{"h": sha(5)}, {"h": sha(6)}]).encode()),
+            ("jsonl", {"value_path": "h"}, b'{"h": "%s"}\n{"h": "%s"}\n'
+             % (sha(5).encode(), sha(6).encode()))):
+        r = parse_feed(data, fmt=fmt, kind="hash", compact=True, **extra, **CAPS)
+        assert sorted(r.entries) == sorted(bytes.fromhex(sha(n)) for n in (5, 6))
+    # Other kinds are unchanged by the flag.
+    assert lines(b"192.0.2.1\n", compact=True).entries == (net("192.0.2.1/32"),)
+    assert lines(b"bad.example\n", kind="domain", compact=True).entries == ("bad.example",)
+
+
+def test_compact_keeps_the_caps_and_the_empty_rules():
+    body = "".join(sha(n) + "\n" for n in range(11)).encode()
+    with pytest.raises(FeedParseError, match="over 10 entries"):
+        parse_feed(body, fmt="lines", kind="hash", compact=True, max_entries=10,
+                   max_line_bytes=100)
+    # Duplicates do not count toward the cap.
+    dup = (sha(1) + "\n") * 50
+    assert len(parse_feed(dup.encode(), fmt="lines", kind="hash", compact=True,
+                          max_entries=1, max_line_bytes=100).entries) == 1
+    with pytest.raises(FeedParseError, match="no usable entries"):
+        lines(b"nothex\n", kind="hash", compact=True)
+    with pytest.raises(FeedParseError, match="no usable entries"):
+        lines(b"# nothing\n", kind="hash", compact=True)
+    assert lines(b"# nothing\n", kind="hash", compact=True, allow_empty=True).entries == ()
+
+
 def test_url_keeps_hash_and_semicolon_without_whitespace():
     r = lines(b"http://bad.example/a;b#frag # comment\n", kind="url")
     assert r.entries == ("http://bad.example/a;b#frag",)

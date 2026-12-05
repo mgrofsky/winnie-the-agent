@@ -114,6 +114,7 @@ from agents.triage import (
     geo_view,
     rank,
     shodan_view,
+    file_entry_unset,
     findings_lines,
     record_layout,
     with_geo,
@@ -639,7 +640,8 @@ def _signals_of(r: TriageRecord, kinds: Optional[dict] = None) -> _Signals:
         signals.setdefault(b.id, (b.id, b.label, "behaviour"))
     for m in r.indicator_matches:
         signals.setdefault(m.id, (m.id, m.label, "indicator"))
-    for f in r.feed_matches:
+    # A feed holding the source or a captured upload's hash is one signal either way.
+    for f in [*r.feed_matches, *(m for fe in r.files for m in fe.feed_matches)]:
         sid = feed_signal_id(f.feed_id)
         signals.setdefault(sid, (sid, f.feed_name, "feed"))
     return _Signals(frameworks=frameworks,
@@ -1476,10 +1478,13 @@ class Api:
                 for key in ("path", "query", "client"):
                     e[key] = mask(e.get(key))
         if dumped.get("files"):
-            # A written or deleted name is attacker text and can carry a planted value.
+            # A written or deleted name is attacker text and can carry a planted value. An
+            # entry's empty optional keys are left out, as in the stored record.
             mask = self._masker()
-            for e in dumped["files"]:
+            for e, f in zip(dumped["files"], r.files):
                 e["name"] = mask(e.get("name"))
+                for key in file_entry_unset(f):
+                    e.pop(key, None)
         out = {"record": dumped, "layout": record_layout(r),
                "approvals": approvals,
                "transcript_available": False, "transcript_withheld": None}

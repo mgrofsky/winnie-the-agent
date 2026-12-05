@@ -2436,14 +2436,29 @@
   // The files and objects a campaign's source wrote or deleted, in log order. Names are
   // attacker text, set as text. A captured upload's SHA-256 shows as its first 12
   // characters with the full value in the title; a value of any other shape shows "-".
+  // The threat feeds that held the hash are named beside it, as text.
   function fileOps(rows) {
     // A record keeps at most FILES_KEPT (100) entries; a full list may have had more.
     const s = section("Files (" + (rows.length >= 100 ? "first " : "") + num(rows.length) + ")", { flush: true });
+    const isHash = (v) => /^[0-9a-f]{64}$/.test(str(v));
     const hash = (v) => {
       const full = str(v);
-      return /^[0-9a-f]{64}$/.test(full)
+      return isHash(full)
         ? el("span", { cls: "mono", text: full.slice(0, 12) + "…", attrs: { title: full, "aria-label": "SHA-256 " + full } })
         : el("span", { cls: "faint", text: "-" });
+    };
+    // Only matches of the entry's own hash, each feed once.
+    const feedNames = (f) => isHash(f.sha256)
+      ? [...new Set(arr(f.feed_matches).map(obj)
+        .filter((m) => m.kind === "hash" && str(m.value) === str(f.sha256))
+        .map((m) => str(m.feed_name)).filter(Boolean))]
+      : [];
+    const hashCell = (f) => {
+      const names = feedNames(f);
+      if (!names.length) return hash(f.sha256);
+      return el("span", "wrap", hash(f.sha256),
+        el("span", { cls: "muted", text: " · in feed: " }),
+        el("strong", { cls: "wrap", text: names.join(", "), attrs: { "aria-label": "Hash feed matches: " + names.join(", ") } }));
     };
     s.body.append(table([
       { label: "Time" }, { label: "Action" }, { label: "Name" }, { label: "Bytes", num: true },
@@ -2454,7 +2469,7 @@
       el("span", { cls: "mono wrap", text: str(f.name) }),
       typeof f.size === "number" ? num(f.size) : "-",
       str(f.service) || "-",
-      hash(f.sha256)] }))));
+      hashCell(f)] }))));
     return s.node;
   }
 
