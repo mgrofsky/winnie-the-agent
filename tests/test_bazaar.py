@@ -316,6 +316,19 @@ def test_per_run_and_per_day_caps(tmp_path, key):
     assert nxt["looked_up"] == 3
 
 
+def test_a_second_lookup_waits_out_while_one_holds_the_answer_file(tmp_path, key):
+    t = FakeTransport(by_hash=lambda sha: NOT_FOUND)
+    with bazaar._lookup_lock(tmp_path / bazaar.CACHE_FILE) as held:
+        assert held
+        busy = lookup(tmp_path, H[:3], t)
+        assert busy["status"] == "busy" and busy["looked_up"] == 0
+        assert t.calls == [] and not (tmp_path / bazaar.CACHE_FILE).exists()
+        # A dry run sends nothing and writes nothing, so it needs no turn.
+        assert lookup(tmp_path, H[:3], t, dry_run=True)["status"] == "would look up"
+    after = lookup(tmp_path, H[:3], t)
+    assert after["looked_up"] == 3 and cache(tmp_path)["day_count"] == 3
+
+
 def test_answers_are_rechecked_after_recheck_days_or_with_force(tmp_path, key):
     s = settings(recheck_days=3)
     t = FakeTransport(by_hash=lambda sha: NOT_FOUND)

@@ -49,7 +49,9 @@ The answer file (0600, written atomically, at most ``MAX_ENTRIES`` hashes and
 
 from __future__ import annotations
 
+import contextlib
 import datetime
+import fcntl
 import json
 import logging
 import os
@@ -506,9 +508,39 @@ def run_lookup(settings: BazaarSettings, state_dir, hashes: Iterable[str], *,
     """Look up the ``hashes`` (newest first) that have no answer or whose answer is due,
     within the caps and back-off, and update the answer file. ``force`` looks up even what
     is not due and ignores the back-off (the caps still hold). ``transport``, ``resolver``
-    and ``base_url`` exist for tests only. Never raises for lookup failures."""
+    and ``base_url`` exist for tests only. Never raises for lookup failures. One lookup runs
+    at a time per answer file, scheduled or by hand: a second one returns ``busy`` and
+    sends nothing, so the caps and the answers of the first hold."""
     if not settings.enabled:
         return {"status": "disabled"}
+    if dry_run:
+        return _run_lookup(settings, state_dir, hashes, force=force, dry_run=True,
+                           transport=transport, resolver=resolver, now=now, base_url=base_url)
+    with _lookup_lock(cache_path(Path(state_dir))) as held:
+        if not held:
+            return {"status": "busy", "looked_up": 0, "found": 0, "not_found": 0,
+                    "refused": 0}
+        return _run_lookup(settings, state_dir, hashes, force=force, dry_run=False,
+                           transport=transport, resolver=resolver, now=now, base_url=base_url)
+
+
+@contextlib.contextmanager
+def _lookup_lock(path: Path):
+    """One lookup at a time per answer file; yields False when another holds it."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(str(path) + ".lock", os.O_RDWR | os.O_CREAT, 0o600)
+    with os.fdopen(fd, "r+") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            yield False
+            return
+        yield True
+
+
+def _run_lookup(settings: BazaarSettings, state_dir, hashes: Iterable[str], *,
+                force: bool, dry_run: bool, transport, resolver,
+                now: Optional[datetime.datetime], base_url: str) -> dict:
     now = now or datetime.datetime.now(UTC)
     state_dir = Path(state_dir)
     path = cache_path(state_dir)

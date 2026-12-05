@@ -1390,6 +1390,9 @@ the answer file when it writes a record, so a record written before the answer a
 shows none. The process that runs the lookup needs tcp 443 to `mb-api.abuse.ch`, the
 quarantine directory and the agents' state directory.
 
+One lookup runs at a time per state directory. A `bazaar lookup` started while a scheduled
+lookup is running reports `busy` and sends nothing.
+
 ```ini
 [connector.malwarebazaar]
 enabled = true
