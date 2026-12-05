@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import datetime
 import ftplib
 import hashlib
 import io
+import json
 import os
 import stat
 from typing import Optional
@@ -303,6 +305,9 @@ class Ctl:
         return first, data, await self.line()
 
 
+T_UPLOAD = datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc)
+
+
 def uploads_of(writer) -> list[dict]:
     return [e["data"] for e in events(writer, "command") if e["data"].get("signal") == "ftp_upload"]
 
@@ -377,6 +382,20 @@ async def test_stor_duplicate_logged_not_stored_twice(ftp_server, tmp_path):
     assert ups[1]["stored"] is False and ups[1]["duplicate"] is True
     assert ups[1]["quarantine_name"] == ups[0]["quarantine_name"]
     assert ups[1]["sha256"] == hashlib.sha256(payload).hexdigest()
+
+
+async def test_stor_event_carries_the_sidecar_hash_onto_the_file_op(ftp_server, tmp_path):
+    from agents.sessions import file_ops
+
+    ctx, writer, port = await ftp_server(accept="all")
+    c = await Ctl.login(port)
+    payload = os.urandom(5_000)
+    assert (await c.stor("drop.bin", payload))[1].startswith("226")
+    up = uploads_of(writer)[-1]
+    sidecar = json.loads((tmp_path / "quarantine" / (up["quarantine_name"] + ".json")).read_text())
+    assert up["sha256"] == sidecar["sha256"] == hashlib.sha256(payload).hexdigest()
+    [op] = file_ops("ftp", T_UPLOAD, up)
+    assert (op.op, op.size, op.sha256) == ("write", 5_000, sidecar["sha256"])
 
 
 async def test_stor_quota_hit_is_high_signal(ftp_server, tmp_path):

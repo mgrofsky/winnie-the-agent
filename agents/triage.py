@@ -42,7 +42,9 @@ from agents.llm import (
 from agents.sessions import (
     UNVERIFIED_SOURCE,
     Campaign,
+    MAX_FILE_OP_NAME,
     Cursor,
+    FileOp,
     HttpRequest,
     Session,
     merge_campaign,
@@ -449,6 +451,22 @@ class SeqEntry(Strict):
     marker_src: bool = False
 
 
+FILES_KEPT = 100                 # file writes and deletes a record keeps, in log order
+
+
+class FileEntry(Strict):
+    """One file or object a campaign's source wrote or deleted (``sessions.FileOp``).
+    ``name`` is attacker text; ``sha256`` is the captured upload's SHA-256, empty when the
+    bytes were not kept whole in the quarantine."""
+    at: str = Field(max_length=40)
+    op: Literal["write", "delete"]
+    name: str = Field(max_length=MAX_FILE_OP_NAME)
+    size: Optional[int] = Field(default=None, ge=0)
+    service: str = Field(default="", max_length=16)
+    form: bool = False
+    sha256: str = Field(default="", pattern=r"^([0-9a-f]{64})?$")
+
+
 class TriageRecord(Strict):
     kind: str = Field(pattern=r"^(session|campaign)$")
     id: str = Field(max_length=200)
@@ -513,6 +531,9 @@ class TriageRecord(Strict):
     # judgement, high_signal, blocklist reasons or exports.
     indicator_matches: list[IndicatorMatch] = Field(default_factory=list, max_length=20)
     behaviours: list[BehaviourMatch] = Field(default_factory=list, max_length=100)
+    # Campaigns: the first FILES_KEPT file writes and deletes (``FileEntry``); empty on
+    # records written before they existed.
+    files: list[FileEntry] = Field(default_factory=list, max_length=FILES_KEPT)
 
     @property
     def structured(self) -> bool:
@@ -693,6 +714,13 @@ def _request_sequence(requests: list[HttpRequest]) -> list[SeqEntry]:
                      lure=r.lure, discovered_via=r.discovered_via, flow=r.flow,
                      flow_step=r.flow_step, marker=r.marker, marker_src=r.marker_src)
             for r in kept]
+
+
+def _file_entries(files: list[FileOp]) -> list[FileEntry]:
+    return [FileEntry(at=f.ts.isoformat(timespec="seconds"), op=f.op,
+                      name=f.name[:MAX_FILE_OP_NAME], size=f.size, service=f.service[:16],
+                      form=f.form, sha256=f.sha256)
+            for f in files[:FILES_KEPT] if f.op in ("write", "delete")]
 
 
 def _campaign_head(c: Campaign) -> dict:
@@ -1150,6 +1178,7 @@ def _campaign_record(c: Campaign, intent, stage, skill, judgement, techniques, n
         sites=clean_list([k for k, _ in c.sites.most_common(SITES_MAX * 4)], SITES_MAX,
                          SITE_MAX),
         request_sequence=_request_sequence(c.requests),
+        files=_file_entries(c.files),
         **(parts or {}),
     )
 

@@ -1427,7 +1427,7 @@ class Api:
         r = self._shown(r)
         # Without a stored answer the record is served exactly as before.
         exclude = ({"src_shodan"} if r.src_shodan is None else set()) | \
-            (set() if r.sites else {"sites"})
+            (set() if r.sites else {"sites"}) | (set() if r.files else {"files"})
         dumped = r.model_dump(mode="json", exclude=exclude or None)
         if dumped.get("request_sequence"):
             # Request text can carry a planted value in the path or query: masked, like the
@@ -1436,6 +1436,11 @@ class Api:
             for e in dumped["request_sequence"]:
                 for key in ("path", "query", "client"):
                     e[key] = mask(e.get(key))
+        if dumped.get("files"):
+            # A written or deleted name is attacker text and can carry a planted value.
+            mask = self._masker()
+            for e in dumped["files"]:
+                e["name"] = mask(e.get("name"))
         out = {"record": dumped, "layout": record_layout(r),
                "approvals": approvals,
                "transcript_available": False, "transcript_withheld": None}

@@ -3,8 +3,10 @@ raw socket client. Everything runs on 127.0.0.1; boto3 never sees a real endpoin
 user's AWS configuration."""
 
 import asyncio
+import datetime
 import hashlib
 import http.client
+import json
 import os
 import socket
 import threading
@@ -616,6 +618,20 @@ def test_put_object_goes_to_quarantine_and_lists_for_that_source_only(server):
     # Another source never sees the upload.
     view = s3.catalog(server.ctx).listing_keys("nw-config-backup", "198.51.100.7")
     assert "tools/x.sh" not in view
+
+
+def test_put_object_event_carries_the_sidecar_hash_onto_the_file_op(server):
+    from agents.sessions import file_ops
+
+    data = os.urandom(3_000)
+    server.client().put_object(Bucket="nw-config-backup", Key="drop/a.bin", Body=data)
+    ev = server.commands("PutObject")[-1]["data"]
+    sidecar = json.loads((server.ctx.quarantine.dir / (ev["quarantine_name"] + ".json"))
+                         .read_text())
+    assert ev["sha256"] == sidecar["sha256"] == hashlib.sha256(data).hexdigest()
+    [op] = file_ops("s3", datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc), ev)
+    assert (op.op, op.name, op.size, op.sha256) == \
+        ("write", "nw-config-backup/drop/a.bin", 3_000, sidecar["sha256"])
 
 
 def test_delete_of_a_scenario_object_pretends_to_succeed(server):

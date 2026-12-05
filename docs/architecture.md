@@ -477,13 +477,15 @@ Deterministic rules set floors the model cannot lower:
 Model-suggested IOCs are kept only if they appear verbatim in the transcript and match their
 type's format.
 
-HTTP campaigns also carry their request sequence and what it matched:
+HTTP campaigns also carry their request sequence and what it matched, and campaigns carry
+the files they wrote or deleted:
 
 | Field | What it holds | Cap |
 |---|---|---|
 | `request_sequence` | the campaign's first requests in log order: `seq` (the listener's per-source request number) and `at` (the event time) to find the raw line, `offset` (seconds since the first), connection, method, path, query, status, route, user agent, and the listener's `lure`, `discovered_via`, `flow`, `flow_step`, `marker` and `marker_src` | 100 entries; path 300 and query 200 characters |
 | `indicator_matches` | indicator entries matched over every user agent, kept request (path, query and logged body), S3 object key and FTP file name, and source address: `id`, `framework`, `label`, `confidence`, `count` | 20 |
 | `behaviours` | behaviour rules matched over the kept requests (up to 300 per campaign), over an SSH session's commands or a Telnet login's lines for a `secret_files` rule, or across services for a `service_chain` or `client_mix` rule (on campaigns of any protocol), or over the files the campaign wrote or deleted for an `incrementing_names` or `write_then_delete` rule (up to 300 per campaign): `id`, `kind`, `label`, `confidence`, `count`, `first_seq`, `last_seq`, for a chain the `stages` with each one's `name`, `first`, `last`, `count` and `services`, for a client mix the `families` with each one's `name` and `services`, and for a `regular_interval` match the `interval`: `service`, `attempts`, `users`, `span_seconds`, `median_gap_ms`, `tolerance_ms` and `regular_percent`, and for a file rule the file `names` it counted | 100; 4 stages; 32 families; 8 names of 120 characters |
+| `files` | campaigns of any protocol: the first files and objects the source wrote or deleted, in log order: `at`, `op` (`write` or `delete`), `name` (path, `bucket/key` or form file name), `size`, `service`, `form`, and `sha256`, the captured upload's SHA-256 (the value in its quarantine `.bin.json` sidecar) for an FTP upload or S3 `PutObject` kept whole in the quarantine, empty otherwise. The console's record page lists them in a Files table | 100 entries; name 500 characters |
 
 Indicator entries and behaviour rules are data files (`[indicators]`, `[behaviours]`; see
 [detections/README.md](../detections/README.md)). Their matches are shown on the record,
