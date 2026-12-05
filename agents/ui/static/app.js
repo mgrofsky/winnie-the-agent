@@ -2241,6 +2241,8 @@
     if (findings) out.push(findings);
     const sequence = arr(r.request_sequence).map(obj);
     if (sequence.length) out.push(requestSequence(r, id, sequence));
+    const fileRows = arr(r.files).map(obj);
+    if (fileRows.length) out.push(fileOps(fileRows));
 
     const tokens = section("Honeytokens");
     const tokenSources = arr(r.honeytoken_sources);
@@ -2395,6 +2397,31 @@
       mono(e.marker ? str(e.marker) + (e.marker_src === true ? " (other source)" : "") : "-"),
       clip(e.client || "-")] }))));
     s.body.append(el("p", null, rawActivityLink(r, id)));
+    return s.node;
+  }
+
+  // The files and objects a campaign's source wrote or deleted, in log order. Names are
+  // attacker text, set as text. A captured upload's SHA-256 shows as its first 12
+  // characters with the full value in the title; a value of any other shape shows "-".
+  function fileOps(rows) {
+    // A record keeps at most FILES_KEPT (100) entries; a full list may have had more.
+    const s = section("Files (" + (rows.length >= 100 ? "first " : "") + num(rows.length) + ")", { flush: true });
+    const hash = (v) => {
+      const full = str(v);
+      return /^[0-9a-f]{64}$/.test(full)
+        ? el("span", { cls: "mono", text: full.slice(0, 12) + "…", attrs: { title: full, "aria-label": "SHA-256 " + full } })
+        : el("span", { cls: "faint", text: "-" });
+    };
+    s.body.append(table([
+      { label: "Time" }, { label: "Action" }, { label: "Name" }, { label: "Bytes", num: true },
+      { label: "Service" }, { label: "SHA-256" }],
+    rows.map((f) => ({ cells: [
+      timeNode(f.at),
+      f.op === "delete" ? "delete" : f.form === true ? "upload (form)" : "write",
+      el("span", { cls: "mono wrap", text: str(f.name) }),
+      typeof f.size === "number" ? num(f.size) : "-",
+      str(f.service) || "-",
+      hash(f.sha256)] }))));
     return s.node;
   }
 

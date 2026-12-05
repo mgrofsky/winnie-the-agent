@@ -1034,6 +1034,28 @@ def test_record_serves_sites_only_when_it_has_some(api, tree):
     assert ok(api, f"/api/records/{rec.id}")["record"]["sites"] == ["thistledown"]
 
 
+def test_record_serves_file_rows_with_their_hash_only_when_it_has_some(api, tree):
+    from agents.triage import FileEntry, write_record
+
+    assert "files" not in ok(api, f"/api/records/{tree.ids['redis']}")["record"]
+    sha = "0123456789abcdef" * 4                  # synthetic
+    rec = ui_fixture._record(
+        "campaign-ftp-198.51.100.94-f", "campaign", "ftp", "198.51.100.94", tree.now,
+        "SUSPICIOUS",
+        files=[FileEntry(at="2026-11-01T12:00:00+00:00", op="write", name="/up/<b>a</b>.bin",
+                         size=12, service="ftp", sha256=sha),
+               FileEntry(at="2026-11-01T12:00:02+00:00", op="write",
+                         name=f"/up/{ui_fixture.HONEYTOKEN_VALUE}.txt", service="ftp"),
+               FileEntry(at="2026-11-01T12:00:03+00:00", op="delete", name="/up/<b>a</b>.bin",
+                         service="ftp")])
+    write_record(rec, tree.reports)
+    rows = ok(api, f"/api/records/{rec.id}")["record"]["files"]
+    assert [(r["op"], r["name"], r["size"], r["sha256"]) for r in (rows[0], rows[2])] == \
+        [("write", "/up/<b>a</b>.bin", 12, sha), ("delete", "/up/<b>a</b>.bin", None, "")]
+    # A name is attacker text and can carry a planted value: masked like request paths.
+    assert ui_fixture.HONEYTOKEN_VALUE not in rows[1]["name"] and rows[1]["sha256"] == ""
+
+
 # ---- identity -------------------------------------------------------------------------------
 
 def test_identity_facet_counts_records_per_class(api, tree, signals):

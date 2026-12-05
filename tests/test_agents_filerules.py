@@ -165,6 +165,119 @@ def test_file_ops_from_each_trap():
     assert file_ops("http", ts, {"method": "POST", "upload_names": 7}) == []
 
 
+SHA = "0123456789abcdef" * 4                # synthetic: not the hash of any real file
+SHA_B = "fedcba9876543210" * 4
+
+
+def test_a_captured_upload_carries_its_hash():
+    ts = T0
+    ftp = {"cmd": "STOR", "path": "/up/a.bin", "size": 3, "signal": "ftp_upload"}
+    put = {"operation": "PutObject", "bucket": "b", "key": "x.bin", "size": 3}
+    assert file_ops("ftp", ts, {**ftp, "sha256": SHA, "stored": True})[0].sha256 == SHA
+    assert file_ops("s3", ts, {**put, "sha256": SHA, "stored": True}) == \
+        [FileOp(ts, "write", "b/x.bin", 3, "s3", False, SHA)]
+    # A duplicate of a file already in the quarantine has the stored file's hash.
+    assert file_ops("ftp", ts, {**ftp, "sha256": SHA, "stored": False, "duplicate": True,
+                                "quarantine_name": "ab.bin"})[0].sha256 == SHA
+    assert file_ops("s3", ts, {**put, "sha256": SHA, "stored": False,
+                               "duplicate": True})[0].sha256 == SHA
+
+
+@pytest.mark.parametrize("extra", [
+    {},                                                         # a line from before the hash
+    {"sha256": SHA},                                            # no stored or duplicate flag
+    {"sha256": SHA, "stored": False, "reason": "quarantine_disabled"},
+    {"sha256": SHA, "stored": False, "reason": "quarantine_error"},
+    {"stored": False, "reason": "quarantine_per_ip_bytes"},     # a quota: no hash logged
+    {"sha256": SHA, "stored": True, "truncated": True, "reason": "quarantine_max_file_bytes"},
+    {"sha256": SHA, "stored": "true"},
+    {"sha256": SHA[:63], "stored": True},
+    {"sha256": SHA + "0", "stored": True},
+    {"sha256": SHA[:63] + "g", "stored": True},
+    {"sha256": SHA.upper(), "stored": True},
+    {"sha256": " " + SHA[1:], "stored": True},
+    {"sha256": SHA + "\n", "stored": True},
+    {"sha256": int(SHA, 16), "stored": True},
+    {"sha256": [SHA], "stored": True},
+    {"sha256": None, "stored": True},
+    {"sha256": {"v": SHA}, "stored": True},
+])
+def test_an_upload_without_a_whole_captured_body_has_no_hash(extra):
+    ts = T0
+    [f] = file_ops("ftp", ts, {"cmd": "STOR", "path": "/a.bin", "size": 3,
+                               "signal": "ftp_upload", **extra})
+    assert (f.op, f.name, f.size, f.sha256) == ("write", "/a.bin", 3, "")
+    [g] = file_ops("s3", ts, {"operation": "PutObject", "bucket": "b", "key": "x", "size": 3,
+                              **extra})
+    assert (g.name, g.sha256) == ("b/x", "")
+
+
+def test_other_operations_never_carry_a_hash():
+    ts = T0
+    flags = {"sha256": SHA, "stored": True}
+    # A completed multipart upload has no single captured body.
+    assert file_ops("s3", ts, {"operation": "CompleteMultipartUpload", "bucket": "b",
+                               "key": "x", "size": 7, **flags})[0].sha256 == ""
+    assert file_ops("s3", ts, {"operation": "DeleteObject", "bucket": "b", "key": "x",
+                               **flags})[0].sha256 == ""
+    assert file_ops("ftp", ts, {"cmd": "DELE", "path": "/a", "deleted": True,
+                                **flags})[0].sha256 == ""
+    assert all(f.sha256 == "" for f in file_ops(
+        "http", ts, {"method": "PUT", "path": "/x.jsp", "body_bytes": 4, **flags}))
+    assert all(f.sha256 == "" for f in file_ops(
+        "http", ts, {"method": "POST", "upload_names": "a.php", "body_bytes": 4, **flags}))
+
+
+def test_the_campaign_and_its_record_carry_the_hashes(tmp_path):
+    events = [ftp_stor("/up/a.bin", 0), s3("PutObject", "k.bin", SEC, size=8),
+              s3("DeleteObject", "k.bin", 2 * SEC), ftp_dele("/up/a.bin", 3 * SEC)]
+    events[0]["data"]["sha256"] = SHA
+    events[1]["data"].update(sha256=SHA_B, stored=True)
+    log = write_log(tmp_path / "log.jsonl", events)
+    files = {c.protocol: [(f.op, f.sha256) for f in c.files]
+             for c in parse_log(log).campaigns.values()}
+    assert files == {"ftp": [("write", SHA), ("delete", "")],
+                     "s3": [("write", SHA_B), ("delete", "")]}
+    run_triage(log, tmp_path / "reports", None, now=FINAL, rules=load_rules())
+    records = {r.protocol: r for r in load_records(tmp_path / "reports")}
+    assert [(f.op, f.name, f.size, f.service, f.sha256) for f in records["s3"].files] == \
+        [("write", "backups/k.bin", 8, "s3", SHA_B), ("delete", "backups/k.bin", None, "s3", "")]
+    assert records["ftp"].files[0].sha256 == SHA
+    # The file rules read the same operations as before.
+    assert [b.id for b in records["s3"].behaviours] == [WTD_ID]
+
+
+def test_a_record_keeps_at_most_files_kept_entries_of_long_names(tmp_path):
+    from agents.triage import FILES_KEPT
+
+    events = [s3("PutObject", f"{i:04d}" + "k" * 600, i * SEC / 10, size=1,
+                 sha256=SHA, stored=True) for i in range(FILES_KEPT + 50)]
+    log = write_log(tmp_path / "log.jsonl", events)
+    run_triage(log, tmp_path / "reports", None, now=FINAL)
+    [r] = load_records(tmp_path / "reports")
+    assert len(r.files) == FILES_KEPT
+    assert all(len(f.name) <= 500 and f.sha256 == SHA for f in r.files)
+    assert r.files[0].name.startswith("backups/0000")
+
+
+def test_a_record_from_before_the_files_list_reads_back_unchanged(tmp_path):
+    from agents.triage import FileEntry, TriageRecord
+
+    log = write_log(tmp_path / "log.jsonl", [http_get("/", 0)])
+    run_triage(log, tmp_path / "reports", None, now=FINAL)
+    [record] = load_records(tmp_path / "reports")
+    raw = record.model_dump(mode="json")
+    assert raw.pop("files") == []
+    old = TriageRecord.model_validate(raw)
+    assert old.files == []
+    assert old.model_dump(mode="json", exclude={"files"}) == raw
+    for bad in ("A" * 64, "0" * 63, "x" * 64):
+        with pytest.raises(Exception):
+            FileEntry(at="2026-01-01T00:00:00+00:00", op="write", name="a", sha256=bad)
+    with pytest.raises(Exception):
+        FileEntry(at="2026-01-01T00:00:00+00:00", op="read", name="a")
+
+
 def test_file_ops_are_capped_per_campaign_and_merge_bounded(tmp_path):
     events = [s3("PutObject", f"f{i}.bin", i * SEC / 10, size=1) for i in range(1000)]
     [c] = parsed(events, tmp_path).values()

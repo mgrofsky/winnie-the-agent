@@ -119,25 +119,43 @@ class FileOp:
     ``name`` is the path or key as the trap logged it (an S3 key with its bucket, as
     ``bucket/key``); ``size`` is the byte count the trap logged, None when it logged none.
     ``form`` marks a ``multipart/form-data`` file part, whose ``name`` is the uploaded file
-    name, not a path."""
+    name, not a path. ``sha256`` is the SHA-256 of the captured bytes (64 lowercase hex
+    characters) for an FTP or S3 ``PutObject`` upload kept whole in the quarantine, the same
+    value as its ``.bin.json`` sidecar; empty for every other operation."""
     ts: datetime.datetime
     op: str                             # "write" | "delete"
     name: str
     size: Optional[int] = None
     service: str = ""
     form: bool = False
+    sha256: str = ""
 
 
 S3_WRITE_OPS = ("PutObject", "CompleteMultipartUpload")
 FTP_WRITE_CMDS = ("STOR", "APPE", "STOU")
+SHA256_RE = re.compile(r"[0-9a-f]{64}")
+
+
+def captured_sha256(data: dict) -> str:
+    """The SHA-256 an upload event logged for bytes now in the quarantine (stored, or a
+    duplicate of a stored file) and not cut at the per-file cap; empty otherwise, and for
+    any value that is not 64 lowercase hex characters."""
+    value = data.get("sha256")
+    if not isinstance(value, str) or not SHA256_RE.fullmatch(value):
+        return ""
+    if data.get("stored") is not True and data.get("duplicate") is not True:
+        return ""
+    if data.get("truncated") is True:
+        return ""
+    return value
 
 
 def file_ops(protocol: str, ts: datetime.datetime, data: dict) -> list[FileOp]:
     """The writes and deletes one ``command`` event describes (most describe none). Each
     field is type-checked and capped; a name that is empty after capping is skipped."""
-    def op(kind: str, name, size=None, form: bool = False) -> Optional[FileOp]:
+    def op(kind: str, name, size=None, form: bool = False, sha256: str = "") -> Optional[FileOp]:
         text = _text(name, MAX_FILE_OP_NAME)
-        return FileOp(ts, kind, text, _count(size), protocol, form) if text else None
+        return FileOp(ts, kind, text, _count(size), protocol, form, sha256) if text else None
 
     found: list[Optional[FileOp]] = []
     if protocol == "s3":
@@ -151,11 +169,14 @@ def file_ops(protocol: str, ts: datetime.datetime, data: dict) -> list[FileOp]:
             else:
                 size = data.get("size")
                 found.append(op("write", name, size if _count(size) is not None
-                                else data.get("content_length")))
+                                else data.get("content_length"),
+                                sha256=captured_sha256(data) if operation == "PutObject"
+                                else ""))
     elif protocol == "ftp":
         cmd = data.get("cmd")
         if cmd in FTP_WRITE_CMDS and data.get("signal") == "ftp_upload":
-            found.append(op("write", data.get("path"), data.get("size")))
+            found.append(op("write", data.get("path"), data.get("size"),
+                            sha256=captured_sha256(data)))
         elif cmd == "DELE" and "deleted" in data:
             found.append(op("delete", data.get("path")))
     elif protocol == "http":
