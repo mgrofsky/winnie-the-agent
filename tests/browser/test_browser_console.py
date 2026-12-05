@@ -28,6 +28,7 @@ SECTIONS = {
     "#/playbooks": "Playbooks",
     "#/activity": "Activity",
     "#/map": "Map",
+    "#/feeds": "Threat feeds",
 }
 
 # True if any element carries an inline event handler attribute or a javascript: URL.

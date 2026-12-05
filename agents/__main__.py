@@ -184,6 +184,14 @@ def _ui(args, cp: ConfigParser, base: Path, *, data_dir: Path, reports: Path, st
     except SightingsConfigError as exc:
         log.warning("%s; the console uses the [sightings] defaults", str(exc)[:200])
         sightings = SightingsSettings()
+    from agents import feeds
+
+    feed_settings, feed_error = None, ""
+    try:
+        feed_settings = feeds.FeedsSettings.from_config(cp, state, detections)
+    except feeds.ConfigError as exc:
+        feed_error = str(exc)[:200]
+        log.warning("%s; the console's Feeds screen is read-only", feed_error)
     api = Api(ApiPaths(reports=reports, state=state, data=data_dir, detections=detections,
                        overlay=overlay, source_state=source_state,
                        log=Path(log_path) if log_path else None, budget_state=budget_state),
@@ -198,7 +206,8 @@ def _ui(args, cp: ConfigParser, base: Path, *, data_dir: Path, reports: Path, st
               connectors=lambda: runtime.respond_connectors(cp, state),
               sensor=sensor_label(cp), sightings=sightings, geo=geo,
               shodan=internetdb_reader(cp, state), indicators=indicators_from_config(cp),
-              map_home=map_home, map_label=map_label, rule_kinds=_rule_kinds(cp))
+              map_home=map_home, map_label=map_label, rule_kinds=_rule_kinds(cp),
+              feed_settings=feed_settings, feed_settings_error=feed_error)
     try:
         serve(settings, api)
     except (ValueError, OSError) as exc:

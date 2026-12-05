@@ -39,6 +39,11 @@ Everything returned here was typed by attackers or derived from it. The rules:
   writes; every value is checked again on read. A record keeps what was stored when it
   was written; one written without it shows the file's current answer. It never enters a
   ``view_hash`` or a record summary.
+- Threat feeds (``agents.ui.feedscreen``): ``GET /api/feeds`` lists the catalog and custom
+  feeds with their state. ``POST /api/feeds/switch``, ``add`` and ``remove`` change the
+  operator file through ``agents.feeds``' own checks, with an audit record in
+  ``reports/response``; ``POST /api/feeds/test`` downloads and parses one feed without
+  saving, one at a time and a few a minute. Keys are named, never sent or shown.
 - Sightings (``agents.sightings``) are display only. The file is parsed strictly, the last
   good copy stays on show when a new one is refused, and only sightings of listed
   addresses are served.
@@ -72,6 +77,7 @@ from pydantic import ValidationError
 from agents import analyses, identity, triage
 from agents.budget import ip_key
 from agents.chain import source_key
+from agents.feeds import FeedsSettings
 from agents.indicators import CONFIDENCE_RANK, FRAMEWORK_PATTERN
 from agents.indicators import ID_PATTERN as SIGNAL_ID_PATTERN
 from agents.llm import DailyCallCounter
@@ -115,6 +121,7 @@ from agents.triage import (
 from agents.tuner import history as tuner_history
 from agents.ui import activity, logindex, rollup
 from agents.ui.activity import EventIndex
+from agents.ui.feedscreen import FeedsScreen
 from agents.ui.logindex import DEFAULT_MAX_SESSIONS, RangeTooLarge, SessionIndex
 from scenarios.loader import load_overlay
 
@@ -988,6 +995,13 @@ class Api:
     # Each configured behaviour rule's kind by id, for matches written before they carried
     # their kind; without it the rule files under ``detections`` are read.
     rule_kinds: Optional[dict] = None
+    # ``[feeds]`` for the Feeds screen (``agents.feeds.FeedsSettings``), or None with
+    # ``feed_settings_error`` saying why. The transport and resolver are the feed test's
+    # and the save-time host check's; None uses the real ones.
+    feed_settings: Optional[FeedsSettings] = None
+    feed_settings_error: str = ""
+    feed_transport: Optional[object] = None
+    feed_resolver: Optional[Callable] = None
 
     def __post_init__(self) -> None:
         self._sightings = SightingsReader(self.sightings.file(self.paths.state), self.sightings)
@@ -1013,6 +1027,13 @@ class Api:
         self._judged: tuple[object, dict, dict, dict] = (None, {}, {}, {})
         self._rule_kinds = dict(self.rule_kinds) if self.rule_kinds \
             else _rule_kinds(p.detections / "behaviours")
+        self._feeds = FeedsScreen(self.feed_settings, reports=p.reports, by=self._by,
+                                  now=self.now, clock=self.clock,
+                                  transport=self.feed_transport, resolver=self.feed_resolver,
+                                  settings_error=self.feed_settings_error)
+        self._post_routes: dict[str, Callable[[dict], tuple[int, object]]] = {
+            "feeds/switch": self._feeds.switch, "feeds/add": self._feeds.add,
+            "feeds/remove": self._feeds.remove, "feeds/test": self._feeds.test}
         self._routes: list[tuple[re.Pattern, Callable]] = [
             (re.compile(r"overview"), self.overview),
             (re.compile(r"records"), self.records),
@@ -1031,6 +1052,7 @@ class Api:
             (re.compile(r"detections"), self.detections),
             (re.compile(r"detections/([^/]+)/([^/]+)"), self.detection),
             (re.compile(r"honeytokens"), self.honeytokens),
+            (re.compile(r"feeds"), self.feeds_view),
         ]
 
     # -- Routes protocol --
@@ -1048,9 +1070,12 @@ class Api:
             return NOT_FOUND
         rest = path[len("/api/"):]
         m = DECIDE_RE.fullmatch(rest)
-        if m is None and rest not in ("blocklist/unblock", "blocklist/enforce"):
+        if m is None and rest not in ("blocklist/unblock", "blocklist/enforce") \
+                and rest not in self._post_routes:
             return NOT_FOUND
         try:
+            if rest in self._post_routes:
+                return self._post_routes[rest](body)
             if m is not None:
                 return self._decide(m.group(1), m.group(2), body)
             if rest == "blocklist/enforce":
@@ -2397,6 +2422,11 @@ class Api:
         for t in tokens:
             t["value"] = _mask(t["value"])
         return 200, {"scenario": registry.get("scenario"), "tokens": paginate(tokens, query)}
+
+    def feeds_view(self, query: dict[str, str]) -> tuple[int, object]:
+        """The Feeds screen: every catalog and custom feed, its setting and its state
+        (``agents.ui.feedscreen``). Reads only."""
+        return 200, self._feeds.view()
 
     # -- decisions --
 

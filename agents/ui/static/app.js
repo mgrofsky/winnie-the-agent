@@ -6,7 +6,9 @@
 // - Data never becomes an attribute. The exceptions: record, approval, digest, detection
 //   and honeytoken names that match the server's own patterns may build in-app routes or
 //   API paths, and a few fixed sets (judgement, status, tier, transcript role, table
-//   alignment) choose a CSS class through a lookup table. Timestamps become a title only
+//   alignment) choose a CSS class through a lookup table. A feed id that matches the
+//   server's feed id pattern builds element ids for labels, and a catalog feed's terms link
+//   keeps its href only when it parses as a plain https URL. Timestamps become a title only
 //   after they parse as dates. A digest's Markdown link keeps its href only when the target
 //   is one of those in-app routes, rebuilt from its checked parts.
 // - State lives in memory and in the URL hash. Nothing is stored in the browser.
@@ -66,6 +68,11 @@
   const ADDRESS_RE = /^[0-9A-Fa-f:.]{2,45}$/;
   const SOURCE_NET_RE = /^[0-9A-Fa-f:]{2,39}\/64$/;   // an IPv6 source group
   const USER_TIME_RE = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d{1,6})?)?(Z|[+-]\d{2}:\d{2})?)?$/;
+  // Threat feeds (agents/feeds.py): a feed id, and the fields a custom feed has.
+  const FEED_ID_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
+  const FEED_FORM_FIELDS = ["name", "id", "url", "format", "kind", "column", "has_header",
+    "list_path", "value_path", "key_header", "key_prefix", "secret_env", "secret_file",
+    "interval_minutes", "expires_hours", "enabled", "on"];
 
   // Every API path this page requests. Ids are checked against their pattern by the caller
   // and URL-encoded here as well.
@@ -93,6 +100,11 @@
     detection: (kind, name) => "/api/detections/" + enc(kind) + "/" + enc(name),
     honeytokens: "/api/honeytokens",
     map: "/api/map",
+    feeds: "/api/feeds",
+    feedSwitch: "/api/feeds/switch",
+    feedAdd: "/api/feeds/add",
+    feedRemove: "/api/feeds/remove",
+    feedTest: "/api/feeds/test",
   };
 
   const JUDGEMENTS = ["BENIGN", "SUSPICIOUS", "MALICIOUS"];
@@ -122,6 +134,7 @@
     { key: "playbooks", label: "Playbooks", hash: "#/playbooks" },
     { key: "activity", label: "Activity", hash: "#/activity" },
     { key: "map", label: "Map", hash: "#/map" },
+    { key: "feeds", label: "Feeds", hash: "#/feeds" },
   ];
 
   const state = {
@@ -382,7 +395,10 @@
     }
     if (!resp.ok) {
       const message = data && typeof data.error === "string" ? data.error : "HTTP " + resp.status;
-      throw new ApiError(resp.status, message);
+      const err = new ApiError(resp.status, message);
+      // A refused field, for an inline message: only names from the form's fixed list.
+      if (data && FEED_FORM_FIELDS.includes(data.field)) err.field = data.field;
+      throw err;
     }
     if (liveRead) {
       const count = path === API.overview ? data?.totals?.records : data?.totals?.events;
@@ -746,7 +762,7 @@
       ["Monitor", ["overview", "activity", "map"]],
       ["Investigate", ["records", "digests"]],
       ["Respond", ["queue", "playbooks"]],
-      ["System", ["decoy"]],
+      ["System", ["decoy", "feeds"]],
     ];
     for (const [name, keys] of groups) {
       const group = el("div", { cls: "nav-group", attrs: { role: "group", "aria-label": name } },
@@ -802,7 +818,7 @@
       el("div", "header-right", shell.mode, who, shell.updated, refresh));
     shell.main = el("main", "main");
     const hint = el("div", { cls: "footer-hint",
-      text: "Keys: 1-8 switch sections, r refreshes, / searches records or activity, Esc closes a confirmation." });
+      text: "Keys: 1-9 switch sections, r refreshes, / searches records or activity, Esc closes a confirmation." });
     // [geoip] attribution (free databases require credit), plain text.
     const credit = str(state.session.attribution);
     document.body.replaceChildren(header, nav, shell.main, el("footer", "console-footer", hint,
@@ -864,6 +880,7 @@
     if (a === "activity" && !b) return { view: viewActivity, key: "activity" };
     if (a === "activity" && b === "session" && c !== undefined) return { view: viewActivitySession, key: "activity" };
     if (a === "map" && !b) return { view: viewMap, key: "map" };
+    if (a === "feeds" && !b) return { view: viewFeeds, key: "feeds" };
     return { view: viewNotFound, key: null };
   }
 
@@ -970,7 +987,7 @@
     if (target instanceof Element && target.closest("input, select, textarea, button, [contenteditable]")) return;
     if (ev.key === "r") {
       manualRefresh();
-    } else if (/^[1-8]$/.test(ev.key)) {
+    } else if (/^[1-9]$/.test(ev.key)) {
       location.hash = SECTIONS[Number(ev.key) - 1].hash;
     } else if (ev.key === "/") {
       const search = shell.main.querySelector("input[data-search]");
@@ -5372,6 +5389,438 @@
       if (m.flyingNode.textContent !== count) m.flyingNode.textContent = count;
     }
     if ((flying || m.flights.length) && !m.paused && !m.still) kick(m);
+  }
+
+  // ---- screen: feeds --------------------------------------------------------------------
+
+  const FEED_KIND_LABEL = { address: "Addresses", hash: "File hashes", domain: "Domains", url: "URLs" };
+  const FEED_FORMAT_LABEL = { lines: "One per line", csv: "CSV", json: "JSON", jsonl: "JSON lines" };
+  const FEED_TEXT_FIELDS = ["name", "id", "url", "column", "list_path", "value_path", "key_header",
+    "key_prefix", "secret_env", "secret_file"];
+
+  function viewFeeds(route, main) {
+    setTitle("Feeds");
+    const actions = state.session.actions === true;
+    const noticeBox = el("div", { attrs: { "aria-live": "polite" } });
+    const lists = el("div");
+    // Outside the polled part, so a refresh never clears a test result or the form.
+    const testBox = el("div", { cls: "feed-test", attrs: { "aria-live": "polite" } });
+    const add = section("Add a custom feed");
+    main.append(pageHead("Threat feeds"),
+      intro("Lists of known-bad addresses and file hashes this sensor fetches on a schedule and checks " +
+        "sources and captured files against. A match shows on the record and in the Signals filter; it " +
+        "changes no judgement and no blocklist."), noticeBox);
+    if (!actions) {
+      main.append(el("p", "readonly-line",
+        "Read-only. Change feeds in ", el("code", { text: "feeds.toml" }), " in the state directory, " +
+        "or restart the console with actions enabled."));
+    }
+    main.append(lists, testBox, add.node);
+    const ctx = {
+      actions,
+      editable: false,
+      testBox,
+      say: (level, ...kids) => noticeBox.replaceChildren(notice(level, ...kids)),
+      reload: () => refreshView("manual"),
+      form: null,
+    };
+    ctx.form = feedForm(ctx);
+    ctx.form.setEnabled(false);       // until the first answer says the file can be changed
+    add.body.append(ctx.form.node);
+    return {
+      refresh: (kind) => {
+        // A background refresh redraws the lists; it waits while a key name is being typed.
+        if (kind === "poll" && lists.querySelector("form")) return Promise.resolve(true);
+        return fill(lists, () => apiGet(API.feeds), (data) => drawFeeds(obj(data), ctx), kind !== "initial");
+      },
+    };
+  }
+
+  // The rule the server applies to a key name set from the console (agents/ui/feedscreen.py).
+  function keyRuleText(keyFiles) {
+    return "A variable named WINNIE_FEED_ and capitals, digits or _" +
+      (keyFiles ? ", or a file inside [feeds] secret_dir." : ". Key files need [feeds] secret_dir, which is not set.");
+  }
+
+  function drawFeeds(d, ctx) {
+    ctx.keyFiles = d.key_files === true;
+    ctx.form.setKeyRule(keyRuleText(ctx.keyFiles));
+    ctx.editable = ctx.actions && d.writable === true;
+    ctx.form.setEnabled(ctx.editable);
+    const out = [];
+    if (d.available === false) {
+      out.push(notice("bad", "The [feeds] settings in config.ini cannot be read (" + str(d.error) +
+        "). This screen is read-only until they are fixed."));
+    } else if (d.enabled !== true) {
+      out.push(notice("warn", "Threat feeds are off. Set enabled = true under [feeds] in config.ini " +
+        "and restart; until then the catalog is shown read-only."));
+    }
+    if (d.available !== false && str(d.error)) {
+      out.push(notice("bad", el("span", { cls: "wrap", text: str(d.error) })));
+    }
+    const all = arr(d.feeds).map(obj).filter((f) => typeof f.id === "string" && FEED_ID_RE.test(f.id));
+    const limits = obj(d.limits);
+    const catalog = section("Catalog", { flush: true });
+    const catalogItems = all.filter((f) => f.custom !== true);
+    append(catalog.body, [catalogItems.length ? feedTable(catalogItems, ctx, false)
+      : empty("The catalog lists no feeds.")]);
+    const customs = section("Custom feeds", { flush: true, extra: el("span", { cls: "muted",
+      text: num(limits.custom) + " of " + num(limits.max_custom) }) });
+    const customItems = all.filter((f) => f.custom === true);
+    append(customs.body, [customItems.length ? feedTable(customItems, ctx, true)
+      : empty("No custom feeds. Add one below with an https address the sensor can reach.")]);
+    out.push(catalog.node, customs.node);
+    if (typeof limits.on === "number" && typeof limits.max_on === "number") {
+      out.push(el("p", { cls: "muted", text: num(limits.on) + " of at most " + num(limits.max_on) +
+        " feeds are on ([feeds] max_feeds). Feeds are fetched by the scheduled run, not by this console." }));
+    }
+    return out;
+  }
+
+  // Element ids for one feed's labels, from an id the caller checked against FEED_ID_RE.
+  function feedDomId(id, part) {
+    return "feed-" + id + "-" + part;
+  }
+
+  // The terms page as a link that opens in a new tab, when the value is a plain https URL
+  // with no credentials; otherwise it is shown as text.
+  function termsLink(value) {
+    const text = str(value);
+    if (!text) return null;
+    let u = null;
+    try {
+      u = new URL(text);
+    } catch (err) {
+      u = null;
+    }
+    if (!u || u.protocol.slice(0, -1) !== "https" || u.username || u.password) {
+      return el("span", { cls: "mono wrap faint", text: text });
+    }
+    const a = el("a", { attrs: { href: u.href, target: "_blank", rel: "noopener noreferrer" }, text: "Terms" });
+    return a;
+  }
+
+  function secretText(f) {
+    if (f.needs_key !== true) return el("span", { cls: "faint", text: "Not needed" });
+    if (str(f.secret_env)) return el("span", null, el("span", { cls: "muted", text: "variable " }), mono(f.secret_env));
+    if (str(f.secret_file)) return el("span", null, el("span", { cls: "muted", text: "file " }), mono(f.secret_file));
+    return el("span", { cls: "faint", text: "No key named" });
+  }
+
+  function feedTable(items, ctx, custom) {
+    const columns = [{ label: "Feed" }, { label: "Kind" }, { label: "On" }, { label: "Key" },
+      { label: "Last fetch" }, { label: "Entries", num: true }, { label: "Next run" },
+      { label: "Last error" }, { label: "" }];
+    let wrap = null;
+    const rows = items.map((f) => {
+      const id = f.id;
+      const nameNode = el("strong", { text: str(f.name) || id, attrs: { id: feedDomId(id, "name") } });
+      const credit = str(f.attribution) ? el("div", { cls: "faint", text: str(f.attribution) }) : null;
+      const feedCell = el("div", "stack feed-name", el("div", null, nameNode, " ", el("span", { cls: "muted mono", text: id })),
+        custom ? el("div", { cls: "mono wrap faint", text: str(f.url) }) : null,
+        credit, termsLink(f.terms_url));
+      const sw = el("input", { attrs: { type: "checkbox", role: "switch", "aria-labelledby": feedDomId(id, "name") } });
+      sw.checked = f.on === true;
+      sw.disabled = !ctx.editable;
+      sw.addEventListener("change", () => switchFeed(f, sw, ctx));
+      const onCell = el("label", "feed-switch", sw,
+        el("span", { cls: "muted", attrs: { "aria-hidden": "true" }, text: f.on === true ? "On" : "Off" }));
+      const keyCell = el("div", "stack", secretText(f));
+      if (f.needs_key === true && ctx.editable) {
+        keyCell.append(button("Name the key", () => keyForm(f, keyCell, ctx), "btn-small btn-link"));
+      }
+      const stale = f.stale === true ? badge("stale", "st-bad") : null;
+      const fetched = el("span", null, timeNode(f.last_fetch, "Never"), stale ? " " : null, stale);
+      const next = f.on === true ? timeNode(f.next_run, "At the next run") : el("span", { cls: "faint", text: "-" });
+      const lastError = str(f.last_error) ? el("span", { cls: "mono wrap feed-error", text: str(f.last_error) })
+        : el("span", { cls: "faint", text: "-" });
+      const tools = el("div", "stack");
+      const test = button("Test", () => runFeedTest({ id: id }, str(f.name) || id, ctx.testBox, test, ctx),
+        "btn-small");
+      test.id = feedDomId(id, "test");
+      test.setAttribute("aria-labelledby", feedDomId(id, "test") + " " + feedDomId(id, "name"));
+      test.disabled = !ctx.editable;
+      tools.append(test);
+      if (custom) {
+        const remove = button("Remove", () => openConfirm(wrap, {
+          title: "Remove the custom feed " + (str(f.name) || id) + "?",
+          rows: [["Id", mono(id)], ["Address", el("span", { cls: "mono wrap", text: str(f.url) })]],
+          note: "It is taken out of feeds.toml. The scheduled fetch then drops its entries from the store.",
+          confirmLabel: "Remove",
+          danger: true,
+          onConfirm: () => removeFeed(f, ctx),
+        }), "btn-small btn-danger");
+        remove.id = feedDomId(id, "remove");
+        remove.setAttribute("aria-labelledby", feedDomId(id, "remove") + " " + feedDomId(id, "name"));
+        remove.disabled = !ctx.editable;
+        tools.append(remove);
+      }
+      return { cells: [feedCell, str(lookup(FEED_KIND_LABEL, f.kind, f.kind)), onCell, keyCell, fetched,
+        num(f.entries), next, lastError, tools] };
+    });
+    wrap = table(columns, rows);
+    return wrap;
+  }
+
+  async function switchFeed(f, sw, ctx) {
+    const on = sw.checked;
+    const name = str(f.name) || f.id;
+    if (on && f.needs_key === true && !str(f.secret_env) && !str(f.secret_file)) {
+      sw.checked = false;
+      ctx.say("warn", name + " needs a key. Name the environment variable or file that holds it first.");
+      return;
+    }
+    sw.disabled = true;
+    try {
+      await apiPost(API.feedSwitch, { id: f.id, on: on });
+      ctx.say("ok", name + (on ? " is on. The next scheduled fetch downloads it." :
+        " is off. The next scheduled fetch drops its entries."));
+    } catch (err) {
+      if (err.status === 401) return;
+      sw.checked = !on;
+      ctx.say("bad", "Turning " + name + (on ? " on" : " off") + " was refused: ",
+        el("span", { cls: "mono wrap", text: err.message }));
+    }
+    await ctx.reload();
+  }
+
+  // A small inline form for a keyed feed's secret: an environment variable name or a file
+  // path. The key itself is never typed here.
+  function keyForm(f, after, ctx) {
+    if (after.querySelector("form")) return;
+    const kind = el("select", { attrs: { name: "where" } },
+      el("option", { attrs: { value: "secret_env" }, text: "Environment variable" }),
+      el("option", { attrs: { value: "secret_file" }, text: "Secret file" }));
+    const value = el("input", { attrs: { type: "text", name: "value", autocomplete: "off", spellcheck: "false",
+      maxlength: "1024" } });
+    const msg = el("p", { cls: "field-error", attrs: { role: "status" } });
+    const rule = el("p", { cls: "faint field-hint", text: keyRuleText(ctx.keyFiles === true) });
+    const form = el("form", "feed-key-form",
+      el("label", "field", el("span", { text: "Where the key is" }), kind),
+      el("label", "field", el("span", { text: "Name or path (not the key)" }), value),
+      rule,
+      el("div", "confirm-buttons",
+        el("button", { cls: "btn btn-small btn-primary", attrs: { type: "submit" }, text: "Save" }),
+        button("Cancel", () => form.remove(), "btn-small")), msg);
+    form.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const body = { id: f.id, on: f.on === true };
+      body[kind.value === "secret_file" ? "secret_file" : "secret_env"] = value.value.trim();
+      msg.textContent = "Saving...";
+      try {
+        await apiPost(API.feedSwitch, body);
+        ctx.say("ok", "The key name for " + (str(f.name) || f.id) + " is saved.");
+        await ctx.reload();
+      } catch (err) {
+        if (err.status === 401) return;
+        msg.textContent = err.message;
+      }
+    });
+    after.append(form);
+    value.focus();
+  }
+
+  async function removeFeed(f, ctx) {
+    const name = str(f.name) || f.id;
+    try {
+      await apiPost(API.feedRemove, { id: f.id });
+      ctx.say("ok", "Removed the custom feed " + name + ".");
+    } catch (err) {
+      if (err.status === 401) return;
+      ctx.say("bad", "Removing " + name + " was refused: ", el("span", { cls: "mono wrap", text: err.message }));
+    }
+    await ctx.reload();
+  }
+
+  // Runs one test (a stored feed by id, or an unsaved definition) and shows the counts and
+  // the samples in `box`. The server limits how often; its refusal is shown as given.
+  async function runFeedTest(body, label, box, control, ctx) {
+    control.disabled = true;
+    box.replaceChildren(el("p", { cls: "muted", text: "Testing " + label + "..." }));
+    try {
+      const res = obj(await apiPost(API.feedTest, body));
+      if (res.ok === true) {
+        const samples = arr(res.samples).map(str);
+        box.replaceChildren(notice("ok",
+          el("div", { text: "Test of " + label + ": " + plural(res.entries, "entry", "entries") + ", " +
+            num(res.dropped) + " dropped. Nothing was saved." }),
+          samples.length ? el("div", null, el("div", { cls: "label", text: "Samples" }),
+            el("ul", "feed-samples", samples.map((s) => el("li", { cls: "mono wrap", text: s })))) : null));
+      } else {
+        box.replaceChildren(notice("warn", "Test of " + label + " failed: ",
+          el("span", { cls: "mono wrap", text: str(res.error) })));
+      }
+    } catch (err) {
+      if (err.status === 401) return;
+      box.replaceChildren(notice("bad", "Test of " + label + " was refused: ",
+        el("span", { cls: "mono wrap", text: err.message })));
+      if (err.field && ctx.form) ctx.form.showError(err.field, err.message);
+    } finally {
+      control.disabled = !ctx.editable;
+    }
+  }
+
+  // The "Add a custom feed" form. Built once per visit, outside the polled list, so typing
+  // survives a refresh. Every value is checked again by the server, whose messages are shown
+  // next to the field they name.
+  function feedForm(ctx) {
+    const errors = {};
+    const inputs = {};
+    // The label names the field; the hint and the server's message describe it. Ids come
+    // from the fixed field names above.
+    const fieldNode = (name, label, control, hint) => {
+      const base = "feed-form-" + name;
+      inputs[name] = control;
+      control.id = base;
+      const err = el("p", { cls: "field-error", attrs: { id: base + "-error" } });
+      err.hidden = true;
+      errors[name] = err;
+      control.setAttribute("aria-describedby", (hint ? base + "-hint " : "") + base + "-error");
+      return el("div", "field", el("label", { attrs: { for: base }, text: label }), control,
+        hint ? el("span", { cls: "faint field-hint", attrs: { id: base + "-hint" }, text: hint }) : null, err);
+    };
+    const text = (name, label, max, hint, wide) => fieldNode(name, label,
+      el("input", { cls: wide ? "wide" : "", attrs: { type: "text", name: name, autocomplete: "off",
+        spellcheck: "false", maxlength: String(max) } }), hint);
+    const number = (name, label, value, min, max, hint) => {
+      // The default is the attribute, so the form's reset puts it back.
+      const i = el("input", { attrs: { type: "number", name: name, min: String(min), max: String(max), step: "1",
+        value: String(value) } });
+      return fieldNode(name, label, i, hint);
+    };
+    const select = (name, label, table) => fieldNode(name, label, el("select", { attrs: { name: name } },
+      Object.keys(table).map((k) => el("option", { attrs: { value: k }, text: table[k] }))));
+    const check = (name, label) => {
+      const box = el("input", { attrs: { type: "checkbox", name: name } });
+      inputs[name] = box;
+      return el("label", "field field-check", box, el("span", { text: label }));
+    };
+
+    const keyRule = el("p", { cls: "faint field-hint feed-key-rule", text: keyRuleText(false) });
+    const csvOnly = el("div", "feed-form-row",
+      text("column", "Column (number from 0, or a header name)", 64),
+      check("has_header", "The first row is a header"));
+    const jsonOnly = el("div", "feed-form-row",
+      text("list_path", "List path (JSON)", 200, "Dotted path to the list, empty for the top level"),
+      text("value_path", "Value path", 200, "Dotted path to the value in each item"));
+    const fieldset = el("fieldset", "feed-form-fields",
+      el("legend", { cls: "visually-hidden", text: "Custom feed" }),
+      el("div", "feed-form-row",
+        text("name", "Name", 120),
+        text("id", "Id (optional)", 48, "Lower-case letters, digits, - and _; made from the name when empty"),
+        text("url", "Address", 2048, "An https address on port 443, without a query string", true)),
+      el("div", "feed-form-row",
+        select("format", "Format", FEED_FORMAT_LABEL),
+        select("kind", "Holds", FEED_KIND_LABEL),
+        number("interval_minutes", "Fetch every (minutes)", 60, 60, 10080, "At least 60"),
+        number("expires_hours", "Stale after (hours)", 24, 1, 2160, "At least two fetch intervals")),
+      csvOnly, jsonOnly,
+      el("div", "feed-form-row",
+        text("key_header", "Key header (keyed feeds only)", 64, "For example X-Api-Key"),
+        text("key_prefix", "Key prefix", 16, "For example Bearer and a space"),
+        text("secret_env", "Key environment variable", 128, "The variable's name, not the key"),
+        text("secret_file", "or key file", 1024, "An absolute path, not the key")),
+      keyRule,
+      el("div", "feed-form-row", check("enabled", "Turn it on when added")));
+    const status = el("div", { attrs: { "aria-live": "polite" } });
+    const testBox = el("div", { cls: "feed-test", attrs: { "aria-live": "polite" } });
+    const testButton = button("Test", () => {
+      clearErrors();
+      runFeedTest({ feed: collect() }, "the new feed", testBox, testButton, ctx);
+    }, "btn-small");
+    const submit = el("button", { cls: "btn btn-primary", attrs: { type: "submit" }, text: "Add feed" });
+    const form = el("form", { cls: "feed-form", attrs: { "aria-label": "Add a custom feed" } },
+      fieldset, el("div", "confirm-buttons", submit, testButton), status, testBox);
+
+    function showFormat() {
+      const fmt = inputs.format.value;
+      csvOnly.hidden = fmt !== "csv";
+      jsonOnly.hidden = fmt !== "json" && fmt !== "jsonl";
+      errors.list_path.parentElement.hidden = fmt !== "json";
+    }
+    inputs.format.addEventListener("change", showFormat);
+    showFormat();
+
+    function clearErrors() {
+      for (const name of Object.keys(errors)) {
+        errors[name].hidden = true;
+        errors[name].textContent = "";
+        inputs[name].removeAttribute("aria-invalid");
+      }
+      status.replaceChildren();
+    }
+
+    function showError(name, message) {
+      if (Object.prototype.hasOwnProperty.call(errors, name)) {
+        errors[name].textContent = message;
+        errors[name].hidden = false;
+        inputs[name].setAttribute("aria-invalid", "true");
+        if (errors[name].parentElement.parentElement.hidden) errors[name].parentElement.parentElement.hidden = false;
+        inputs[name].focus();
+      } else {
+        status.replaceChildren(notice("bad", el("span", { cls: "wrap", text: message })));
+      }
+    }
+
+    // The request body: trimmed text, whole numbers, and only the fields this format uses.
+    function collect() {
+      const fmt = inputs.format.value;
+      const body = {};
+      for (const name of FEED_TEXT_FIELDS) {
+        // A key prefix keeps its trailing space ("Bearer "); everything else is trimmed.
+        const raw = inputs[name].value;
+        const value = name === "key_prefix" ? raw.replace(/^\s+/, "") : raw.trim();
+        if (value.trim()) body[name] = value;
+      }
+      body.format = fmt;
+      body.kind = inputs.kind.value;
+      for (const name of ["interval_minutes", "expires_hours"]) {
+        const n = Number.parseInt(inputs[name].value, 10);
+        if (Number.isFinite(n)) body[name] = n;
+      }
+      if (fmt !== "csv") delete body.column;
+      else if (/^\d{1,4}$/.test(body.column || "")) body.column = Number(body.column);
+      if (fmt === "csv" && inputs.has_header.checked) body.has_header = true;
+      if (fmt !== "json") delete body.list_path;
+      if (fmt !== "json" && fmt !== "jsonl") delete body.value_path;
+      if (inputs.enabled.checked) body.enabled = true;
+      return body;
+    }
+
+    form.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      clearErrors();
+      const body = collect();
+      submit.disabled = true;
+      status.replaceChildren(el("p", { cls: "muted", text: "Adding..." }));
+      try {
+        const res = obj(await apiPost(API.feedAdd, body));
+        status.replaceChildren(notice("ok", "Added " + (body.name || str(res.id)) +
+          (res.on === true ? "; it is on." : "; it is off until you turn it on.")));
+        form.reset();
+        showFormat();
+        await ctx.reload();
+      } catch (err) {
+        if (err.status === 401) return;
+        if (err.field) showError(err.field, err.message);
+        else status.replaceChildren(notice("bad", "The feed was not added: ", el("span", { cls: "wrap", text: err.message })));
+      } finally {
+        submit.disabled = !ctx.editable;
+      }
+    });
+
+    return {
+      node: form,
+      showError,
+      setKeyRule: (text) => {
+        keyRule.textContent = text;
+      },
+      setEnabled: (on) => {
+        fieldset.disabled = !on;
+        submit.disabled = !on;
+        testButton.disabled = !on;
+      },
+    };
   }
 
   // ---- screen: not found ----------------------------------------------------------------
