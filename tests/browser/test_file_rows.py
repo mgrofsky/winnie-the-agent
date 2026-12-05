@@ -47,6 +47,39 @@ def test_file_rows_show_the_hash_and_hostile_names_as_text(signed_in, lab):
     assert seen.problems() == []
 
 
+def test_a_hash_feed_match_shows_its_feed_name_beside_the_hash(signed_in, lab):
+    from agents.feedstore import FeedMatch
+    from agents.triage import FileEntry, with_feeds, write_record
+
+    page, seen = signed_in
+    rid = "campaign-ftp-198.51.100.97-feedfiles"
+    hostile_feed = "<img src=x onerror=\"window.__winnie_xss=1\"> hashes"
+
+    class Matcher:
+        def __call__(self, src):
+            return []
+
+        def lookup_hash(self, sha):
+            return [FeedMatch("example-hashes", hostile_feed, "hash", SHA,
+                              "2026-12-03T06:00:00Z")]
+
+    record = with_feeds(_record(rid, "campaign", "ftp", "198.51.100.97", lab.tree.now,
+                                "SUSPICIOUS",
+                                files=[FileEntry(at="2026-11-01T12:00:00+00:00", op="write",
+                                                 name="/up/a.bin", size=40, service="ftp",
+                                                 sha256=SHA)]), Matcher())
+    write_record(record, lab.tree.reports)
+    page.goto(f"{lab.base_url}/#/records/{rid}")
+    page.wait_for_load_state("networkidle")
+    files = page.locator("section.section", has=page.get_by_role("heading", name="Files (1)"))
+    cell = files.locator("tbody tr").nth(0).locator("td").last
+    expect(cell).to_contain_text(SHA[:12] + "…")
+    expect(cell).to_contain_text("in feed: " + hostile_feed)
+    expect(cell.get_by_text(SHA[:12] + "…", exact=True)).to_have_attribute("title", SHA)
+    assert_nothing_injected(page)
+    assert seen.problems() == []
+
+
 def test_a_record_without_files_has_no_files_section(signed_in, lab):
     from agents.triage import write_record
 

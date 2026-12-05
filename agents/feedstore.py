@@ -348,24 +348,41 @@ def _insert_feed(con: sqlite3.Connection, meta: FeedMeta, entries: Iterable, *,
         for i in range(0, len(rows), _INSERT_BATCH):
             con.executemany("INSERT INTO feed_nets VALUES (?, ?, ?, ?)",
                             rows[i:i + _INSERT_BATCH])
+        count = len(rows)
     else:
+        # One sorted list of keys is the only copy held; duplicates sit side by side and
+        # are skipped as the rows are written, so no set and no list of rows is built.
+        keys = sorted(_entry_key(meta.kind, value) for value in entries)
         code = _VALUE_KIND_CODES[meta.kind]
-        keys = set()
-        for value in entries:
-            key = _value_key(meta.kind, value) if isinstance(value, str) else None
-            if key is None:
-                raise FeedStoreError("an entry does not fit the feed's kind")
-            keys.add(key)
-        rows = [(code, k, num) for k in sorted(keys)]
-        for i in range(0, len(rows), _INSERT_BATCH):
-            con.executemany("INSERT INTO feed_values VALUES (?, ?, ?)",
-                            rows[i:i + _INSERT_BATCH])
-    if not rows and not allow_empty:
+        written = [0]
+
+        def value_rows() -> Iterator[tuple]:
+            last = None
+            for key in keys:
+                if key != last:
+                    written[0] += 1
+                    last = key
+                    yield (code, key, num)
+
+        con.executemany("INSERT INTO feed_values VALUES (?, ?, ?)", value_rows())
+        count = written[0]
+    if not count and not allow_empty:
         raise FeedStoreError("a feed needs at least one entry")
     con.execute("INSERT INTO feeds VALUES (?, ?, ?, ?, ?, ?, NULL, ?)",
-                (meta.id, num, meta.name, meta.kind, _epoch(meta.fetched_at), len(rows),
+                (meta.id, num, meta.name, meta.kind, _epoch(meta.fetched_at), count,
                  _epoch(meta.expires_at)))
-    return len(rows)
+    return count
+
+
+def _entry_key(kind: str, value: object) -> bytes:
+    """The stored key of one hash, domain or URL entry: a string of the feed's kind, or for
+    a hash feed also its 32 raw bytes (``feedparse.parse_feed(compact=True)``)."""
+    if kind == "hash" and isinstance(value, bytes) and len(value) == 32:
+        return value
+    key = _value_key(kind, value) if isinstance(value, str) else None
+    if key is None:
+        raise FeedStoreError("an entry does not fit the feed's kind")
+    return key
 
 
 # ---- writers -------------------------------------------------------------------------------
@@ -374,7 +391,8 @@ def replace_feed(path: Union[str, Path], meta: FeedMeta, entries: Iterable, *,
                  allow_empty: bool = False) -> int:
     """Replace one feed's entries and clear its last error. Every other feed is carried
     over unchanged. ``entries`` are networks for an address feed and strings otherwise
-    (``ParseResult.entries``). No entries raises, unless ``allow_empty``: the feed is then
+    (``ParseResult.entries``); a hash feed also takes each SHA-256 as its 32 raw bytes
+    (``parse_feed(compact=True)``). No entries raises, unless ``allow_empty``: the feed is then
     kept as a row with ``entry_count`` 0 and its old rows are removed. Returns the number
     of entries stored."""
     _check_meta(meta)
@@ -595,19 +613,24 @@ class FeedReader:
             if stored is None:
                 return []
             shown = feedparse.normalize_value(kind, key) or ""
-            allowed = None if only is None else frozenset(only)
-            rows = self._query(_VALUE_LOOKUP, (
-                _VALUE_KIND_CODES[kind], stored, _now_epoch(now),
-                MAX_MATCHES_PER_LOOKUP if allowed is None else _ONLY_SCAN))
+            sql, params = _VALUE_LOOKUP, [_VALUE_KIND_CODES[kind], stored, _now_epoch(now)]
+            if only is not None:
+                ids = sorted({i for i in only if isinstance(i, str)})[:MAX_FEEDS]
+                if not ids:
+                    return []
+                sql = sql.replace("ORDER BY", "AND f.id IN (%s) ORDER BY"
+                                  % ", ".join("?" * len(ids)))
+                params += ids
+            rows = self._query(sql, params + [MAX_MATCHES_PER_LOOKUP])
             return [FeedMatch(fid, name, fkind, shown, _iso(fetched) or "")
-                    for fid, name, fkind, fetched in rows
-                    if allowed is None or fid in allowed][:MAX_MATCHES_PER_LOOKUP]
+                    for fid, name, fkind, fetched in rows]
         except Exception:  # noqa: BLE001 - never raises into a caller
             return []
 
     def lookup_hash(self, sha256: object, *, now: Optional[datetime.datetime] = None,
                     only: Optional[Iterable[str]] = None) -> list[FeedMatch]:
-        """The hash feeds holding a SHA-256 (64 hex characters, any case)."""
+        """The hash feeds holding a SHA-256 (64 hex characters, any case); with ``only``,
+        among those feed ids only."""
         return self.lookup_value("hash", sha256, now=now, only=only)  # type: ignore[arg-type]
 
     def feeds_status(self, now: Optional[datetime.datetime] = None) -> list[FeedStatus]:

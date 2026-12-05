@@ -8,6 +8,7 @@ built in the test's own folder, and no network.
 from __future__ import annotations
 
 import datetime
+import hashlib
 import ipaddress
 import json
 
@@ -19,7 +20,10 @@ from agents.addresses import public_for_tests
 from agents.feedstore import FeedMatch, FeedMeta
 from agents.triage import (
     FEED_MATCHES_MAX,
+    FILE_FEED_MATCHES_MAX,
+    FILES_KEPT,
     FeedMatchInfo,
+    FileEntry,
     TriageRecord,
     digest,
     findings_lines,
@@ -34,6 +38,9 @@ LATER = T0 + datetime.timedelta(days=1)
 SRC = "198.51.100.34"
 OTHER = "198.51.100.35"
 V6_KEY = "2001:db8:1:2::/64"
+H1 = hashlib.sha256(b"synthetic-upload-1").hexdigest()
+H2 = hashlib.sha256(b"synthetic-upload-2").hexdigest()
+H3 = hashlib.sha256(b"synthetic-upload-3").hexdigest()
 
 
 @pytest.fixture(autouse=True)
@@ -72,8 +79,32 @@ def feeds_on(catalog, operator_file, on=("test-drop",), known=("test-drop", "sec
     """A catalog holding ``known`` and an operator file that turns ``on`` on."""
     catalog.parent.mkdir(parents=True, exist_ok=True)
     operator_file.parent.mkdir(parents=True, exist_ok=True)
+    known = tuple(dict.fromkeys((*known, *on)))
     catalog.write_text("".join(CATALOG_ENTRY % (i, i, i) for i in known))
     operator_file.write_text("".join(f"[catalog.{i}]\nenabled = true\n" for i in on))
+
+
+def add_hash_feed(store, feed_id="test-hashes", name="Test hash list", hashes=(H1,),
+                  fetched=None, expires=None):
+    fetched = fetched or wall()
+    expires = expires if expires is not None else fetched + datetime.timedelta(days=1)
+    feedstore.replace_feed(store, FeedMeta(feed_id, name, "hash", fetched, expires),
+                           list(hashes))
+
+
+def ftp_upload(ip=SRC, sha=H1, name="/up/x.bin", minutes=0.2, task="ftp-1"):
+    """A captured FTP upload: a login, then a STOR whose bytes the quarantine kept whole."""
+    return [trap_event("ftp", "auth_attempt", ip, task, minutes=minutes - 0.1,
+                       username="anonymous", password="x", success=True),
+            trap_event("ftp", "command", ip, task, minutes, dst_port=21,
+                       data={"cmd": "STOR", "path": name, "filename": name.rsplit("/", 1)[1],
+                             "size": 40, "stored": True, "sha256": sha, "high_signal": True,
+                             "signal": "ftp_upload"})]
+
+
+def files_of(sha_list):
+    return [FileEntry(at=T0.isoformat(), op="write", name=f"/up/{i}.bin", size=4,
+                      service="ftp", sha256=s) for i, s in enumerate(sha_list)]
 
 
 def redis_takeover(ip=SRC):
@@ -179,6 +210,157 @@ def test_an_ipv6_campaign_matches_by_its_64_and_never_act_on_inside_it_excludes(
     assert m("2001:db8:1::/48") == []                       # not a source key
     record = rec(ip=V6_KEY).model_copy(update={"id": "campaign-redis-v6"})
     assert [x.value for x in with_feeds(record, m).feed_matches] == ["2001:db8::/32"]
+
+
+# ---- hash matches on a record's files ------------------------------------------------------
+
+def test_a_captured_upload_in_a_hash_feed_gets_a_match_on_its_file(tmp_path):
+    store = tmp_path / "feeds.sqlite"
+    fetched = wall()
+    add_hash_feed(store, hashes=(H1,), fetched=fetched)
+    events = ftp_upload(sha=H1) + ftp_upload(sha=H2, name="/up/y.bin", minutes=0.4)
+    reports = triage(tmp_path, events, feeds.FeedMatcher(store))
+    (record,) = load_records(reports)
+    assert [(f.sha256, [m.model_dump() for m in f.feed_matches]) for f in record.files] == [
+        (H1, [{"feed_id": "test-hashes", "feed_name": "Test hash list", "kind": "hash",
+               "value": H1, "feed_date": fetched.isoformat().replace("+00:00", "Z")}]),
+        (H2, [])]
+    assert record.feed_matches == []                        # the address is in no feed
+    raw = json.loads(next((reports / "campaigns").glob("*.json")).read_text())
+    assert list(raw["files"][0])[-1] == "feed_matches"
+    assert "feed_matches" not in raw["files"][1] and "feed_matches" not in raw
+
+
+def test_each_distinct_hash_is_looked_up_once_and_capped(tmp_path):
+    store = tmp_path / "feeds.sqlite"
+    for i in range(FILE_FEED_MATCHES_MAX + 3):
+        add_hash_feed(store, f"hashes-{i:02d}", f"Hashes {i:02d}", hashes=(H1, H3))
+    matcher = feeds.FeedMatcher(store)
+    asked = []
+    real = matcher.reader.lookup_hash
+
+    def counting(sha, **kw):
+        asked.append(sha)
+        return real(sha, **kw)
+
+    matcher.reader.lookup_hash = counting
+    record = rec(files=files_of([H1, H2, H1, "", H3, H1]))
+    out = with_feeds(record, matcher).files
+    assert asked == [H1, H2, H3]
+    assert [len(f.feed_matches) for f in out] == [FILE_FEED_MATCHES_MAX, 0, 4, 0, 4, 4]
+    assert [m.feed_id for m in out[0].feed_matches] == [f"hashes-{i:02d}" for i in range(4)]
+    # Lookups stop at FILES_KEPT distinct hashes per record.
+    many = [hashlib.sha256(b"synthetic-%d" % i).hexdigest() for i in range(FILES_KEPT + 20)]
+    asked.clear()
+    big = rec().model_copy(update={"files": files_of(many)})
+    with_feeds(big, matcher)
+    assert len(asked) == FILES_KEPT
+
+
+def test_file_matches_keep_only_hash_matches_of_the_files_own_hash():
+    good = FeedMatch("test-hashes", "<b>x</b>\x00\x1b[2J", "hash", H1, "2026-12-01T06:00:00Z")
+
+    class Matcher:
+        def __call__(self, source):
+            return []
+
+        def lookup_hash(self, sha):
+            return [FeedMatch("other", "Other", "hash", H2, ""),         # another hash
+                    FeedMatch("addr", "Addr", "address", "198.51.100.0/24", ""),
+                    FeedMatch("Bad Id", "n", "hash", H1, ""),
+                    FeedMatch("short", "n", "hash", H1[:10], ""),
+                    "not a match", good]
+
+    out = with_feeds(rec(files=files_of([H1])), Matcher())
+    [m] = out.files[0].feed_matches
+    assert (m.feed_id, m.value, m.kind) == ("test-hashes", H1, "hash")
+    assert m.feed_name.startswith("<b>x</b>") and all(c.isprintable() for c in m.feed_name)
+
+    class Broken(Matcher):
+        def lookup_hash(self, sha):
+            raise RuntimeError("store gone")
+
+    assert with_feeds(rec(files=files_of([H1])), Broken()).files[0].feed_matches == []
+    # A plain callable has no hash lookup; files are left as they are.
+    assert with_feeds(rec(files=files_of([H1])), lambda s: []).files[0].feed_matches == []
+    # An unverified source still has its captured files looked up (they came over TCP).
+    spoofable = rec(files=files_of([H1])).model_copy(update={"unverified_source": True})
+    assert with_feeds(spoofable, Matcher()).files[0].feed_matches[0].value == H1
+
+
+def test_a_hash_feed_turned_off_does_not_match(tmp_path):
+    store = tmp_path / "feeds.sqlite"
+    add_hash_feed(store, "on-hashes", "On hashes", hashes=(H1,))
+    add_hash_feed(store, "off-hashes", "Off hashes", hashes=(H1, H2))
+    record = rec(files=files_of([H1, H2]))
+    out = with_feeds(record, feeds.FeedMatcher(store, only={"on-hashes"})).files
+    assert [[m.feed_id for m in f.feed_matches] for f in out] == [["on-hashes"], []]
+    assert with_feeds(record, feeds.FeedMatcher(store, only=())) is record
+    everything = with_feeds(record, feeds.FeedMatcher(store)).files
+    assert [[m.feed_id for m in f.feed_matches] for f in everything] == [
+        ["off-hashes", "on-hashes"], ["off-hashes"]]
+
+
+def test_an_expired_hash_feed_and_feeds_off_match_no_file(tmp_path):
+    store = tmp_path / "feeds.sqlite"
+    add_hash_feed(store, fetched=wall() - datetime.timedelta(days=3),
+                  expires=wall() - datetime.timedelta(hours=1))
+    record = rec(files=files_of([H1]))
+    assert with_feeds(record, feeds.FeedMatcher(store)) is record
+    assert with_feeds(record, None) is record
+
+
+@pytest.mark.parametrize("match", [
+    {"feed_id": "x", "feed_name": "ok", "kind": "hash", "value": H2},          # another hash
+    {"feed_id": "x", "feed_name": "ok", "kind": "address", "value": "198.51.100.0/24"},
+    {"feed_id": "x", "feed_name": "ok", "kind": "hash", "value": H1.upper()},
+    {"feed_id": "x", "feed_name": "<b>\u0007", "kind": "hash", "value": H1},
+    {"feed_id": "x", "feed_name": "ok", "kind": "hash", "value": H1, "extra": 1},
+])
+def test_a_tampered_stored_file_match_is_refused_on_read(tmp_path, match):
+    write_record(rec(files=files_of([H1])), tmp_path)
+    path = next((tmp_path / "campaigns").glob("*.json"))
+    raw = json.loads(path.read_text())
+    raw["files"][0]["feed_matches"] = [match]
+    path.write_text(json.dumps(raw))
+    assert load_records(tmp_path) == []
+
+
+def test_too_many_stored_file_matches_or_one_on_a_file_without_a_hash_are_refused(tmp_path):
+    entry = {"feed_id": "x", "feed_name": "ok", "kind": "hash", "value": H1}
+    for files, matches in ((files_of([H1]), [dict(entry, feed_id=f"x{i}") for i in range(5)]),
+                           (files_of([""]), [entry])):
+        write_record(rec(files=files), tmp_path)
+        path = next((tmp_path / "campaigns").glob("*.json"))
+        raw = json.loads(path.read_text())
+        raw["files"][0]["feed_matches"] = matches
+        path.write_text(json.dumps(raw))
+        assert load_records(tmp_path) == []
+
+
+def test_file_entries_without_a_match_are_stored_as_before(tmp_path):
+    plain = rec(files=files_of([H1, H2]))
+    write_record(plain, tmp_path / "a")
+    write_record(with_feeds(plain, feeds.FeedMatcher(tmp_path / "none.sqlite")), tmp_path / "b")
+    texts = [next((tmp_path / d / "campaigns").glob("*.json")).read_text() for d in "ab"]
+    assert texts[0] == texts[1] and "feed_matches" not in texts[0]
+    match = FeedMatch("test-hashes", "Test hash list", "hash", H2, "2026-12-01T06:00:00Z")
+
+    class Matcher:
+        def __call__(self, source):
+            return []
+
+        def lookup_hash(self, sha):
+            return [match] if sha == H2 else []
+
+    write_record(with_feeds(plain, Matcher()), tmp_path / "c")
+    stored = json.loads(next((tmp_path / "c" / "campaigns").glob("*.json")).read_text())
+    assert stored["files"][1].pop("feed_matches") == [{
+        "feed_id": "test-hashes", "feed_name": "Test hash list", "kind": "hash", "value": H2,
+        "feed_date": "2026-12-01T06:00:00Z"}]
+    assert stored == json.loads(texts[0])
+    [back] = load_records(tmp_path / "c")
+    assert back.files[1].feed_matches[0].feed_id == "test-hashes"
 
 
 # ---- what is kept on the record ------------------------------------------------------------
@@ -335,6 +517,16 @@ def test_cli_triage_with_feeds_off_or_a_bad_never_act_on_looks_nothing_up(tmp_pa
     assert [r.feed_matches for r in broken] == [[]]
 
 
+def test_cli_triage_matches_a_captured_upload_against_a_hash_feed(tmp_path):
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    add_hash_feed(tmp_path / "feeds.sqlite", hashes=(H1,))
+    records = _cli_triage(tmp_path, "[feeds]\nenabled = true\nstore = STORE\n",
+                          ftp_upload(sha=H1) + ftp_upload(OTHER, sha=H2, task="ftp-2"),
+                          on=("test-hashes",))
+    found = {r.src_ip: [[m.feed_id for m in f.feed_matches] for f in r.files] for r in records}
+    assert found == {SRC: [["test-hashes"]], OTHER: [[]]}
+
+
 def test_cli_triage_opens_the_store_once_for_every_record(tmp_path, monkeypatch):
     opened = []
     real = feedstore.FeedReader
@@ -365,14 +557,14 @@ def test_cli_triage_still_writes_records_when_the_matcher_cannot_start(tmp_path,
 
 # ---- display only --------------------------------------------------------------------------
 
-def _outputs(tmp_path, name, matcher):
-    """Triage the same campaign, then run the response engine, approve its queued
+def _outputs(tmp_path, name, matcher, events=None):
+    """Triage the same campaigns, then run the response engine, approve its queued
     blocklist entry, and write the STIX bundle and OTX candidates, all at fixed times."""
     from agents.playbooks import Playbook, load_playbooks
     from agents.respond import approve, list_queue, run_respond
     from test_respond import SEED, FakeConnectors
 
-    reports = triage(tmp_path, redis_takeover(), matcher, name)
+    reports = triage(tmp_path, events or redis_takeover(), matcher, name)
     state = tmp_path / f"{name}-state"
     shipped, errors = load_playbooks()
     assert errors == []
@@ -420,6 +612,28 @@ def test_a_feed_match_changes_nothing_but_the_new_field(tmp_path):
     assert plain["responded"]["runs"] and plain["calls"]
     assert any(SRC in body.decode() for body in plain["blocklists"].values())
     assert SRC in plain["stix"].decode() and SRC in plain["otx"].decode()
+    for key in ("responded", "queue", "calls", "stix", "stix_out", "otx", "otx_out",
+                "blocklists"):
+        assert plain[key] == matched[key], key
+
+
+def test_a_file_hash_match_changes_nothing_but_the_files_new_field(tmp_path):
+    store = tmp_path / "feeds.sqlite"
+    add_hash_feed(store, hashes=(H1,))
+    events = redis_takeover() + ftp_upload(sha=H1)
+    plain = _outputs(tmp_path, "plain", None, events)
+    matched = _outputs(tmp_path, "matched", feeds.FeedMatcher(store), events)
+    by_proto = [{r.protocol: r for r in out["records"]} for out in (plain, matched)]
+    a, b = by_proto[0]["ftp"], by_proto[1]["ftp"]
+    assert a.files[0].feed_matches == [] and \
+        [m.feed_id for m in b.files[0].feed_matches] == ["test-hashes"]
+    assert a == b.model_copy(update={"files": [f.model_copy(update={"feed_matches": []})
+                                               for f in b.files]})
+    assert by_proto[0]["redis"] == by_proto[1]["redis"]
+    # Not vacuous: the upload reached the OTX candidates and the redis campaign the rest.
+    assert H1 in plain["otx"].decode() or SRC in plain["otx"].decode()
+    assert plain["responded"]["runs"] and plain["calls"]
+    assert any(SRC in body.decode() for body in plain["blocklists"].values())
     for key in ("responded", "queue", "calls", "stix", "stix_out", "otx", "otx_out",
                 "blocklists"):
         assert plain[key] == matched[key], key

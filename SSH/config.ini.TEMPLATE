@@ -569,7 +569,9 @@ stale_hours = 48
 # a keyed feed names its key's environment variable (secret_env) or file (secret_file) there,
 # never the key itself. Each feed is fetched over HTTPS (port 443, public addresses only, no
 # redirects) at its own interval, never more often than hourly for a custom feed, and stored
-# in one SQLite file. A failed or refused download keeps the last good copy.
+# in one SQLite file. A failed or refused download keeps the last good copy. Triage looks up
+# each record's source in the address feeds and each captured upload's SHA-256 in the hash
+# feeds, and shows the matches on the record (files[].feed_matches for a hash).
 #[feeds]
 #enabled = false
 # Defaults: detections/feeds/catalog.toml, and feeds.sqlite and feeds.toml in the agents'
@@ -580,7 +582,7 @@ stale_hours = 48
 # Caps for every feed: download size (compressed and decompressed), entries per feed, feeds
 # turned on, and the time for one download. While it is parsed and stored, a feed of
 # 500,000 addresses needs about 0.5 GB of memory and 10 seconds, and 500,000 hashes about
-# 0.15 GB; memory grows in step with max_entries (at most 5000000).
+# 0.1 GB; memory grows in step with max_entries (at most 5000000).
 #max_bytes = 67108864
 #max_entries = 500000
 #max_feeds = 50
