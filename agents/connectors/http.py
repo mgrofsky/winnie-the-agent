@@ -108,9 +108,22 @@ class UrlTransport:
         self._context_factory = context_factory
         self._clock = clock
 
+    MAX_RESPONSE_HEADERS = 100
+    MAX_HEADER_VALUE = 1024
+
     def request(self, method: str, url: str, headers: dict[str, str], body: Optional[bytes],
                 timeout: float, address: str,
                 max_bytes: int = MAX_RESPONSE_BYTES) -> tuple[int, bytes]:
+        status, _headers, data = self.fetch(method, url, headers, body, timeout, address,
+                                            max_bytes=max_bytes)
+        return status, data
+
+    def fetch(self, method: str, url: str, headers: dict[str, str], body: Optional[bytes],
+              timeout: float, address: str,
+              max_bytes: int = MAX_RESPONSE_BYTES) -> tuple[int, dict[str, str], bytes]:
+        """``request`` plus the response headers: names lowercased, the first value of
+        each name kept, at most ``MAX_RESPONSE_HEADERS`` names, each value cut to
+        ``MAX_HEADER_VALUE`` characters."""
         parts = urlsplit(url)
         if parts.scheme != "https":
             raise ValueError("https only")
@@ -137,6 +150,12 @@ class UrlTransport:
             remaining()
             resp = conn.getresponse()
             status = int(resp.status)
+            got: dict[str, str] = {}
+            getheaders = getattr(resp, "getheaders", None)
+            for name, value in (getheaders() if callable(getheaders) else []):
+                key = str(name).lower()
+                if key not in got and len(got) < self.MAX_RESPONSE_HEADERS:
+                    got[key] = str(value)[:self.MAX_HEADER_VALUE]
             chunks: list[bytes] = []
             size = 0
             while size <= max_bytes:
@@ -151,10 +170,10 @@ class UrlTransport:
         finally:
             conn.close()
         if status >= 300:
-            return status, data[:MAX_RESPONSE_BYTES]
+            return status, got, data[:MAX_RESPONSE_BYTES]
         if len(data) > max_bytes:
             raise ResponseTooLarge()
-        return status, data
+        return status, got, data
 
 
 @dataclass

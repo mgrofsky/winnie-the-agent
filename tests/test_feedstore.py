@@ -372,11 +372,12 @@ def test_v6_key_boundaries():
 
 def test_ipv6_boundaries_through_lookup(store):
     nets = ["::/32", "7fff:ffff:ffff:ffff::/64", "8000::/64", "ffff:ffff:ffff:ffff::/64",
-            "ffff:ffff::/32"]
+            "ffff:ffff::/32", "4000::/19"]
     with public_for_tests(*nets):
         replace_feed(store, meta("a"), [net(n) for n in nets])
         r = FeedReader(store)
         cases = {"::1:2:3": "::/32",
+                 "4000:1fff:ffff::1": "4000::/19",
                  "7fff:ffff:ffff:ffff:ffff:ffff:ffff:ffff": "7fff:ffff:ffff:ffff::/64",
                  "8000::1": "8000::/64",
                  "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff": "ffff:ffff:ffff:ffff::/64",
@@ -387,8 +388,9 @@ def test_ipv6_boundaries_through_lookup(store):
         assert got == ["ffff:ffff:ffff:ffff::/64", "ffff:ffff::/32"]
         assert r.lookup_address("7fff:ffff:ffff:fffe::1", now=NOW) == []
         assert r.lookup_address("8000:0:0:1::", now=NOW) == []
+        assert r.lookup_address("4000:2000::1", now=NOW) == []
     with pytest.raises(FeedStoreError):
-        replace_feed(store, meta("b"), [net("2001:db8::/31")])
+        replace_feed(store, meta("b"), [net("2001::/18")])
     with pytest.raises(FeedStoreError):
         replace_feed(store, meta("b"), [net("2001:db8::/80")])
 

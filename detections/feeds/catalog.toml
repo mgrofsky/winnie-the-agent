@@ -1,0 +1,67 @@
+# Threat feeds Winnie can fetch. Every feed is off until the operator turns it on in
+# <state-dir>/feeds.toml. Fields are described in agents/feeds.py. Respect each provider's
+# terms (terms_url) and its stated download interval.
+
+[[feed]]
+id = "feodo-recommended"
+name = "abuse.ch Feodo Tracker botnet C2 (recommended)"
+url = "https://feodotracker.abuse.ch/downloads/ipblocklist_recommended.txt"
+format = "lines"
+kind = "address"
+interval_minutes = 60
+needs_key = false
+terms_url = "https://feodotracker.abuse.ch/blocklist/"
+expires_hours = 24
+# The list is often empty; an empty list is a valid answer.
+allow_empty = true
+
+[[feed]]
+id = "spamhaus-drop-v4"
+name = "Spamhaus DROP (IPv4)"
+url = "https://www.spamhaus.org/drop/drop_v4.json"
+format = "jsonl"
+kind = "address"
+value_path = "cidr"
+# Spamhaus asks for no more than one download a day.
+interval_minutes = 1440
+needs_key = false
+terms_url = "https://www.spamhaus.org/drop/terms/"
+attribution = "DROP data (c) The Spamhaus Project"
+expires_hours = 96
+
+[[feed]]
+id = "spamhaus-drop-v6"
+name = "Spamhaus DROP (IPv6)"
+url = "https://www.spamhaus.org/drop/drop_v6.json"
+format = "jsonl"
+kind = "address"
+value_path = "cidr"
+interval_minutes = 1440
+needs_key = false
+terms_url = "https://www.spamhaus.org/drop/terms/"
+attribution = "DROP data (c) The Spamhaus Project"
+expires_hours = 96
+
+[[feed]]
+id = "et-compromised"
+name = "Emerging Threats compromised IPs"
+url = "https://rules.emergingthreats.net/blockrules/compromised-ips.txt"
+format = "lines"
+kind = "address"
+# Updated about once a day; the provider asks for no more than one download an hour.
+interval_minutes = 720
+needs_key = false
+terms_url = "https://rules.emergingthreats.net/blockrules/"
+expires_hours = 72
+
+[[feed]]
+id = "blocklist-de-all"
+name = "blocklist.de all attackers (48 hours)"
+url = "https://lists.blocklist.de/lists/all.txt"
+format = "lines"
+kind = "address"
+# Generated every 30 minutes.
+interval_minutes = 60
+needs_key = false
+terms_url = "https://www.blocklist.de/en/export.html"
+expires_hours = 24

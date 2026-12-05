@@ -18,14 +18,16 @@ Kinds and their normalized form:
 - ``address``: an IPv4 or IPv6 address, CIDR or ``start-end`` range, as a list of networks.
   IPv4-mapped IPv6 becomes IPv4; an IPv6 network longer than /64 widens to its /64. A
   network that is not wholly public, an IPv4 network wider than /8 or an IPv6 network wider
-  than /32 is dropped (a range drops whole when any of its networks would).
+  than /19 is dropped (a range drops whole when any of its networks would).
 - ``hash``: a SHA-256, 64 hex characters, lowercased.
 - ``domain``: lowercased, trailing dot removed, labels checked, length bounded.
 - ``url``: ``http`` or ``https`` with a host, length bounded, no spaces or control characters.
 
 The body is read as UTF-8 line by line (a line that does not decode is dropped) after a BOM
 is stripped. A line over ``max_line_bytes`` is dropped. More than ``max_entries`` accepted
-entries, or none at all, fail the whole parse with ``FeedParseError``.
+entries, more than ``MAX_RANGE_VALUES`` address ranges or ranges that split into more than
+``MAX_RANGE_NETWORKS`` networks, or no entries at all, fail the whole parse with
+``FeedParseError``.
 """
 
 from __future__ import annotations
@@ -44,7 +46,7 @@ FORMATS = ("lines", "csv", "json", "jsonl")
 KINDS = ("address", "hash", "domain", "url")
 
 MIN_IPV4_PREFIX = 8         # an IPv4 network wider than /8 is refused
-MIN_IPV6_PREFIX = 32        # an IPv6 network wider than /32 is refused
+MIN_IPV6_PREFIX = 19        # an IPv6 network wider than /19 is refused
 IPV6_KEY_PREFIX = 64        # IPv6 is kept at /64 or wider
 MAX_REASONS = 5
 MAX_PREVIEW = 40
@@ -53,6 +55,12 @@ MAX_URL_LEN = 2048
 MAX_JSON_DEPTH = 32
 MAX_PATH_PARTS = 8
 MAX_COLUMN = 1024
+# A ``start-end`` range costs far more to normalize than a single address or CIDR, so a feed
+# with more range values than this fails the parse rather than holding the fetch for minutes.
+MAX_RANGE_VALUES = 50_000
+# What a range costs is the number of networks it splits into (up to about 200 for a wide
+# IPv6 range), so the networks from all of a feed's ranges are capped too.
+MAX_RANGE_NETWORKS = 500_000
 _PATH_PART = re.compile(r"[A-Za-z0-9_$@-][A-Za-z0-9_$@.-]{0,63}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _LABEL = re.compile(r"[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?")
@@ -158,20 +166,27 @@ def _parse_ip(text: str):
 
 def normalize_address(text: str) -> tuple[list[Network], str]:
     """The networks for one address, CIDR or range, or ([], reason)."""
+    nets, reason, _pieces = _normalize_address(text)
+    return nets, reason
+
+
+def _normalize_address(text: str) -> tuple[list[Network], str, int]:
+    """``normalize_address`` plus the number of networks checked, which is what a range
+    costs."""
     text = text.strip()
     if not text or len(text) > 100:
-        return [], "not an address"
+        return [], "not an address", 0
     try:
         if "-" in text and "/" not in text:
             a, b = (part.strip() for part in text.split("-", 1))
             start, end = _parse_ip(a), _parse_ip(b)
             if start.version != end.version or int(start) > int(end):
-                return [], "not an address range"
+                return [], "not an address range", 0
             if start.version == 4:
                 if int(end) - int(start) >= 1 << (32 - MIN_IPV4_PREFIX):
-                    return [], "IPv4 network wider than /%d" % MIN_IPV4_PREFIX
+                    return [], "IPv4 network wider than /%d" % MIN_IPV4_PREFIX, 0
             elif (int(end) >> 64) - (int(start) >> 64) >= 1 << (64 - MIN_IPV6_PREFIX):
-                return [], "IPv6 network wider than /%d" % MIN_IPV6_PREFIX
+                return [], "IPv6 network wider than /%d" % MIN_IPV6_PREFIX, 0
             nets: list[Network] = list(ipaddress.summarize_address_range(start, end))
         elif "/" in text:
             nets = [ipaddress.ip_network(text, strict=False)]
@@ -179,15 +194,15 @@ def normalize_address(text: str) -> tuple[list[Network], str]:
             ip = _parse_ip(text)
             nets = [ipaddress.ip_network(ip)]
     except ValueError:
-        return [], "not an address"
+        return [], "not an address", 0
     out: list[Network] = []
-    for net in nets:
+    for i, net in enumerate(nets):
         checked, reason = _check_network(net)
         if checked is None:
-            return [], reason
+            return [], reason, i + 1
         if checked not in out:      # IPv6 pieces can widen to the same /64
             out.append(checked)
-    return out, ""
+    return out, "", len(nets)
 
 
 def normalize_hash(text: str) -> Optional[str]:
@@ -449,9 +464,20 @@ def _parse(body, *, fmt, kind, column, has_header, list_path, value_path, max_en
 
     seen: set = set()
     entries: list = []
+    ranges = range_networks = 0
     for value in values:
         if kind == "address":
-            nets, reason = normalize_address(value)
+            is_range = "-" in value and "/" not in value
+            if is_range:
+                ranges += 1
+                if ranges > MAX_RANGE_VALUES:
+                    raise FeedParseError("feed over %d address ranges" % MAX_RANGE_VALUES)
+            nets, reason, pieces = _normalize_address(value)
+            if is_range:
+                range_networks += pieces
+                if range_networks > MAX_RANGE_NETWORKS:
+                    raise FeedParseError("feed ranges split into over %d networks"
+                                         % MAX_RANGE_NETWORKS)
             if not nets:
                 drops.add(reason, value)
                 continue
