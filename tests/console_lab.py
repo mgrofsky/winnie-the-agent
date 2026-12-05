@@ -3,7 +3,9 @@
 ``start(root)`` builds the tree from ``ui_fixture.build_tree`` under ``root`` and serves the
 console on 127.0.0.1 with actions on, in a background thread. The TEST-NET-2 range the
 fixture uses counts as public while it runs, so approvals can be decided, and
-``ui_fixture.FakeGeo`` places the fixture's documentation addresses for the map. Run it as a
+``ui_fixture.FakeGeo`` places the fixture's documentation addresses for the map. Threat feeds
+are on with a synthetic catalog, and a feed test is answered from memory
+(``LabFeedTransport``), so the lab never sends a request off the machine. Run it as a
 process for a scanner::
 
     WINNIE_UI_TOKEN=<24+ characters> python tests/console_lab.py <dir> --port 8480
@@ -35,11 +37,67 @@ for entry in (ROOT, TESTS):
 from ui_fixture import LAB_NETS, FakeGeo, Tree, build_tree  # noqa: E402
 
 from agents.addresses import public_for_tests  # noqa: E402
+from agents.feeds import FeedsSettings  # noqa: E402
 from agents.ui.api import Api  # noqa: E402
 from agents.ui.server import UiServer, UiSettings, build_server  # noqa: E402
 
 OPERATOR = "lab operator"
 FIXTURE_NET = "198.51.100.0/24"
+
+# Threat feeds in the lab: a synthetic catalog, and a transport and resolver that answer
+# every feed test from memory, so nothing leaves the machine.
+LAB_FEED_SERVER = "198.51.100.34"
+LAB_FEED_BODY = (b"# lab list\n198.51.100.70\n198.51.100.71\n198.51.100.96/28\n"
+                 b"not-an-address\n")
+LAB_CATALOG = """\
+[[feed]]
+id = "lab-drop"
+name = "Lab drop list"
+url = "https://feeds.example.com/drop.txt"
+format = "lines"
+kind = "address"
+interval_minutes = 60
+needs_key = false
+terms_url = "https://feeds.example.com/terms"
+attribution = "Example Lab Feeds, synthetic data"
+expires_hours = 24
+
+[[feed]]
+id = "lab-keyed"
+name = "Lab keyed list"
+url = "https://feeds.example.com/keyed.txt"
+format = "lines"
+kind = "address"
+interval_minutes = 120
+needs_key = true
+key_header = "X-Lab-Key"
+terms_url = "https://feeds.example.com/terms"
+expires_hours = 24
+"""
+
+
+class LabFeedTransport:
+    """Answers every feed fetch with ``LAB_FEED_BODY`` and counts the calls."""
+
+    def __init__(self, body: bytes = LAB_FEED_BODY) -> None:
+        self.body = body
+        self.calls = 0
+
+    def fetch(self, method, url, headers, body, timeout, address, max_bytes=64 * 1024):
+        self.calls += 1
+        return 200, {}, self.body
+
+
+def lab_resolver(host, port, proto=0):
+    return [(2, 1, proto, "", (LAB_FEED_SERVER, port))]   # AF_INET, SOCK_STREAM
+
+
+def lab_feed_settings(tree: Tree, enabled: bool = True) -> FeedsSettings:
+    catalog = tree.detections / "feeds" / "catalog.toml"
+    catalog.parent.mkdir(parents=True, exist_ok=True)
+    catalog.write_text(LAB_CATALOG, encoding="utf-8")
+    return FeedsSettings(catalog=catalog, store=tree.state / "feeds.sqlite",
+                         operator_file=tree.state / "feeds.toml", enabled=enabled)
 
 
 @dataclass
@@ -48,6 +106,8 @@ class Lab:
     tree: Tree
     token: str
     _stack: ExitStack
+    feeds: FeedsSettings | None = None
+    feed_transport: LabFeedTransport | None = None
 
     @property
     def base_url(self) -> str:
@@ -64,7 +124,8 @@ class Lab:
 
 
 def start(root: Path | str, port: int = 0, token: str = "",
-          now: datetime.datetime | None = None) -> Lab:
+          now: datetime.datetime | None = None, actions: bool = True,
+          feeds_enabled: bool = True) -> Lab:
     """Build the fixture tree under ``root``, dated around ``now`` (the wall clock by
     default), and serve the console on 127.0.0.1:``port``."""
     stack = ExitStack()
@@ -72,16 +133,20 @@ def start(root: Path | str, port: int = 0, token: str = "",
     try:
         tree = build_tree(root, now)
         token = token or secrets.token_urlsafe(32)
+        feeds = lab_feed_settings(tree, feeds_enabled)
+        transport = LabFeedTransport()
         api = Api(tree.api_paths(), cache_seconds=0, operator=OPERATOR, geo=FakeGeo(nets=LAB_NETS),
-                  sensor="fixture", map_home=(40.7, -74.0), map_label="Lab sensor")
+                  sensor="fixture", map_home=(40.7, -74.0), map_label="Lab sensor",
+                  feed_settings=feeds, feed_transport=transport, feed_resolver=lab_resolver)
         server = build_server(UiSettings(bind="127.0.0.1", port=port, token=token,
-                                         actions=True, operator=OPERATOR), api)
+                                         actions=actions, operator=OPERATOR), api)
     except BaseException:
         stack.close()
         raise
     threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05},
                      daemon=True).start()
-    return Lab(server=server, tree=tree, token=token, _stack=stack)
+    return Lab(server=server, tree=tree, token=token, _stack=stack, feeds=feeds,
+               feed_transport=transport)
 
 
 def main(argv: list[str] | None = None) -> int:

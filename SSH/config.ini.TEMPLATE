@@ -585,6 +585,10 @@ stale_hours = 48
 #max_entries = 500000
 #max_feeds = 50
 #timeout_seconds = 60
+# The console's Feeds screen sets a key's environment variable only when its name starts
+# with WINNIE_FEED_, and a key file only inside secret_dir (unset: no key files from the
+# console). Names written in operator_file by hand are kept and shown.
+#secret_dir = /run/secrets/winnie-feeds
 
 # Where source addresses are: country, region, city and network owner (AS number), shown in
 # the console and the digest and stored on each triage record. Read from MaxMind-format

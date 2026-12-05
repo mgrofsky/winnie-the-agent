@@ -470,14 +470,7 @@ def _operator_from_doc(doc: dict) -> OperatorFeeds:
     for fid, raw in tables.items():
         if not feedstore.FEED_ID_RE.fullmatch(fid):
             raise OperatorError("a [catalog.<id>] id must match [a-z0-9][a-z0-9_-]{0,47}")
-        where = f"[catalog.{fid}]"
-        if not isinstance(raw, dict):
-            raise OperatorError(f"{where}: must be a table")
-        unknown = set(raw) - {"enabled", *_SECRET_KEYS}
-        if unknown:
-            raise OperatorError(f"{where}: unknown field(s) {', '.join(sorted(unknown))[:200]}")
-        env, path = _secrets(raw, where)
-        choices[fid] = FeedChoice(_enabled(raw, where, False), env, path)
+        choices[fid] = feed_choice(raw, f"[catalog.{fid}]")
     items = doc.get("custom", [])
     if not isinstance(items, list):
         raise OperatorError("custom must be an array of tables ([[custom]])")
@@ -486,19 +479,41 @@ def _operator_from_doc(doc: dict) -> OperatorFeeds:
     custom: list[CustomFeed] = []
     seen: set[str] = set()
     for i, raw in enumerate(items):
-        feed = _feed_def(raw, f"custom feed {i}", custom=True, error=OperatorError,
-                         extra=("enabled", *_SECRET_KEYS))
-        where = f"custom feed {i} ({feed.id})"
-        if feed.id in seen:
-            raise OperatorError(f"{where}: the id is used twice")
-        seen.add(feed.id)
-        env, path = _secrets(raw, where)
-        if feed.needs_key and not (env or path):
-            raise OperatorError(f"{where}: a keyed feed needs secret_env or secret_file")
-        if not feed.needs_key and (env or path):
-            raise OperatorError(f"{where}: a secret is set for a feed that needs no key")
-        custom.append(CustomFeed(feed, _enabled(raw, where, True), env, path))
+        item = custom_feed(raw, f"custom feed {i}")
+        if item.feed.id in seen:
+            raise OperatorError(f"custom feed {i} ({item.feed.id}): the id is used twice")
+        seen.add(item.feed.id)
+        custom.append(item)
     return OperatorFeeds(catalog=choices, custom=tuple(custom))
+
+
+def feed_choice(raw: object, where: str) -> FeedChoice:
+    """One ``[catalog.<id>]`` table, checked as ``parse_operator`` checks it. Raises
+    ``OperatorError`` whose message starts with ``where``."""
+    if not isinstance(raw, dict):
+        raise OperatorError(f"{where}: must be a table")
+    unknown = set(raw) - {"enabled", *_SECRET_KEYS}
+    if unknown:
+        raise OperatorError(f"{where}: unknown field(s) {', '.join(sorted(unknown))[:200]}")
+    env, path = _secrets(raw, where)
+    return FeedChoice(_enabled(raw, where, False), env, path)
+
+
+def custom_feed(raw: object, where: str = "custom feed") -> CustomFeed:
+    """One ``[[custom]]`` table, checked as ``parse_operator`` checks it (the feed fields,
+    the URL rules, ``enabled`` and the secret name). Raises ``OperatorError`` whose message
+    starts with ``where``."""
+    feed = _feed_def(raw, where, custom=True, error=OperatorError,
+                     extra=("enabled", *_SECRET_KEYS))
+    where = f"{where} ({feed.id})"
+    if not isinstance(raw, dict):    # _feed_def refuses anything else; this narrows the type
+        raise OperatorError(f"{where}: must be a table")
+    env, path = _secrets(raw, where)
+    if feed.needs_key and not (env or path):
+        raise OperatorError(f"{where}: a keyed feed needs secret_env or secret_file")
+    if not feed.needs_key and (env or path):
+        raise OperatorError(f"{where}: a secret is set for a feed that needs no key")
+    return CustomFeed(feed, _enabled(raw, where, True), env, path)
 
 
 def load_operator(path) -> OperatorFeeds:
@@ -631,6 +646,8 @@ class FeedsSettings:
     max_entries: int = DEFAULT_MAX_ENTRIES
     max_feeds: int = DEFAULT_MAX_FEEDS
     timeout_seconds: float = DEFAULT_TIMEOUT
+    # The only directory whose files the console may name as a key file; None: none.
+    secret_dir: Optional[Path] = None
 
     @property
     def state_file(self) -> Path:
@@ -672,7 +689,13 @@ class FeedsSettings:
             enabled = True
         else:
             raise ConfigError("[feeds] enabled must be true or false")
+        secret_dir_raw = (local.get("secret_dir", "") or "").strip()
+        if secret_dir_raw and (not os.path.isabs(secret_dir_raw)
+                               or len(secret_dir_raw) > MAX_SECRET_PATH_LEN
+                               or not secret_dir_raw.isprintable()):
+            raise ConfigError("[feeds] secret_dir must be an absolute path")
         return cls(enabled=enabled,
+                   secret_dir=Path(secret_dir_raw) if secret_dir_raw else None,
                    catalog=path("catalog", Path(detections_dir) / CATALOG_IN_DETECTIONS),
                    store=path("store", state_dir / DEFAULT_STORE),
                    operator_file=path("operator_file", state_dir / DEFAULT_OPERATOR_FILE),
@@ -1169,7 +1192,14 @@ def try_feed(settings: FeedsSettings, feed_id: str, *, transport=None, resolver=
     match = [f for f in feeds if f.feed.id == feed_id]
     if not match:
         return {"error": "no catalog or custom feed has that id"}
-    feed = match[0]
+    return try_active(settings, match[0], transport=transport, resolver=resolver)
+
+
+def try_active(settings: FeedsSettings, feed: ActiveFeed, *, transport=None,
+               resolver=None) -> dict:
+    """``try_feed`` for a feed definition already in hand (a saved one or one not saved
+    yet): download and parse under every URL rule and cap, store nothing."""
+    feed_id = feed.feed.id
     if feed.feed.needs_key and not (feed.secret_env or feed.secret_file):
         return {"feed": feed_id, "error": "no key is named for the feed in the feed file"}
     try:

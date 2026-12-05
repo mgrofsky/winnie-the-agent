@@ -54,6 +54,11 @@ API_LITERALS = {
     "/api/activity",
     "/api/activity/session/",
     "/api/map",
+    "/api/feeds",
+    "/api/feeds/switch",
+    "/api/feeds/add",
+    "/api/feeds/remove",
+    "/api/feeds/test",
 }
 # Suffixes appended after an id: GET /api/records/{id}/transcript|replies and
 # POST /api/queue/{id}/approve|reject.
@@ -284,7 +289,7 @@ def test_every_section_has_a_number_key():
     text = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
     sections = re.findall(r'\{ key: "([a-z]+)", label: "[A-Za-z ]+", hash: "#/', text)
     n = len(sections)
-    assert "activity" in sections and "map" in sections and n == 8
+    assert "activity" in sections and "map" in sections and "feeds" in sections and n == 9
     assert f"/^[1-{n}]$/.test(ev.key)" in text and f"Keys: 1-{n} switch sections" in text
 
 
@@ -429,6 +434,26 @@ def test_identity_is_text_checked_against_the_fixed_classes_and_reaches_the_map_
     assert "mapQuery(m, { window: m.win, after: m.cursor, log_id: m.logId })" in \
         _function(text, "pollMap")
     assert "IDENTITY_CLASSES.includes(id.class)" in _function(text, "mapSource")
+
+
+def test_the_feeds_screen_keeps_data_out_of_attributes_but_checked_ids_and_terms_links():
+    text = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
+    # Feeds are drawn only when their id matches the server's pattern; that id alone builds
+    # element ids for labels.
+    assert "FEED_ID_RE.test(f.id)" in _function(text, "drawFeeds")
+    assert '"feed-" + id + "-" + part' in _function(text, "feedDomId")
+    table = _function(text, "feedTable")
+    for attrs in re.findall(r"attrs:\s*\{[^}]*\}", table):
+        assert not re.search(r"\bf\.", attrs), attrs
+    # The terms page opens in a new tab with no opener or referrer, and only as https.
+    terms = _function(text, "termsLink")
+    assert 'target: "_blank", rel: "noopener noreferrer"' in terms
+    assert 'u.protocol.slice(0, -1) !== "https"' in terms and "u.username || u.password" in terms
+    # A refused field is named only from the form's fixed list.
+    assert "FEED_FORM_FIELDS.includes(data.field)" in _function(text, "request")
+    # The form and the test result sit outside the part a refresh redraws.
+    view = _function(text, "viewFeeds")
+    assert "fill(lists," in view and "main.append(lists, testBox, add.node)" in view
 
 
 def test_a_filtered_map_drops_absent_sources_only_from_a_complete_list():
