@@ -760,7 +760,8 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
 
         try:
             settings = bazaar.BazaarSettings.from_config(cp)
-            if not settings.enabled:
+            # With lookup off this process only reads the answers another one writes.
+            if not settings.enabled or not settings.lookup:
                 return
             try:
                 networks = _settings().networks() + otx.own_networks(cp)
@@ -786,7 +787,8 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
 
         try:
             settings = feeds.FeedsSettings.from_config(cp, state, detections)
-            if settings.enabled:
+            # With [feeds] fetch off this process only matches; another one fetches.
+            if settings.enabled and settings.fetch:
                 results["feeds"] = feeds.run_fetch(settings, state, dry_run=args.dry_run)
         except feeds.ConfigError as exc:
             message = str(exc)[:200]

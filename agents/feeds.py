@@ -27,7 +27,9 @@ Three inputs say what is fetched:
 
   It holds the name of an environment variable or the path of a file, never a key. A
   missing file means no feed is on.
-- ``[feeds]`` in ``config.ini``: ``enabled`` (off by default), the paths and global caps.
+- ``[feeds]`` in ``config.ini``: ``enabled`` (off by default), ``fetch`` (on by default; off
+  in a process without egress that only matches against a store another process fills),
+  the paths and global caps.
 
 Feed fields (catalog and custom): ``id``, ``name``, ``url``, ``format`` (``lines``, ``csv``,
 ``json``, ``jsonl``), ``kind`` (``address``, ``hash``, ``domain``, ``url``), the format's keys
@@ -649,6 +651,9 @@ class FeedsSettings:
     timeout_seconds: float = DEFAULT_TIMEOUT
     # The only directory whose files the console may name as a key file; None: none.
     secret_dir: Optional[Path] = None
+    # Whether this process fetches. Off in a process without egress that only matches
+    # against a store another process fills.
+    fetch: bool = True
 
     @property
     def state_file(self) -> Path:
@@ -683,19 +688,22 @@ class FeedsSettings:
                 raise ConfigError(f"[feeds] {name} must be between {lo} and {hi}")
             return value
 
-        enabled_raw = (local.get("enabled", "") or "").strip().lower()
-        if enabled_raw in ("", "false", "no", "off", "0"):
-            enabled = False
-        elif enabled_raw in ("true", "yes", "on", "1"):
-            enabled = True
-        else:
-            raise ConfigError("[feeds] enabled must be true or false")
+        def flag(name: str, default: bool) -> bool:
+            raw = (local.get(name, "") or "").strip().lower()
+            if not raw:
+                return default
+            if raw in ("false", "no", "off", "0"):
+                return False
+            if raw in ("true", "yes", "on", "1"):
+                return True
+            raise ConfigError(f"[feeds] {name} must be true or false")
+
         secret_dir_raw = (local.get("secret_dir", "") or "").strip()
         if secret_dir_raw and (not os.path.isabs(secret_dir_raw)
                                or len(secret_dir_raw) > MAX_SECRET_PATH_LEN
                                or not secret_dir_raw.isprintable()):
             raise ConfigError("[feeds] secret_dir must be an absolute path")
-        return cls(enabled=enabled,
+        return cls(enabled=flag("enabled", False), fetch=flag("fetch", True),
                    secret_dir=Path(secret_dir_raw) if secret_dir_raw else None,
                    catalog=path("catalog", Path(detections_dir) / CATALOG_IN_DETECTIONS),
                    store=path("store", state_dir / DEFAULT_STORE),
@@ -1128,6 +1136,8 @@ def run_fetch(settings: FeedsSettings, state_dir, *, only: Optional[str] = None,
     clean read of the catalog and the operator file. Never raises for fetch failures."""
     if not settings.enabled:
         return {"status": "disabled"}
+    if not settings.fetch:
+        return {"status": "fetch off"}
     now = now or datetime.datetime.now(UTC)
     state_dir = Path(state_dir)
     try:
@@ -1238,7 +1248,7 @@ def status(settings: FeedsSettings, now: Optional[datetime.datetime] = None) -> 
     """Per feed: on or off, interval, next run, failures, and the store's entry count,
     fetch time, expiry, last error and stale flag."""
     now = now or datetime.datetime.now(UTC)
-    out: dict = {"enabled": settings.enabled, "feeds": []}
+    out: dict = {"enabled": settings.enabled, "fetch": settings.fetch, "feeds": []}
     try:
         feeds, unknown = resolve(load_catalog(settings.catalog),
                                  load_operator(settings.operator_file))
@@ -1266,7 +1276,9 @@ def status(settings: FeedsSettings, now: Optional[datetime.datetime] = None) -> 
 
 
 def _status_text(report: dict) -> str:
-    lines = [f"feeds: {'on' if report.get('enabled') else 'off'} ([feeds] enabled)"]
+    lines = [f"feeds: {'on' if report.get('enabled') else 'off'} ([feeds] enabled)"
+             + ("; fetching is off in this process ([feeds] fetch)"
+                if report.get("enabled") and report.get("fetch") is False else "")]
     if report.get("error"):
         lines.append(f"error: {report['error']}")
     for f in report["feeds"]:
@@ -1314,6 +1326,9 @@ def command(settings: FeedsSettings, action: Optional[str], feed_id: Optional[st
     if action == "fetch":
         if not settings.enabled:
             out = {"status": "disabled", "error": "[feeds] enabled is off; nothing fetched"}
+        elif not settings.fetch:
+            out = {"status": "fetch off",
+                   "error": "[feeds] fetch is off in this process; nothing fetched"}
         else:
             out = run_fetch(settings, state_dir, only=feed_id, force=force, dry_run=dry_run,
                             transport=transport, resolver=resolver, now=now)

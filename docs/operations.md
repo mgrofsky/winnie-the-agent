@@ -1377,6 +1377,7 @@ in the console's Signals filter; nothing acts on it.
 ```ini
 [feeds]
 enabled = true
+#fetch = true              ; false: this process only matches (see Running anywhere)
 #catalog = /app/detections/feeds/catalog.toml   ; default: feeds/catalog.toml in the detections directory
 #store = /agents/state/feeds.sqlite             ; default: feeds.sqlite in the state directory
 #operator_file = /agents/state/feeds.toml       ; default: feeds.toml in the state directory
@@ -1513,12 +1514,13 @@ A successful fetch line reads `partner-hashes: fetched (20000 entries, 3 dropped
 - `feeds status` lists every catalog and custom feed: on or off, entry count, last fetch,
   `stale`, next run and last error.
 - `feeds fetch` fetches the feeds that are on and due; `--force` fetches them even when not
-  due, and `feeds fetch <id>` only that one. With `[feeds] enabled` off it fetches nothing
-  and exits 2.
+  due, and `feeds fetch <id>` only that one. With `[feeds] enabled` or `fetch` off it
+  fetches nothing and exits 2.
 - `feeds test <id>` fetches and parses one feed, on or off, and saves nothing. It prints the
   entry and dropped counts, the first reasons for dropped lines and a few sample entries.
 - `ship` and `run-all` run the fetch in their exchange stage, after the event export,
-  sightings, InternetDB and OTX. `--dry-run` says which feeds are due and fetches nothing.
+  sightings, InternetDB and OTX, unless `fetch = false`. `--dry-run` says which feeds are
+  due and fetches nothing.
 
 ### How a feed is fetched and stored
 
@@ -1630,12 +1632,23 @@ must provide:
 **On a single host** the `agents` service does it all: `run-all` fetches the feeds that are
 due and triage reads the store. Allow its egress to the hosts above.
 
-**With agents that have no egress**, run `ship` in a process that has egress, with the same
-`[feeds]` settings, the same `feeds.toml` and the agents' state directory mounted read-write,
-and allow only that process out to the hosts above. The agents need `[feeds] enabled` to
-match, and with it on their own `run-all` also tries the fetch: without egress each try
-fails, is recorded as the feed's last error and backs off in the shared fetch state, and
-the run exits 2. The same holds for `[connector.malwarebazaar]`.
+**With agents that have no egress**, the process that has egress runs `ship` with the
+defaults, and only it is allowed out to the hosts above. The agents set `fetch = false` in
+`[feeds]` (and `lookup = false` in `[connector.malwarebazaar]`, which then needs no key),
+so their `run-all` only reads the store and the answer file. Both processes use the same
+`[feeds]` settings and `feeds.toml` and share the state directory, read-write for the
+process that fetches.
+
+```ini
+# The agents' config.ini
+[feeds]
+enabled = true
+fetch = false
+
+[connector.malwarebazaar]
+enabled = true
+lookup = false
+```
 
 ## MalwareBazaar lookups
 
@@ -1673,6 +1686,7 @@ secret_env = WINNIE_MALWAREBAZAAR_KEY   ; or secret_file = /run/malwarebazaar-ke
 #max_per_run = 20
 #max_per_day = 200
 #recheck_days = 7
+#lookup = true      ; false: this process only reads bazaar.json and needs no key
 ```
 
 The key is read only when a lookup is about to be sent. It never reaches the answer file,

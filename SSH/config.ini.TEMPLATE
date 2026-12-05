@@ -574,6 +574,9 @@ stale_hours = 48
 # feeds, and shows the matches on the record (files[].feed_matches for a hash).
 #[feeds]
 #enabled = false
+# Whether this process fetches. Set false where the agents have no egress: they then only
+# match against the store that the process with egress fills in the shared state directory.
+#fetch = true
 # Defaults: detections/feeds/catalog.toml, and feeds.sqlite and feeds.toml in the agents'
 # state directory.
 #catalog = /app/detections/feeds/catalog.toml
@@ -754,6 +757,9 @@ stale_hours = 48
 # MalwareBazaar key is needed, sent only in the Auth-Key header.
 #[connector.malwarebazaar]
 #enabled = false
+# Whether this process asks MalwareBazaar. Set false where the agents have no egress: they
+# then only read bazaar.json in the shared state directory, and need no key.
+#lookup = true
 # The API key: an environment variable name or a file (one line), not both.
 #secret_env = WINNIE_MALWAREBAZAAR_KEY
 #secret_file = /run/malwarebazaar-key

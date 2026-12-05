@@ -4,7 +4,8 @@ Off by default (``[connector.malwarebazaar]``). It runs in the exchange stage of
 ``run-all``, in the process that has egress, and writes what it learns to a local file
 (``<state-dir>/bazaar.json``) that triage reads: a captured upload's file entry then shows
 the malware family, the date MalwareBazaar first saw the file and its file type. Display
-only: nothing acts on an answer.
+only: nothing acts on an answer. With ``lookup = false`` a process (one without egress)
+only reads the answer file another process writes, and needs no key.
 
 Which hashes: the SHA-256 of each upload the quarantine kept whole, read from its own
 ``.bin.json`` metadata (``agents.otx.read_uploads``), never a hash named in attacker text;
@@ -111,7 +112,7 @@ DEFAULTS = {"max_per_run": 20, "max_per_day": 200, "recheck_days": 7,
             "timeout_seconds": 15.0}
 BOUNDS = {"max_per_run": (1, 200), "max_per_day": (1, 5000), "recheck_days": (1, 90),
           "timeout_seconds": (1.0, 60.0)}
-KNOWN_KEYS = {"enabled", "secret_env", "secret_file", *DEFAULTS}
+KNOWN_KEYS = {"enabled", "lookup", "secret_env", "secret_file", *DEFAULTS}
 STATUSES = ("found", "not_found", "failed")
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -144,6 +145,9 @@ class BazaarSettings:
     max_per_day: int = DEFAULTS["max_per_day"]
     recheck_days: int = DEFAULTS["recheck_days"]
     timeout_seconds: float = DEFAULTS["timeout_seconds"]
+    # Whether this process asks MalwareBazaar. Off in a process without egress that only
+    # reads the answer file another process writes; it then needs no key.
+    lookup: bool = True
 
     @classmethod
     def from_config(cls, config) -> "BazaarSettings":
@@ -162,6 +166,10 @@ class BazaarSettings:
             raise ConfigError("unknown setting (the destination is fixed and cannot be set)")
         if not enabled:
             return cls()
+        try:
+            lookup = sec.getboolean("lookup", fallback=True)
+        except ValueError:
+            raise ConfigError("lookup must be true or false") from None
 
         def num(name: str):
             default = DEFAULTS[name]
@@ -184,9 +192,9 @@ class BazaarSettings:
             raise ConfigError("secret_file must be an absolute path")
         if secret_env and secret_file:
             raise ConfigError("set secret_env or secret_file, not both")
-        if not (secret_env or secret_file):
+        if lookup and not (secret_env or secret_file):
             raise ConfigError("lookups need secret_env or secret_file")
-        return cls(enabled=True, secret_env=secret_env, secret_file=secret_file,
+        return cls(enabled=True, lookup=lookup, secret_env=secret_env, secret_file=secret_file,
                    max_per_run=num("max_per_run"), max_per_day=num("max_per_day"),
                    recheck_days=num("recheck_days"), timeout_seconds=num("timeout_seconds"))
 
@@ -667,6 +675,8 @@ def run(settings: BazaarSettings, state_dir, uploads_dir, cap: int, networks: li
     looked up within the caps. Never raises for lookup failures."""
     if not settings.enabled:
         return {"status": "disabled"}
+    if not settings.lookup:
+        return {"status": "lookup off"}
     if only is not None:
         if not isinstance(only, str) or not _SHA256_RE.fullmatch(only.lower()):
             return {"status": "error", "error": "the hash must be 64 hexadecimal characters"}
@@ -694,7 +704,7 @@ def status(settings: BazaarSettings, state_dir,
             families[e["family"]] = families.get(e["family"], 0) + 1
     today = now.astimezone(UTC).date().isoformat()
     until = cache["backoff_until"]
-    return {"enabled": settings.enabled,
+    return {"enabled": settings.enabled, "lookup": settings.lookup,
             "answers": {s: sum(1 for e in entries if e["status"] == s) for s in STATUSES},
             "due": sum(1 for e in entries if e["due_at"] <= now),
             "today": cache["day_count"] if cache["day"] == today else 0,
@@ -706,7 +716,9 @@ def status(settings: BazaarSettings, state_dir,
 def _status_text(report: dict) -> str:
     a = report["answers"]
     lines = [f"malwarebazaar: {'on' if report['enabled'] else 'off'} "
-             f"([{SECTION}] enabled)",
+             f"([{SECTION}] enabled)"
+             + ("; lookups are off in this process (lookup)"
+                if report["enabled"] and report.get("lookup") is False else ""),
              f"answers: {a['found']} found, {a['not_found']} not found, {a['failed']} failed "
              f"({report['due']} due); today {report['today']} of {report['max_per_day']}"]
     if report["backoff_until"]:
@@ -737,6 +749,9 @@ def command(settings: BazaarSettings, action: Optional[str], item: Optional[str]
         if not settings.enabled:
             out = {"status": "disabled",
                    "error": f"[{SECTION}] enabled is off; nothing looked up"}
+        elif not settings.lookup:
+            out = {"status": "lookup off",
+                   "error": f"[{SECTION}] lookup is off in this process; nothing looked up"}
         else:
             out = run(settings, state_dir, uploads_dir, cap, networks, only=item, force=force,
                       dry_run=dry_run, transport=transport, resolver=resolver, now=now)
