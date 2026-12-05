@@ -270,12 +270,17 @@ def _old_usable(path: Path) -> bool:
 
 
 def _rebuild(path: Path, *, drop_id: str, meta: Optional[FeedMeta],
-             entries: Optional[Iterable], allow_empty: bool = False) -> int:
+             entries: Optional[Iterable], allow_empty: bool = False,
+             only_if_missing: bool = False) -> int:
     """Write a new store with every feed except ``drop_id`` carried over, plus ``meta`` and
-    its entries when given, then put it in place. Returns the new feed's entry count."""
+    its entries when given, then put it in place. Returns the new feed's entry count.
+    With ``only_if_missing`` a store that exists once the writer lock is held is left as
+    it is."""
     path = Path(path)
     tmp = str(path.parent / (".%s.%s.tmp" % (path.name, secrets.token_hex(6))))
     with _writer_lock(path):
+        if only_if_missing and path.exists():
+            return 0
         carry = _old_usable(path)
         fd = os.open(tmp, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
         os.close(fd)
@@ -424,7 +429,8 @@ def record_error(path: Union[str, Path], feed_id: str, message: str, *,
     kind = kind if kind in KINDS else "address"
     path = Path(path)
     if not path.exists():
-        _rebuild(path, drop_id=feed_id, meta=None, entries=None)
+        # Another writer may store this feed before the lock is held; never drop its rows.
+        _rebuild(path, drop_id="", meta=None, entries=None, only_if_missing=True)
     with _writer_lock(path):
         try:
             con = sqlite3.connect(str(path), timeout=WRITER_BUSY_TIMEOUT, isolation_level=None)

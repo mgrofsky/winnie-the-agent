@@ -1,5 +1,6 @@
 """Feed store: refresh, carry-over, lookup, expiry and the large-store speed (agents/feedstore.py)."""
 
+import contextlib
 import datetime
 import hashlib
 import ipaddress
@@ -603,3 +604,24 @@ def test_five_million_entries_lookup_under_10ms(tmp_path):
     assert hash_hits == 200
     assert addr_ms < 10
     assert hash_ms < 10
+
+
+def test_record_error_keeps_a_feed_stored_while_it_waited_for_the_lock(store, monkeypatch):
+    """A refresh that lands between the missing-store check and the writer lock keeps its
+    rows: the store is created only when it is still missing under the lock."""
+    real_lock = feedstore._writer_lock
+    raced = []
+
+    @contextlib.contextmanager
+    def racing_lock(path):
+        if not raced:
+            raced.append(True)
+            replace_feed(store, meta("a"), [net("192.0.2.7/32")])
+        with real_lock(path):
+            yield
+
+    monkeypatch.setattr(feedstore, "_writer_lock", racing_lock)
+    record_error(store, "a", "timed out")
+    assert [m.feed_id for m in FeedReader(store).lookup_address("192.0.2.7", now=NOW)] == ["a"]
+    status = FeedReader(store).feeds_status()
+    assert status[0].entry_count == 1 and status[0].last_error == "timed out"
