@@ -502,6 +502,20 @@ indicator naming a framework is described as like that framework (for example
 "ARTEX-like"), never as attributed to it. Records written before these fields existed load
 with them empty. [web-deception.md](web-deception.md) shows an example record.
 
+Every session and campaign record, with `[feeds] enabled`, also carries the threat feeds
+that held its source when it was written:
+
+| Field | What it holds | Cap |
+|---|---|---|
+| `feed_matches` | the enabled feeds in the local feed store (`agents/feedstore.py`) whose entries held the source address, or for an IPv6 campaign its /64, most specific entry first: `feed_id`, `feed_name`, `kind`, `value` (the matched network in CIDR form) and `feed_date` (when the feed was fetched, UTC) | 8; names of 120 characters |
+
+The lookup reads the store file only. A feed past its expiry does not match, and no match
+names a `[respond] never_act_on` network or the sensor's own address (`[listeners]
+ftp_pasv_address`). Feed matches are shown on the record, in the digest and in the console,
+where each feed is a signal (`feed.<feed id>`) in the Records Signals filter. They never
+feed `judgement`, blocklists, playbooks, OTX, STIX or sightings. The key is written only when
+the record has a match, so other records are stored as before.
+
 The `service_chain` and `client_mix` rules read `<state dir>/chain_ledger.json`, which
 triage updates from every line it reads and saves before its cursor moves: per source and
 minute, the destination ports, and short hashes of HTTP paths, of requests carrying an

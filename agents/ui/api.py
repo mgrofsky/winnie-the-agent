@@ -583,8 +583,8 @@ class _DirCache:
 
 @dataclass(frozen=True)
 class _Signals:
-    """A record's frameworks, techniques, behaviours and indicators, indexed once per load
-    for the Records filters and facets. Framework names that do not match
+    """A record's frameworks, techniques, behaviours, indicators and feed matches, indexed
+    once per load for the Records filters and facets. Framework names that do not match
     ``FRAMEWORK_PATTERN`` are left out, so every name served can be filtered on."""
 
     frameworks: dict[str, str]               # name -> highest confidence of its matches
@@ -592,12 +592,22 @@ class _Signals:
     techniques: tuple[tuple[str, str], ...]  # (id, name), first of each id
     covers: frozenset[str]                   # ids a technique filter matches: each id and
                                              # the parent of each sub-technique
-    signals: tuple[tuple[str, str, str], ...]  # (id, label, "behaviour" or "indicator")
+    signals: tuple[tuple[str, str, str], ...]  # (id, label, "behaviour", "indicator" or
+                                               # "feed")
     signal_ids: frozenset[str]
     behaviours: int
     indicators: int
     identity: tuple[str, str] = ("unidentified", "Unidentified")   # (class, label)
     net: str = ""                            # network class of the source, or empty
+
+
+FEED_SIGNAL_PREFIX = "feed."
+
+
+def feed_signal_id(feed_id: str) -> str:
+    """The Signals id of a feed's matches: the feed id after ``feed.``, which keeps it apart
+    from behaviour and indicator ids and gives every feed id the signal form."""
+    return FEED_SIGNAL_PREFIX + feed_id
 
 
 def _net_of(r: TriageRecord) -> str:
@@ -622,6 +632,9 @@ def _signals_of(r: TriageRecord, kinds: Optional[dict] = None) -> _Signals:
         signals.setdefault(b.id, (b.id, b.label, "behaviour"))
     for m in r.indicator_matches:
         signals.setdefault(m.id, (m.id, m.label, "indicator"))
+    for f in r.feed_matches:
+        sid = feed_signal_id(f.feed_id)
+        signals.setdefault(sid, (sid, f.feed_name, "feed"))
     return _Signals(frameworks=frameworks,
                     framework_keys=frozenset(f.casefold() for f in frameworks),
                     techniques=techniques,
@@ -1385,7 +1398,7 @@ class Api:
                        query: dict[str, str]) -> tuple[list[TriageRecord], dict]:
         """``items`` narrowed by ``framework`` (exact, any case), ``technique`` (an id; a
         technique also matches its sub-techniques), ``signal`` (a behaviour or indicator
-        id), ``identity`` (a class of ``agents.identity``) and ``net`` (a network class of
+        id, or ``feed.<feed id>``), ``identity`` (a class of ``agents.identity``) and ``net`` (a network class of
         ``agents.netclass``), and the facets of what remains. Each facet group is counted over the records
         that match every filter but its own, so an entry's count is the list it selects."""
         framework = (query.get("framework") or "").strip()
@@ -1427,7 +1440,8 @@ class Api:
         r = self._shown(r)
         # Without a stored answer the record is served exactly as before.
         exclude = ({"src_shodan"} if r.src_shodan is None else set()) | \
-            (set() if r.sites else {"sites"}) | (set() if r.files else {"files"})
+            (set() if r.sites else {"sites"}) | (set() if r.files else {"files"}) | \
+            (set() if r.feed_matches else {"feed_matches"})
         dumped = r.model_dump(mode="json", exclude=exclude or None)
         if dumped.get("request_sequence"):
             # Request text can carry a planted value in the path or query: masked, like the
@@ -1449,7 +1463,7 @@ class Api:
         out["identity"] = _identity_view(_identity_of(r, self._rule_kinds))
         if (history := self._source_history(r)) is not None:
             out["source_history"] = history
-        if r.indicator_matches or r.behaviours:
+        if r.indicator_matches or r.behaviours or r.feed_matches:
             out["findings"] = self._findings(r)
         if r.src_shodan is not None:
             out.update(shodan=shodan_view(r.src_shodan), shodan_stored=True)
@@ -1491,10 +1505,11 @@ class Api:
                 "records": len(entries)}
 
     def _findings(self, r: TriageRecord) -> dict:
-        """The record's behaviour and indicator matches for display. Each indicator match
-        carries the entry's provenance from the loaded files (None when the entry is no
+        """The record's behaviour, indicator and feed matches for display. Each indicator
+        match carries the entry's provenance from the loaded files (None when the entry is no
         longer loaded); ``like`` names the frameworks of the record's indicator matches,
-        which a behaviour is described as resembling, never as attributed to."""
+        which a behaviour is described as resembling, never as attributed to. ``feeds`` is
+        present only when the record has feed matches."""
         lookup = getattr(self.indicators, "provenance", None)
         indicators = []
         for m in r.indicator_matches:
@@ -1503,10 +1518,14 @@ class Api:
             except Exception:  # noqa: BLE001 - display only
                 prov = None
             indicators.append({**m.model_dump(mode="json"), "provenance": prov})
-        return {"identity": _identity_view(_identity_of(r, self._rule_kinds)),
-                "like": sorted({m.framework for m in r.indicator_matches if m.framework}),
-                "behaviours": [b.model_dump(mode="json") for b in r.behaviours],
-                "indicators": indicators, "lines": findings_lines(r)}
+        out = {"identity": _identity_view(_identity_of(r, self._rule_kinds)),
+               "like": sorted({m.framework for m in r.indicator_matches if m.framework}),
+               "behaviours": [b.model_dump(mode="json") for b in r.behaviours],
+               "indicators": indicators, "lines": findings_lines(r)}
+        if r.feed_matches:
+            out["feeds"] = [{**f.model_dump(mode="json"), "signal": feed_signal_id(f.feed_id)}
+                            for f in r.feed_matches]
+        return out
 
     def transcript(self, query: dict[str, str], rid: str) -> tuple[int, object]:
         r = self._record_id(rid)

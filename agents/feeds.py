@@ -44,6 +44,9 @@ capped (compressed and decompressed), parsed with ``agents.feedparse`` and store
 ``agents.feedstore.replace_feed``. A failure records the error and keeps the last good copy;
 the next try waits for the feed's interval or the back-off, whichever is longer. A key is
 read when the request is built and is sent only in the feed's key header.
+
+Triage looks up each record's source in the store with ``FeedMatcher`` and keeps the
+matches on the record (``TriageRecord.feed_matches``), shown only.
 """
 
 from __future__ import annotations
@@ -678,6 +681,48 @@ class FeedsSettings:
                    max_feeds=num("max_feeds", DEFAULT_MAX_FEEDS, 1, feedstore.MAX_FEEDS),
                    timeout_seconds=num("timeout_seconds", DEFAULT_TIMEOUT, 1.0, MAX_TIMEOUT,
                                        float))
+
+
+# ---- matching for triage -------------------------------------------------------------------
+
+class FeedMatcher:
+    """The feeds that hold a record's source, for triage: one ``FeedReader`` on the store,
+    opened once and reused, and the networks no match may name (``[respond] never_act_on``
+    and the sensor's own address). Reads the store file only. Never raises."""
+
+    def __init__(self, store, exclude=()) -> None:
+        self.reader = feedstore.FeedReader(store)
+        nets = []
+        for item in exclude or ():
+            try:
+                nets.append(ipaddress.ip_network(str(item), strict=False))
+            except ValueError:
+                continue
+        self.exclude = tuple(nets)
+
+    def __call__(self, source: str, now: Optional[datetime.datetime] = None) -> list:
+        """``feedstore.FeedMatch`` items for an address or a campaign's IPv6 /64 (the store
+        keys IPv6 by /64, so any address of it answers for all of it). Empty for anything
+        else, and for a source that overlaps an excluded network."""
+        try:
+            net = ipaddress.ip_network(str(source).strip(), strict=True)
+            if net.prefixlen != net.max_prefixlen and \
+                    not (net.version == 6 and net.prefixlen == feedparse.IPV6_KEY_PREFIX):
+                return []
+            if any(net.version == n.version and net.overlaps(n) for n in self.exclude):
+                return []
+            return self.reader.lookup_address(str(net.network_address), now=now,
+                                              exclude=self.exclude)
+        except Exception:  # noqa: BLE001 - never raises into triage
+            return []
+
+
+def matcher(settings: FeedsSettings, exclude=()) -> Optional[FeedMatcher]:
+    """The matcher for a triage run, or None when ``[feeds] enabled`` is off or the store
+    file does not exist yet (nothing is looked up for any record)."""
+    if not settings.enabled or not settings.store.is_file():
+        return None
+    return FeedMatcher(settings.store, exclude)
 
 
 def _caps(feed: FeedDef, settings: FeedsSettings) -> tuple[int, int]:
