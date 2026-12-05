@@ -1856,15 +1856,18 @@
       if (TECHNIQUE_RE.test(str(x.id))) sig.add("technique", x.id, x.id + " " + str(x.name), x.records, "", "Techniques");
     }
     const signals = arr(fx.signals).map(obj).filter((x) => SIGNAL_RE.test(str(x.id)));
-    for (const behaviour of [true, false]) {
-      for (const x of signals.filter((s) => (s.type === "behaviour") === behaviour)) {
-        sig.add("signal", x.id, str(x.label) || x.id, x.records, "", behaviour ? "Behaviours" : "Indicators");
+    // Behaviours, then indicators, then feed matches; a type this page does not know is
+    // listed with the indicators.
+    const group = (s) => (s.type === "behaviour" ? 0 : s.type === "feed" ? 2 : 1);
+    for (const [g, kind] of [[0, "Behaviours"], [1, "Indicators"], [2, "Feeds"]]) {
+      for (const x of signals.filter((s) => group(s) === g)) {
+        sig.add("signal", x.id, str(x.label) || x.id, x.records, "", kind);
       }
     }
     // An active filter keeps its option even when nothing matches it now.
     if (f.framework) sig.add("framework", f.framework, f.framework, 0, "chip-fw", "Frameworks");
     if (f.technique) sig.add("technique", f.technique, f.technique, 0, "", "Techniques");
-    if (f.signal) sig.add("signal", f.signal, f.signal, 0, "", "Behaviours and indicators");
+    if (f.signal) sig.add("signal", f.signal, f.signal, 0, "", f.signal.startsWith("feed.") ? "Feeds" : "Behaviours and indicators");
     drawFilterBar(bar, [
       { key: "identity", name: "What this is", opts: ids.opts },
       { key: "net", name: "Network", opts: nets.opts },
@@ -2313,16 +2316,19 @@
 
   // From a record to its raw events: a session's own view, or a campaign's source and
   // service over its time span.
-  // A record's behaviour and indicator matches from the server's "findings" object, each
-  // with its confidence; an indicator match also shows where its fact comes from. Source
-  // URLs are shown as text, not links. Nothing when the record matched nothing.
+  // A record's behaviour, indicator and feed matches from the server's "findings" object,
+  // each behaviour and indicator with its confidence; an indicator match also shows where
+  // its fact comes from, and a feed match the feed's name, the matched entry and the feed's
+  // date. Source URLs and feed names are shown as text, not links. Nothing when the record
+  // matched nothing.
   function findingsSection(findings) {
     const f = obj(findings);
     const behaviours = arr(f.behaviours).map(obj);
     const indicators = arr(f.indicators).map(obj);
-    if (!behaviours.length && !indicators.length) return null;
+    const feeds = arr(f.feeds).map(obj);
+    if (!behaviours.length && !indicators.length && !feeds.length) return null;
     const like = arr(f.like).map(str).filter(Boolean);
-    const s = section("Behaviours and indicators");
+    const s = section(feeds.length ? "Behaviours, indicators and feeds" : "Behaviours and indicators");
     const what = identityNode(f.identity, "identity-line");
     if (what) s.body.append(el("p", null, el("strong", { text: "What this is: " }), what));
     s.body.append(el("p", { cls: "muted",
@@ -2371,6 +2377,16 @@
           m.provenance ? el("div", { cls: "faint wrap",
             text: "Reported " + (reported || "-") + " by " + arr(p.sources).map(str).join(", ") }) : null,
           str(p.notes) ? el("div", { cls: "faint wrap", text: str(p.notes) }) : null);
+      })));
+    }
+    if (feeds.length) {
+      s.body.append(el("ul", { cls: "nl-list", attrs: { "aria-label": "Feed matches" } }, feeds.map((m) => {
+        const date = parseTime(m.feed_date);
+        return el("li", null,
+          el("strong", { cls: "wrap", text: str(m.feed_name) }),
+          el("span", { cls: "muted", text: " · feed match · " }),
+          el("span", { cls: "mono", text: str(m.value) }),
+          el("span", { cls: "faint", text: date ? " · feed of " + str(m.feed_date).slice(0, 10) : "" }));
       })));
     }
     return s.node;

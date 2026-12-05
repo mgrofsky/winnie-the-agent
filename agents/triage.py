@@ -27,7 +27,7 @@ from typing import Annotated, Callable, Iterable, Literal, Mapping, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-from agents import analyses, chain, identity
+from agents import analyses, chain, feedparse, feedstore, identity
 from agents.analyses import AnalysisStore, Keyed
 from agents.behaviours import BehaviourMatch, RuleSet
 from agents.indicators import IndicatorMatch, IndicatorSet
@@ -332,6 +332,66 @@ def shodan_view(s: Optional[ShodanInfo]) -> Optional[dict]:
     return {"short": shodan_short(s), **s.model_dump(mode="json")}
 
 
+# ---- threat feed matches of a source address -----------------------------------------------
+#
+# The operator's enabled threat feeds whose entries held a record's source when the record was
+# written (``agents.feedstore``, read from the local store file, no network call). Feed names
+# come from feed definitions, which may be custom, so every value is checked against a
+# pattern and a bound when it is kept and again when a stored copy is read. Display only:
+# nothing acts on a feed match.
+
+FEED_MATCHES_MAX = feedstore.MAX_MATCHES_PER_LOOKUP
+FEED_NAME_MAX = feedstore.MAX_NAME_LEN
+FEED_VALUE_MAX = feedparse.MAX_URL_LEN
+FEED_ID_PATTERN = r"^[a-z0-9][a-z0-9_-]{0,47}$"
+FEED_DATE_PATTERN = r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)?$"
+
+
+class FeedMatchInfo(Strict):
+    feed_id: str = Field(max_length=48, pattern=FEED_ID_PATTERN)
+    feed_name: str = Field(min_length=1, max_length=FEED_NAME_MAX)
+    kind: Literal["address", "hash", "domain", "url"]
+    # The matched entry: a network in CIDR form, or the hash, domain or URL.
+    value: str = Field(min_length=1, max_length=FEED_VALUE_MAX)
+    # When the feed was fetched, UTC to the second; empty when the store did not say.
+    feed_date: str = Field(default="", pattern=FEED_DATE_PATTERN)
+
+    @field_validator("feed_name")
+    @classmethod
+    def _name(cls, v: str) -> str:
+        if not v.strip() or any(not c.isprintable() for c in v):
+            raise ValueError("feed name is blank or has a control or format character")
+        return v
+
+    @field_validator("value")
+    @classmethod
+    def _value(cls, v: str, info) -> str:
+        kind = info.data.get("kind")
+        if kind == "address":
+            try:
+                ok = str(ipaddress.ip_network(v, strict=True)) == v
+            except ValueError:
+                ok = False
+        else:
+            ok = kind is not None and feedparse.normalize_value(kind, v) == v
+        if not ok:
+            raise ValueError("feed match value is not a normalized entry of its kind")
+        return v
+
+
+def feed_match_info(m: object) -> Optional[FeedMatchInfo]:
+    """A store match (``feedstore.FeedMatch``) as kept on a record: the name with control
+    characters replaced and clipped. None for a match that does not validate."""
+    try:
+        name = clean_text(str(getattr(m, "feed_name", "")), FEED_NAME_MAX)
+        return FeedMatchInfo(feed_id=str(getattr(m, "feed_id", ""))[:48], feed_name=name,
+                             kind=str(getattr(m, "kind", "")),
+                             value=str(getattr(m, "value", ""))[:FEED_VALUE_MAX],
+                             feed_date=str(getattr(m, "feed_date", "") or "")[:20])
+    except (ValidationError, ValueError, TypeError):
+        return None
+
+
 # ---- the structured narrative -------------------------------------------------------------
 #
 # A record's narrative is laid out in parts: a short headline, what the source did
@@ -534,6 +594,10 @@ class TriageRecord(Strict):
     # Campaigns: the first FILES_KEPT file writes and deletes (``FileEntry``); empty on
     # records written before they existed.
     files: list[FileEntry] = Field(default_factory=list, max_length=FILES_KEPT)
+    # The enabled threat feeds that held src_ip when the record was written
+    # (``FeedMatchInfo``), most specific first; empty with feeds off, before they existed, or
+    # with no match. Shown only; never feeds judgement, blocklists, playbooks or exports.
+    feed_matches: list[FeedMatchInfo] = Field(default_factory=list, max_length=FEED_MATCHES_MAX)
 
     @property
     def structured(self) -> bool:
@@ -1626,6 +1690,8 @@ def write_record(record: TriageRecord, reports_dir: Path) -> Path:
                                                   ("names", not b.names)) if empty})}
     if unset_keys:
         exclude["behaviours"] = unset_keys
+    if not record.feed_matches:
+        exclude["feed_matches"] = True
     _atomic_write(path, record.model_dump_json(indent=2, exclude=exclude or None))
     return path
 
@@ -1686,6 +1752,27 @@ def with_shodan(record: TriageRecord, shodan: Optional[ShodanLookupFn]) -> Triag
     if found is None:
         return record
     return record.model_copy(update={"src_shodan": found})
+
+
+FeedLookupFn = Callable[[str], list]
+
+
+def with_feeds(record: TriageRecord, feeds: Optional[FeedLookupFn]) -> TriageRecord:
+    """``record`` with ``feed_matches`` filled from ``feeds`` (``agents.feeds.FeedMatcher``,
+    a read of the local feed store, no network call) for its source: an address, or a
+    campaign's IPv6 /64. At most ``FEED_MATCHES_MAX``; a match that does not validate is
+    dropped. Only this field changes. Never raises."""
+    if feeds is None or record.feed_matches or record.unverified_source \
+            or record.src_ip == UNVERIFIED_SOURCE:
+        return record
+    try:
+        found = list(feeds(record.src_ip) or ())[:FEED_MATCHES_MAX]
+    except Exception:  # noqa: BLE001 - the matcher promises not to raise; belt and braces
+        return record
+    kept = [info for m in found if (info := feed_match_info(m)) is not None]
+    if not kept:
+        return record
+    return record.model_copy(update={"feed_matches": kept})
 
 
 def with_findings(record: TriageRecord, indicators: list[IndicatorMatch],
@@ -1861,7 +1948,7 @@ def _match_text(b) -> str:
 
 
 def findings_lines(r: TriageRecord) -> list[str]:
-    """Short lines for the record's behaviour and indicator matches. A behaviour on a
+    """Short lines for the record's behaviour, indicator and feed matches. A behaviour on a
     record that also matched an indicator naming a framework is described as like that
     framework, never as attributed to it."""
     frameworks = sorted({m.framework for m in r.indicator_matches if m.framework})
@@ -1871,6 +1958,9 @@ def findings_lines(r: TriageRecord) -> list[str]:
            for b in r.behaviours]
     out += [f"indicator {m.label}: {m.confidence} confidence, {_plural(m.count, 'hit')}"
             for m in r.indicator_matches]
+    out += [f"feed {m.feed_name}: {m.value}" + (f", feed of {m.feed_date[:10]}"
+                                                 if m.feed_date else "")
+            for m in r.feed_matches]
     return out
 
 
@@ -1940,7 +2030,8 @@ def run_triage(log_path: os.PathLike | str, reports_dir: os.PathLike | str, llm:
                on_record: Optional[Callable[[TriageRecord], None]] = None,
                ledger: Optional[chain.Ledger] = None,
                rdns: Optional[PtrLookup] = None,
-               record_events: Optional[dict] = None) -> dict:
+               record_events: Optional[dict] = None,
+               feeds: Optional[FeedLookupFn] = None) -> dict:
     """Triage what finished since the last run.
 
     The cursor is saved after every item, so a crash or provider outage loses nothing.
@@ -1950,7 +2041,8 @@ def run_triage(log_path: os.PathLike | str, reports_dir: os.PathLike | str, llm:
     Unverified UDP sources are folded into one record per protocol and window. Records
     older than ``retention_days`` are removed at the end of the run. With ``geo`` (an
     ``agents.enrich.GeoLookup``), each record stores where its source address was; with
-    ``shodan`` (``agents.internetdb.InternetDbReader.info``), what InternetDB knew about it.
+    ``shodan`` (``agents.internetdb.InternetDbReader.info``), what InternetDB knew about it;
+    with ``feeds`` (``agents.feeds.FeedMatcher``), the enabled threat feeds that held it.
     With ``indicators`` and ``rules``, each campaign record lists the indicator entries
     and behaviour rules it matched (``campaign_findings``). With ``analyses_store`` and a
     model, a session or campaign whose command sequence has a stored analysis gets it with
@@ -2063,8 +2155,9 @@ def run_triage(log_path: os.PathLike | str, reports_dir: os.PathLike | str, llm:
         if on_record is not None:
             on_record(record)
         if not dry_run:
-            write_record(with_rdns(with_shodan(with_geo(_attribute(record, ht_sources), geo),
-                                               shodan), name), reports_dir)
+            write_record(with_feeds(with_rdns(with_shodan(
+                with_geo(_attribute(record, ht_sources), geo), shodan), name), feeds),
+                reports_dir)
             cursor.mark(s.session_id, s.last_offset)
             save()
         written.append(record.id)
@@ -2106,8 +2199,9 @@ def run_triage(log_path: os.PathLike | str, reports_dir: os.PathLike | str, llm:
         if on_record is not None:
             on_record(record)
         if not dry_run:
-            write_record(with_rdns(with_shodan(with_geo(_attribute(record, ht_sources), geo),
-                                               shodan), name), reports_dir)
+            write_record(with_feeds(with_rdns(with_shodan(
+                with_geo(_attribute(record, ht_sources), geo), shodan), name), feeds),
+                reports_dir)
             for cid in member_ids:
                 cursor.mark(cid, c.last_offset)
             save()

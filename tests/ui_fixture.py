@@ -288,6 +288,32 @@ def add_signal_records(tree: Tree, label: str = SCRIPT) -> dict[str, str]:
     return {name: r.id for name, r in records.items()}
 
 
+def add_feed_records(tree: Tree, name: str = "Example drop list") -> dict[str, str]:
+    """Write two HTTP campaign records with threat feed matches beside ``build_tree``'s
+    five, through ``triage.with_feeds`` as triage keeps them, and return their ids by name.
+    ``feed_a`` matched two feeds (``example-drop``, named ``name``, and ``example-extra``);
+    ``feed_b`` matched ``example-drop`` only."""
+    from agents.feedstore import FeedMatch
+
+    def at(minutes: int) -> datetime.datetime:
+        return tree.now - datetime.timedelta(minutes=minutes)
+
+    drop = FeedMatch("example-drop", name, "address", "198.51.100.0/24", "2026-12-01T06:00:00Z")
+    extra = FeedMatch("example-extra", "Example extra list", "address", "198.51.100.81/32",
+                      "2026-12-02T06:00:00Z")
+    records = {
+        "feed_a": triage.with_feeds(_record("campaign-http-198_51_100_81-feeds", "campaign",
+                                            "http", "198.51.100.81", at(12), "SUSPICIOUS"),
+                                    lambda src: [extra, drop]),
+        "feed_b": triage.with_feeds(_record("campaign-http-198_51_100_82-feeds", "campaign",
+                                            "http", "198.51.100.82", at(14), "BENIGN"),
+                                    lambda src: [drop]),
+    }
+    for r in records.values():
+        triage.write_record(r, tree.reports)
+    return {name: r.id for name, r in records.items()}
+
+
 def _write_json(path: Path, payload) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, indent=2), encoding="utf-8")

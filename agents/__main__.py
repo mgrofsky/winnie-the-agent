@@ -947,6 +947,26 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
 
             return reader_from_config(cp, state)
 
+        def _feed_matcher():
+            # The local feed store, read only; None when [feeds] is off, its store does not
+            # exist yet, or a setting is bad. No match may name a [respond] never_act_on
+            # network or the sensor's own address ([listeners] ftp_pasv_address), the same
+            # networks OTX and STIX leave out; without a valid never_act_on list no lookup runs.
+            # Never raises: a problem here turns feed matches off, never triage.
+            from agents import feeds, otx
+
+            try:
+                settings = feeds.FeedsSettings.from_config(cp, state, detections)
+                if not settings.enabled:
+                    return None
+                exclude = _settings().networks() + otx.own_networks(cp)
+                return feeds.matcher(settings, exclude)
+            except ValueError as exc:
+                log.warning("%s; feed matches are off this run", str(exc)[:200])
+            except Exception as exc:  # noqa: BLE001 - the type only; triage still runs
+                log.warning("feed matches are off this run (%s)", type(exc).__name__)
+            return None
+
         if args.command in ("triage", "run-all"):
             log_state, log_error = runtime.event_log_state(log_path)
             if log_state == "missing":
@@ -976,7 +996,7 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
                         geo=_geo(), shodan=_shodan(),
                         indicators=indicators_from_config(cp), rules=rules_from_config(cp),
                         analyses_store=_analyses_store(cp, state, llm),
-                        rdns=rdns_from_config(cp, state))
+                        rdns=rdns_from_config(cp, state), feeds=_feed_matcher())
 
                 stage("triage", _triage)
         if args.command in ("respond", "run-all") and \

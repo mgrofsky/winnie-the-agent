@@ -42,6 +42,8 @@ from agents import feedparse
 
 SCHEMA_VERSION = 1
 MAX_MATCHES_PER_LOOKUP = 8
+# Rows read for one lookup limited to some feed ids, before that limit and the cap apply.
+_ONLY_SCAN = 4096
 MAX_NAME_LEN = 120
 MAX_ERROR_LEN = 300
 MAX_FEEDS = 500
@@ -537,9 +539,12 @@ class FeedReader:
                 return []
 
     def lookup_address(self, value: object, *, now: Optional[datetime.datetime] = None,
-                       exclude: Sequence = ()) -> list[FeedMatch]:
+                       exclude: Sequence = (),
+                       only: Optional[Iterable[str]] = None) -> list[FeedMatch]:
         """The feeds whose networks hold ``value``, most specific first, then by feed id;
-        at most ``MAX_MATCHES_PER_LOOKUP``. A non-public or excluded address matches none."""
+        at most ``MAX_MATCHES_PER_LOOKUP``. A non-public or excluded address matches none.
+        With ``only``, feeds whose id is not in it do not match, and the cap counts the
+        rest."""
         try:
             ip = ipaddress.ip_address(str(value).split("%", 1)[0].strip())
             if ip.version == 6 and ip.ipv4_mapped is not None:
@@ -560,9 +565,15 @@ class FeedReader:
                 for p in V6_PREFIXES:
                     params += [p, _to_signed64((upper >> (64 - p)) << (64 - p))]
                 sql = _NET_LOOKUP_V6
-            params += [_now_epoch(now), MAX_MATCHES_PER_LOOKUP]
+            allowed = None if only is None else frozenset(only)
+            params += [_now_epoch(now),
+                       MAX_MATCHES_PER_LOOKUP if allowed is None else _ONLY_SCAN]
             out = []
             for fid, name, kind, family, prefix, val, fetched in self._query(sql, params):
+                if allowed is not None and fid not in allowed:
+                    continue
+                if len(out) >= MAX_MATCHES_PER_LOOKUP:
+                    break
                 if family == 4:
                     net = ipaddress.IPv4Network((val, prefix))
                 else:
@@ -573,8 +584,10 @@ class FeedReader:
             return []
 
     def lookup_value(self, kind: str, key: object, *,
-                     now: Optional[datetime.datetime] = None) -> list[FeedMatch]:
-        """The feeds holding a hash, domain or URL exactly, by feed id; capped."""
+                     now: Optional[datetime.datetime] = None,
+                     only: Optional[Iterable[str]] = None) -> list[FeedMatch]:
+        """The feeds holding a hash, domain or URL exactly, by feed id; capped. With
+        ``only``, feeds whose id is not in it do not match."""
         try:
             if kind not in _VALUE_KIND_CODES or not isinstance(key, str):
                 return []
@@ -582,17 +595,20 @@ class FeedReader:
             if stored is None:
                 return []
             shown = feedparse.normalize_value(kind, key) or ""
-            rows = self._query(_VALUE_LOOKUP, (_VALUE_KIND_CODES[kind], stored,
-                                               _now_epoch(now), MAX_MATCHES_PER_LOOKUP))
+            allowed = None if only is None else frozenset(only)
+            rows = self._query(_VALUE_LOOKUP, (
+                _VALUE_KIND_CODES[kind], stored, _now_epoch(now),
+                MAX_MATCHES_PER_LOOKUP if allowed is None else _ONLY_SCAN))
             return [FeedMatch(fid, name, fkind, shown, _iso(fetched) or "")
-                    for fid, name, fkind, fetched in rows]
+                    for fid, name, fkind, fetched in rows
+                    if allowed is None or fid in allowed][:MAX_MATCHES_PER_LOOKUP]
         except Exception:  # noqa: BLE001 - never raises into a caller
             return []
 
-    def lookup_hash(self, sha256: object, *,
-                    now: Optional[datetime.datetime] = None) -> list[FeedMatch]:
+    def lookup_hash(self, sha256: object, *, now: Optional[datetime.datetime] = None,
+                    only: Optional[Iterable[str]] = None) -> list[FeedMatch]:
         """The hash feeds holding a SHA-256 (64 hex characters, any case)."""
-        return self.lookup_value("hash", sha256, now=now)  # type: ignore[arg-type]
+        return self.lookup_value("hash", sha256, now=now, only=only)  # type: ignore[arg-type]
 
     def feeds_status(self, now: Optional[datetime.datetime] = None) -> list[FeedStatus]:
         """Per feed, by id: entry count, times, last error and whether it is stale (past

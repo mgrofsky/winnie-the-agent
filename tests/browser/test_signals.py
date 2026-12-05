@@ -1,7 +1,8 @@
 """Signals in Chromium: the Records filter bar's Signals and "What this is" panels, their
 filters in the route hash, the framework badge on a row, the map's framework ring entry and
 "only" toggle, hostile labels shown as text, a client mix match's families listed as text,
-a regular interval match's measure and a file rule's names listed as text."""
+a regular interval match's measure, a file rule's names listed as text, and threat feed
+matches as their own Signals group and listed on the record page as text."""
 
 from __future__ import annotations
 
@@ -17,7 +18,7 @@ from playwright.sync_api import expect  # noqa: E402
 
 from browser_support import CANARY_SVG, watch  # noqa: E402
 from test_browser_console import assert_nothing_injected, map_answer, open_section  # noqa: E402
-from ui_fixture import _record, add_signal_records, triage  # noqa: E402
+from ui_fixture import _record, add_feed_records, add_signal_records, triage  # noqa: E402
 
 pytestmark = pytest.mark.browser
 
@@ -401,3 +402,43 @@ def test_a_file_rule_match_lists_its_names_as_text(signed_in, lab):
     listed = page.get_by_role("list", name="File names").locator("li")
     expect(listed).to_have_text([hostile, "shell2.php", "shell3.php", "1 more"])
     assert_nothing_injected(page)
+
+
+def test_feed_matches_are_their_own_signals_group_and_listed_as_text(browser, lab):
+    context = browser.new_context(bypass_csp=True)
+    page = context.new_page()
+    seen = watch(page)
+    add_signal_records(lab.tree, label="request bursts")
+    ids = add_feed_records(lab.tree, name=CANARY_SVG)
+    try:
+        page.goto(lab.sign_in_url)
+        page.get_by_role("navigation", name="Sections").wait_for()
+        open_section(page, lab.base_url, "#/records")
+        expect(rows(page)).to_have_count(10)
+        group = chips(page)
+        # Feeds come last, after behaviours and indicators, most records first.
+        kinds = group.locator(".filterbar-kind").all_inner_texts()
+        assert [k.lower() for k in kinds] == [
+            "frameworks", "techniques", "behaviours", "indicators", "feeds"]
+        feeds = group.get_by_role("group", name="Feeds")
+        expect(feeds.locator(".filterbar-label")).to_have_text([CANARY_SVG, "Example extra list"])
+        expect(feeds.locator(".chip-count")).to_have_text(["2", "1"])
+        feeds.get_by_role("button", name=re.compile(r"^Example extra list \d+$")).click()
+        expect(page).to_have_url(re.compile(r"signal=feed\.example-extra"))
+        expect(rows(page)).to_have_count(1)
+        expect(remove(page, "Example extra list")).to_be_visible()
+        page.reload()
+        page.wait_for_load_state("networkidle")
+        expect(rows(page)).to_have_count(1)
+        # The record page lists each match: feed name, matched entry and feed date, as text.
+        page.goto(f"{lab.base_url}/#/records/{ids['feed_a']}")
+        page.wait_for_load_state("networkidle")
+        expect(page.get_by_role("heading", name="Behaviours, indicators and feeds")).to_be_visible()
+        listed = page.get_by_role("list", name="Feed matches").locator("li")
+        expect(listed).to_have_text([
+            "Example extra list · feed match · 198.51.100.81/32 · feed of 2026-12-02",
+            CANARY_SVG + " · feed match · 198.51.100.0/24 · feed of 2026-12-01"])
+        assert_nothing_injected(page)
+        assert seen.problems() == []
+    finally:
+        context.close()
