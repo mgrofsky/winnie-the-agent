@@ -33,8 +33,8 @@ def test_volume_write_boundaries():
     agents = {src: mode for src, _d, mode in _mounts(services["agents"])}
     assert agents["frontend"] == "ro" and agents["agentdata"] == "rw" and agents["overlay"] == "rw"
     for name, svc in services.items():
-        # ui and match-loop: see their own tests below.
-        if name in ("agents", "ui", "match-loop"):
+        # ui, match-loop and the Suricata sidecar: see their own tests below.
+        if name in ("agents", "ui", "match-loop", "suricata"):
             continue
         mounts = {src: mode for src, _d, mode in _mounts(svc)}
         assert "agentdata" not in mounts, f"{name} must not see agent data"
@@ -156,6 +156,8 @@ def test_every_event_log_reader_and_writer_runs_as_the_same_uid():
     for name, services in (("docker-compose.yml", _compose()["services"]),
                            ("deploy/aws/sensor.yaml", _aws_compose()["services"])):
         for service, spec in services.items():
+            if service == "suricata":
+                continue      # third-party sidecar: never opens the event log (own test below)
             assert spec.get("user") == "10001:10001", f"{name}: {service} runs as {spec.get('user')}"
     aws = _aws_compose()["services"]
     assert {"ssh", "listeners", "agents", "exporter"} <= set(aws)
@@ -192,10 +194,10 @@ def _override(name):
     return yaml.load((ROOT / name).read_text(), Loader=_OverrideLoader)
 
 
-# Four kinds of service: agents, the operator console (ui), the match loop and the
-# front-ends (the rest).
+# Five kinds of service: agents, the operator console (ui), the match loop, the Suricata
+# sidecar and the front-ends (the rest).
 FRONTENDS = [name for name in _compose()["services"]
-             if name not in ("agents", "ui", "match-loop")]
+             if name not in ("agents", "ui", "match-loop", "suricata")]
 
 
 def test_every_frontend_is_only_on_the_frontend_network():
@@ -302,6 +304,42 @@ def test_the_match_loop_is_optional_offline_and_holds_no_secrets():
     for flag in ("--config", "--log", "--data-dir", "--reports-dir", "--state-dir",
                  "--detections-dir"):
         assert f"{flag} {cmd[cmd.index(flag) + 1]}" in run_all, flag
+
+
+def test_the_suricata_sidecar_is_optional_and_shares_only_its_alert_file():
+    """Suricata runs from the upstream image under its own profile, captures on the host's
+    interface with the capture capabilities only, holds no secret, and writes eve.json to a
+    volume that agents and match-loop mount read-only and no front-end or console mounts."""
+    services = _compose()["services"]
+    s = services["suricata"]
+    assert s.get("profiles") == ["suricata"], "Suricata must be off unless asked for"
+    assert "build" not in s, "the upstream image is used, never built here"
+    image = re.fullmatch(r"\$\{SURICATA_IMAGE:-([a-z0-9./-]+):([0-9][0-9A-Za-z._-]*)\}",
+                         s["image"])
+    assert image and image.group(2) != "latest", s["image"]     # a pinned, overridable tag
+    assert s.get("network_mode") == "host" and "ports" not in s
+    assert s["cap_drop"] == ["ALL"] and "no-new-privileges:true" in s["security_opt"]
+    assert set(s["cap_add"]) == {"NET_RAW", "NET_ADMIN", "SYS_NICE", "SETUID", "SETGID",
+                                 "CHOWN"}
+    assert not s.get("privileged")
+    env = s.get("environment") or {}
+    assert set(env) == {"PUID", "PGID"} and env["PUID"] == "10001"
+    mounts = {src: (dst, mode) for src, dst, mode in _mounts(s)}
+    assert mounts["suricata-eve"] == ("/var/log/suricata", "rw")
+    assert not any(src.startswith(".") or src in ("frontend", "agentdata", "overlay")
+                   for src in mounts), mounts
+    for name in ("agents", "match-loop"):
+        theirs = {src: (dst, mode) for src, dst, mode in _mounts(services[name])}
+        assert theirs["suricata-eve"] == ("/suricata", "ro"), name
+    from agents.suricata import DEFAULT_EVE_FILE
+
+    assert DEFAULT_EVE_FILE == "/suricata/eve.json"
+    for name, svc in services.items():
+        if name in ("agents", "match-loop", "suricata"):
+            continue
+        assert not any(src.startswith("suricata") for src, _d, _m in _mounts(svc)), name
+    text = (ROOT / "docker-compose.yml").read_text()
+    assert "secret-code" not in text and "oinkcode" not in text.lower()
 
 
 def test_ui_overrides_keep_it_on_loopback():
