@@ -29,6 +29,10 @@ below.
   `feed_matches` on the record. The matches are shown only; nothing in respond or the exports
   acts on them. The operator console switches feeds on or off, adds custom feeds and can test a
   feed; the test of a keyed feed reads the feed's key and sends it in a header.
+- **Rule sources** (flow 28): a feed can be a rule source: Sigma, YARA or STIX rule files, as
+  one file, an archive or a local folder. Ship fetches it with the feed fetcher, with the
+  feed's key where it has one, and keeps the files under `rules/<source id>/` in the state
+  directory.
 - **MalwareBazaar** (flow 27, optional): ship posts a captured upload's SHA-256 to
   `mb-api.abuse.ch` with its Auth-Key and caches the answer in `bazaar.json`, which triage reads.
 
@@ -92,6 +96,7 @@ Each dashed rectangle is a trust zone:
     reads them.
 20. Run-all writes the STIX 2.1 bundle when enabled, as a local file.
 21. Traps ask a model when enabled: Telnet shell, SQL, HTTP, Redis; checked answers, own key.
+    The model server and MCP traps answer through it and perform nothing a visitor asks.
 22. Triage asks the DNS resolver for a source's PTR name, kept only if it resolves back to the
     address; off by default.
 23. Ship fetches each enabled threat feed over HTTPS; a keyed feed sends its key in a header.
@@ -102,6 +107,8 @@ Each dashed rectangle is a trust zone:
     its key in a header, which the console reads from the feed keys.
 27. Optional: ship posts an upload's SHA-256 to MalwareBazaar with its Auth-Key and caches the
     answer in bazaar.json, which triage reads.
+28. Rule sources (Sigma, YARA, STIX) are fetched like feeds and kept as files under rules/; a
+    refused or cut download keeps the last good copy.
 
 ## Where the labels are shorter than the behavior
 
