@@ -19,11 +19,13 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import io
 import json
 import os
 import secrets
 import sys
 import threading
+import zipfile
 from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
@@ -73,11 +75,48 @@ needs_key = true
 key_header = "X-Lab-Key"
 terms_url = "https://feeds.example.com/terms"
 expires_hours = 24
+
+[[feed]]
+id = "lab-sigma"
+name = "Lab Sigma rules"
+url = "https://feeds.example.com/lab-sigma.zip"
+format = "archive"
+kind = "sigma"
+interval_minutes = 1440
+needs_key = false
+terms_url = "https://feeds.example.com/terms"
+attribution = "Example Lab Rules, synthetic data"
+expires_hours = 72
+"""
+
+# A synthetic Sigma rule archive: two rules kept, one README left out.
+LAB_SIGMA_RULE = """\
+title: Lab rule, synthetic
+id: 00000000-0000-4000-8000-0000000000d1
+status: test
+logsource:
+  product: linux
+  category: process_creation
+detection:
+  selection:
+    CommandLine|contains: lab-synthetic-marker
+  condition: selection
+level: low
 """
 
 
+def lab_sigma_zip() -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("rules/linux/lab_one.yml", LAB_SIGMA_RULE)
+        zf.writestr("rules/linux/lab_two.yml", LAB_SIGMA_RULE.replace("low", "medium"))
+        zf.writestr("README.md", "Synthetic lab rules.\n")
+    return buf.getvalue()
+
+
 class LabFeedTransport:
-    """Answers every feed fetch with ``LAB_FEED_BODY`` and counts the calls."""
+    """Answers every feed fetch with ``LAB_FEED_BODY`` (a rule archive's URL with
+    ``lab_sigma_zip``) and counts the calls."""
 
     def __init__(self, body: bytes = LAB_FEED_BODY) -> None:
         self.body = body
@@ -85,6 +124,8 @@ class LabFeedTransport:
 
     def fetch(self, method, url, headers, body, timeout, address, max_bytes=64 * 1024):
         self.calls += 1
+        if str(url).endswith(".zip"):
+            return 200, {}, lab_sigma_zip()
         return 200, {}, self.body
 
 

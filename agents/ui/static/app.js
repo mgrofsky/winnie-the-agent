@@ -5420,10 +5420,20 @@
 
   // ---- screen: feeds --------------------------------------------------------------------
 
-  const FEED_KIND_LABEL = { address: "Addresses", hash: "File hashes", domain: "Domains", url: "URLs" };
-  const FEED_FORMAT_LABEL = { lines: "One per line", csv: "CSV", json: "JSON", jsonl: "JSON lines" };
-  const FEED_TEXT_FIELDS = ["name", "id", "url", "column", "list_path", "value_path", "key_header",
+  const FEED_KIND_LABEL = { address: "Addresses", hash: "File hashes", domain: "Domains", url: "URLs",
+    sigma: "Sigma rules", yara: "YARA rules", stix: "STIX indicators" };
+  const FEED_FORMAT_LABEL = { lines: "One per line", csv: "CSV", json: "JSON", jsonl: "JSON lines",
+    file: "One rule file", archive: "Archive of rule files (zip or tar.gz)", folder: "Local folder of rule files" };
+  const FEED_RULE_KINDS = ["sigma", "yara", "stix"];
+  const FEED_RULE_FORMATS = ["file", "archive", "folder"];
+  const FEED_TEXT_FIELDS = ["name", "id", "url", "path", "column", "list_path", "value_path", "key_header",
     "key_prefix", "secret_env", "secret_file"];
+
+  // What a rule source's row or test shows for the files left out: "reason: count" pairs.
+  function leftOutText(left) {
+    const parts = Object.entries(obj(left)).map(([reason, n]) => str(reason) + ": " + num(n));
+    return parts.length ? parts.join(", ") : "none";
+  }
 
   function viewFeeds(route, main) {
     setTitle("Feeds");
@@ -5436,7 +5446,8 @@
     main.append(pageHead("Threat feeds"),
       intro("Lists of known-bad addresses and file hashes this sensor fetches on a schedule and checks " +
         "sources and captured files against. A match shows on the record and in the Signals filter; it " +
-        "changes no judgement and no blocklist."), noticeBox);
+        "changes no judgement and no blocklist. Rule sources (Sigma, YARA, STIX) bring rule files " +
+        "instead of a list; they are stored on the sensor and only their counts are shown here."), noticeBox);
     if (!actions) {
       main.append(el("p", "readonly-line",
         "Read-only. Change feeds in ", el("code", { text: "feeds.toml" }), " in the state directory, " +
@@ -5469,9 +5480,16 @@
       (keyFiles ? ", or a file inside [feeds] secret_dir." : ". Key files need [feeds] secret_dir, which is not set.");
   }
 
+  // The rule the server applies to a rule folder set from the console.
+  function folderRuleText(folders) {
+    return folders ? "An absolute path to a folder inside [feeds] rules_dir."
+      : "Rule folders need [feeds] rules_dir, which is not set.";
+  }
+
   function drawFeeds(d, ctx) {
     ctx.keyFiles = d.key_files === true;
     ctx.form.setKeyRule(keyRuleText(ctx.keyFiles));
+    ctx.form.setFolderRule(folderRuleText(d.rule_folders === true));
     ctx.editable = ctx.actions && d.writable === true;
     ctx.form.setEnabled(ctx.editable);
     const out = [];
@@ -5536,15 +5554,16 @@
 
   function feedTable(items, ctx, custom) {
     const columns = [{ label: "Feed" }, { label: "Kind" }, { label: "On" }, { label: "Key" },
-      { label: "Last fetch" }, { label: "Entries", num: true }, { label: "Next run" },
+      { label: "Last fetch" }, { label: "Entries or files", num: true }, { label: "Next run" },
       { label: "Last error" }, { label: "" }];
     let wrap = null;
     const rows = items.map((f) => {
       const id = f.id;
       const nameNode = el("strong", { text: str(f.name) || id, attrs: { id: feedDomId(id, "name") } });
       const credit = str(f.attribution) ? el("div", { cls: "faint", text: str(f.attribution) }) : null;
+      const where = str(f.path) || str(f.url);
       const feedCell = el("div", "stack feed-name", el("div", null, nameNode, " ", el("span", { cls: "muted mono", text: id })),
-        custom ? el("div", { cls: "mono wrap faint", text: str(f.url) }) : null,
+        custom ? el("div", { cls: "mono wrap faint", text: where }) : null,
         credit, termsLink(f.terms_url));
       const sw = el("input", { attrs: { type: "checkbox", role: "switch", "aria-labelledby": feedDomId(id, "name") } });
       sw.checked = f.on === true;
@@ -5571,8 +5590,9 @@
       if (custom) {
         const remove = button("Remove", () => openConfirm(wrap, {
           title: "Remove the custom feed " + (str(f.name) || id) + "?",
-          rows: [["Id", mono(id)], ["Address", el("span", { cls: "mono wrap", text: str(f.url) })]],
-          note: "It is taken out of feeds.toml. The scheduled fetch then drops its entries from the store.",
+          rows: [["Id", mono(id)], [str(f.path) ? "Folder" : "Address", el("span", { cls: "mono wrap", text: where })]],
+          note: f.rule === true ? "It is taken out of feeds.toml. The scheduled fetch then drops its stored rule files."
+            : "It is taken out of feeds.toml. The scheduled fetch then drops its entries from the store.",
           confirmLabel: "Remove",
           danger: true,
           onConfirm: () => removeFeed(f, ctx),
@@ -5582,8 +5602,15 @@
         remove.disabled = !ctx.editable;
         tools.append(remove);
       }
-      return { cells: [feedCell, str(lookup(FEED_KIND_LABEL, f.kind, f.kind)), onCell, keyCell, fetched,
-        num(f.entries), next, lastError, tools] };
+      const count = f.rule === true
+        ? el("div", "stack", el("span", { text: plural(f.files, "file", "files") }),
+          el("span", { cls: "faint", text: "left out: " + leftOutText(f.left_out) }))
+        : num(f.entries);
+      const kindCell = f.rule === true
+        ? el("div", "stack", el("span", { text: str(lookup(FEED_KIND_LABEL, f.kind, f.kind)) }),
+          el("span", { cls: "faint", text: str(lookup(FEED_FORMAT_LABEL, f.format, f.format)) }))
+        : str(lookup(FEED_KIND_LABEL, f.kind, f.kind));
+      return { cells: [feedCell, kindCell, onCell, keyCell, fetched, count, next, lastError, tools] };
     });
     wrap = table(columns, rows);
     return wrap;
@@ -5666,7 +5693,15 @@
     box.replaceChildren(el("p", { cls: "muted", text: "Testing " + label + "..." }));
     try {
       const res = obj(await apiPost(API.feedTest, body));
-      if (res.ok === true) {
+      if (res.ok === true && res.rule === true) {
+        // Winnie's names for the kept files and their sizes; no rule text is sent.
+        const kept = arr(res.kept).map((k) => str(obj(k).name) + " (" + plural(obj(k).bytes, "byte", "bytes") + ")");
+        box.replaceChildren(notice("ok",
+          el("div", { text: "Test of " + label + ": " + plural(res.files, "rule file", "rule files") +
+            " kept. Left out: " + leftOutText(res.left_out) + ". Nothing was saved." }),
+          kept.length ? el("div", null, el("div", { cls: "label", text: "Kept files" }),
+            el("ul", "feed-samples", kept.map((s) => el("li", { cls: "mono wrap", text: s })))) : null));
+      } else if (res.ok === true) {
         const samples = arr(res.samples).map(str);
         box.replaceChildren(notice("ok",
           el("div", { text: "Test of " + label + ": " + plural(res.entries, "entry", "entries") + ", " +
@@ -5735,7 +5770,8 @@
       el("div", "feed-form-row",
         text("name", "Name", 120),
         text("id", "Id (optional)", 48, "Lower-case letters, digits, - and _; made from the name when empty"),
-        text("url", "Address", 2048, "An https address on port 443, without a query string", true)),
+        text("url", "Address", 2048, "An https address on port 443, without a query string", true),
+        text("path", "Rule folder", 1024, folderRuleText(false), true)),
       el("div", "feed-form-row",
         select("format", "Format", FEED_FORMAT_LABEL),
         select("kind", "Holds", FEED_KIND_LABEL),
@@ -5759,11 +5795,25 @@
     const form = el("form", { cls: "feed-form", attrs: { "aria-label": "Add a custom feed" } },
       fieldset, el("div", "confirm-buttons", submit, testButton), status, testBox);
 
+    // A rule format takes a rule kind and a list format a list kind; the kind list follows
+    // the format, and a folder takes a path instead of an address.
     function showFormat() {
       const fmt = inputs.format.value;
+      const rule = FEED_RULE_FORMATS.includes(fmt);
       csvOnly.hidden = fmt !== "csv";
       jsonOnly.hidden = fmt !== "json" && fmt !== "jsonl";
       errors.list_path.parentElement.hidden = fmt !== "json";
+      errors.url.parentElement.hidden = fmt === "folder";
+      errors.path.parentElement.hidden = fmt !== "folder";
+      for (const opt of inputs.kind.options) {
+        const fits = FEED_RULE_KINDS.includes(opt.value) === rule;
+        opt.hidden = !fits;
+        opt.disabled = !fits;
+      }
+      if (inputs.kind.selectedOptions[0] && inputs.kind.selectedOptions[0].disabled) {
+        const first = Array.from(inputs.kind.options).find((o) => !o.disabled);
+        if (first) inputs.kind.value = first.value;
+      }
     }
     inputs.format.addEventListener("change", showFormat);
     showFormat();
@@ -5810,6 +5860,8 @@
       if (fmt === "csv" && inputs.has_header.checked) body.has_header = true;
       if (fmt !== "json") delete body.list_path;
       if (fmt !== "json" && fmt !== "jsonl") delete body.value_path;
+      if (fmt === "folder") delete body.url;
+      else delete body.path;
       if (inputs.enabled.checked) body.enabled = true;
       return body;
     }
@@ -5841,6 +5893,10 @@
       showError,
       setKeyRule: (text) => {
         keyRule.textContent = text;
+      },
+      setFolderRule: (text) => {
+        const hint = form.querySelector("#feed-form-path-hint");
+        if (hint) hint.textContent = text;
       },
       setEnabled: (on) => {
         fieldset.disabled = !on;

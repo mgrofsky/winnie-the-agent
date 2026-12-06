@@ -1386,6 +1386,8 @@ enabled = true
 #max_feeds = 50            ; feeds turned on at once (1 to 500)
 #timeout_seconds = 60      ; one download (1 to 600)
 #secret_dir = /run/secrets/winnie-feeds   ; key files the console may name; unset by default
+#rule_max_bytes = 33554432 ; per rule source download (1024 to 536870912)
+#rules_dir = /srv/winnie-rules            ; rule folders the console may name; unset by default
 ```
 
 Paths must be absolute. A feed's own `max_bytes` or `max_entries` can be lower than these,
@@ -1404,10 +1406,13 @@ provider's terms before you turn its feed on.
 | `spamhaus-drop-v6` | Spamhaus DROP (IPv6) | address | day | <https://www.spamhaus.org/drop/terms/> |
 | `et-compromised` | Emerging Threats compromised IPs | address | 12 hours | <https://rules.emergingthreats.net/OPEN_download_instructions.html> |
 | `blocklist-de-all` | blocklist.de all attackers (48 hours) | address | hour | <https://www.blocklist.de/en/terms.html> |
+| `sigmahq-core` | SigmaHQ core rules (one pinned release) | sigma | day | <https://github.com/SigmaHQ/Detection-Rule-License> |
 
 None needs a key. The Spamhaus feeds carry the credit line "DROP data (c) The Spamhaus
 Project", which the console shows beside them. The Feodo Tracker list is often empty, and an
-empty list is a valid answer for it.
+empty list is a valid answer for it. `sigmahq-core` is a rule source (see
+[Rule sources](#rule-sources)); the Detection Rule License asks that anything built on a
+rule keeps the rule's author.
 
 ### Choosing feeds: feeds.toml
 
@@ -1526,7 +1531,7 @@ A successful fetch line reads `partner-hashes: fetched (20000 entries, 3 dropped
 
 - One HTTPS GET per feed when it is due, to port 443 of a host whose addresses are all
   public, connected to the address that was checked, with the certificate verified, no
-  redirects, no proxy, one deadline (`timeout_seconds`), gzip accepted and the last `ETag`
+  redirects (one, for a catalog entry that lists `redirect_hosts`), no proxy, one deadline (`timeout_seconds`), gzip accepted and the last `ETag`
   and `Last-Modified` sent back. A 304 answer keeps the stored copy and renews its expiry.
 - The body is capped at `max_bytes` before and after decompression and parsed line by line.
   Values that do not parse are dropped and counted. An address network that is not wholly
@@ -1585,6 +1590,74 @@ process that fetches (and the console, which parses a feed to test it) to match.
 For the malware family of a captured upload, turn on the per-hash lookup in
 [MalwareBazaar lookups](#malwarebazaar-lookups).
 
+### Rule sources
+
+A rule source is a feed that brings detection rules instead of a list: kind `sigma` (Sigma
+rules, `.yml` and `.yaml`), `yara` (`.yar` and `.yara`) or `stix` (STIX 2.1 bundles,
+`.json`). The rules are data the operator fetches from a provider of their choice with their
+own key, or keeps in a local folder; they are stored on the sensor and never shown or sent
+anywhere. A rule source is added, switched, keyed and tested like any other feed, in
+`feeds.toml` or on the Feeds screen, and takes one of three formats:
+
+- `file`: the download is one rule file.
+- `archive`: the download is a `.zip` or `.tar.gz` of rule files, recognised by its content.
+- `folder`: a local folder of the operator's own rules, named by `path` (absolute) in place
+  of `url`. Nothing is downloaded; the folder is read at the source's interval.
+
+```toml
+[catalog.sigmahq-core]
+enabled = true
+
+# A provider's YARA rules, one file, with a key in a header
+[[custom]]
+id = "vendor-yara"
+name = "Vendor YARA rules"
+url = "https://rules.example.com/yara/latest.yar"
+format = "file"
+kind = "yara"
+interval_minutes = 1440
+needs_key = true
+key_header = "X-Api-Key"
+expires_hours = 72
+secret_env = "WINNIE_FEED_VENDOR_YARA"
+
+# The operator's own Sigma rules
+[[custom]]
+id = "own-sigma"
+name = "Our Sigma rules"
+format = "folder"
+path = "/srv/winnie-rules/sigma"
+kind = "sigma"
+interval_minutes = 60
+needs_key = false
+expires_hours = 24
+```
+
+A rule kind takes only `file`, `archive` or `folder`, and a list kind only a list format.
+Every entry of an archive or folder is checked. An entry is left out, and counted by reason,
+when its name is absolute or holds `..` or control characters, repeats an earlier name or a
+kept file's content, is a link, device or other special entry, is an archive itself, has an
+extension its kind does not keep, is larger than 16 MiB, differs in size from what the zip
+declares, or is not UTF-8. A folder's links are not followed, and hidden entries (such as
+`.git`) are skipped. A download is refused whole past `rule_max_bytes`, 20,000 entries,
+256 MiB decompressed or a 100 to 1 compression ratio, or when it keeps no rule file; the
+last good copy stays.
+
+The kept files are stored under `<state-dir>/rules/<id>/` (owner only), each named by a hash
+of its content, with a `manifest.json` holding the fetch and expiry times, the file count,
+total size, a content digest, the files left out by reason and the last error. A refresh
+builds a new copy beside the old one and swaps it in at once. A rule source past its
+`expires_hours` is stale and yields no rules; one that is turned off is removed at the next
+fetch.
+
+- `feeds status` lists a rule source with its file count, kind and `stale` flag.
+- `feeds test <id>` reports the files kept, the files left out by reason, and up to five
+  kept files by their stored name and size. No rule text is printed.
+- A catalog entry may list `redirect_hosts`, for a provider whose downloads answer with a
+  redirect (release downloads on code hosts do). The fetch then follows one redirect to an
+  `https` URL on port 443 of one of those hosts, checks and pins that host's address the
+  same way, and sends the key header only to the first host. Custom feeds cannot set it.
+
 ### The Feeds screen
 
 The console's Feeds screen (key `9`) shows the catalog and the custom feeds: an on and off
@@ -1594,7 +1667,9 @@ stale badge, the next run and the last error. With actions on it also:
 - turns a feed on or off, and names the key of a keyed feed (under the console's key rule
   above);
 - adds a custom feed (name, URL, format, column or field paths, kind, interval, expiry,
-  key header and key name), off until switched on, and removes one;
+  key header and key name), off until switched on, and removes one; a rule source takes a
+  rule kind and format, and a `folder` source a path inside `[feeds] rules_dir` once
+  symlinks are followed (with `rules_dir` unset the console adds no folder source);
 - tests a saved feed or the one being added.
 
 Every change is checked as `feeds.toml` is, and a custom URL must be https, port 443, with no
@@ -1607,7 +1682,8 @@ read-only.
 
 **Test** fetches and parses the feed from the console's own process, under the same URL
 rules, caps and pinned address as the fetch, and shows the entry count, the dropped count
-and up to 5 samples. It saves nothing. One test runs at a time and at most 5 a minute. The
+and up to 5 samples (for a rule source, the files kept and left out and up to 5 stored
+names). It saves nothing. One test runs at a time and at most 5 a minute. The
 console needs outbound HTTPS to the feed's host for it, and for a keyed feed the key in its
 own environment or files; in `docker-compose.yml` the `ui` service has neither key variables
 nor secrets, so a keyed feed is tested with `python -m agents feeds test <id>` in the
@@ -1621,7 +1697,9 @@ must provide:
 - Outbound HTTPS, tcp 443, from the process that runs the exchange stage (`ship` or
   `run-all`) to the hosts of the feeds that are on. For the catalog:
   `feodotracker.abuse.ch`, `www.spamhaus.org`, `rules.emergingthreats.net` and
-  `lists.blocklist.de`; for a custom feed, its URL's host. With
+  `lists.blocklist.de`, and for `sigmahq-core` `github.com` and its download host
+  `release-assets.githubusercontent.com`; for a custom
+  feed, its URL's host. With
   `[connector.malwarebazaar]` on, also `mb-api.abuse.ch`.
 - Each key as an environment variable or a mounted file, named in `feeds.toml`. The secret
   stores of AWS, GCP and Azure can inject either form.

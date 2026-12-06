@@ -110,6 +110,9 @@ class UrlTransport:
 
     MAX_RESPONSE_HEADERS = 100
     MAX_HEADER_VALUE = 1024
+    # A redirect's location (a signed download URL is long). A value this long or longer
+    # may have been cut, so a caller refuses it.
+    MAX_LOCATION_VALUE = 4096
 
     def request(self, method: str, url: str, headers: dict[str, str], body: Optional[bytes],
                 timeout: float, address: str,
@@ -123,7 +126,7 @@ class UrlTransport:
               max_bytes: int = MAX_RESPONSE_BYTES) -> tuple[int, dict[str, str], bytes]:
         """``request`` plus the response headers: names lowercased, the first value of
         each name kept, at most ``MAX_RESPONSE_HEADERS`` names, each value cut to
-        ``MAX_HEADER_VALUE`` characters."""
+        ``MAX_HEADER_VALUE`` characters (``location`` to ``MAX_LOCATION_VALUE``)."""
         parts = urlsplit(url)
         if parts.scheme != "https":
             raise ValueError("https only")
@@ -155,7 +158,9 @@ class UrlTransport:
             for name, value in (getheaders() if callable(getheaders) else []):
                 key = str(name).lower()
                 if key not in got and len(got) < self.MAX_RESPONSE_HEADERS:
-                    got[key] = str(value)[:self.MAX_HEADER_VALUE]
+                    cap = self.MAX_LOCATION_VALUE if key == "location" else \
+                        self.MAX_HEADER_VALUE
+                    got[key] = str(value)[:cap]
             chunks: list[bytes] = []
             size = 0
             while size <= max_bytes:

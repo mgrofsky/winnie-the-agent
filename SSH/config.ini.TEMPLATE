@@ -568,7 +568,7 @@ stale_hours = 48
 # ship with Winnie, every one off. operator_file turns catalog feeds on and adds custom feeds;
 # a keyed feed names its key's environment variable (secret_env) or file (secret_file) there,
 # never the key itself. Each feed is fetched over HTTPS (port 443, public addresses only, no
-# redirects) at its own interval, never more often than hourly for a custom feed, and stored
+# redirects except one a catalog entry allows) at its own interval, never more often than hourly for a custom feed, and stored
 # in one SQLite file. A failed or refused download keeps the last good copy. Triage looks up
 # each record's source in the address feeds and each captured upload's SHA-256 in the hash
 # feeds, and shows the matches on the record (files[].feed_matches for a hash).
@@ -594,6 +594,15 @@ stale_hours = 48
 # with WINNIE_FEED_, and a key file only inside secret_dir (unset: no key files from the
 # console). Names written in operator_file by hand are kept and shown.
 #secret_dir = /run/secrets/winnie-feeds
+# Rule sources (kind sigma, yara or stix) bring rule files instead of a list: one file, a
+# zip or tar.gz archive, or a local folder. They are stored under rules/ in the state
+# directory. Download cap for one rule source (at most 536870912). An archive is also
+# refused past 20,000 entries, 256 MiB decompressed or a 100 to 1 compression ratio; a
+# single rule file over 16 MiB is left out.
+#rule_max_bytes = 33554432
+# The console sets a rule folder (format folder) only inside rules_dir (unset: no folder
+# sources from the console). Folders written in operator_file by hand are kept.
+#rules_dir = /srv/winnie-rules
 
 # Where source addresses are: country, region, city and network owner (AS number), shown in
 # the console and the digest and stored on each triage record. Read from MaxMind-format
