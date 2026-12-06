@@ -24,6 +24,13 @@ queue full, it is stored as a match of kind ``incomplete``. One call stops after
 ``max_run_seconds`` before its next line, with the cursor at the last line finished. Write
 order: store, correlation state, queue, cursor.
 
+With a quarantine (``RulesSettings.quarantine_dir``) and YARA rules loaded
+(``agents.yaramatch``), a line naming a captured upload (``file_sha256``) gets its file
+scanned before the line counts as done; with no room left in this call for another scan the
+line waits. The rest of the quarantine is then swept for files not scanned with the current
+rule set. Each scan goes to the store (its earlier YARA rows replaced, the ``yara_scans``
+table updated) after the matches; a dry run writes nothing.
+
 Triage reads no further than ``triage_bound``: the cursor, and the first queued line. The
 first call (no cursor file yet) starts at triage's cursor, since lines before it belong
 only to records already written.
@@ -56,7 +63,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, Optional
 
-from agents import sigmamatch
+from agents import sigmamatch, yaramatch
 from agents.sessions import Cursor, iter_records
 
 log = logging.getLogger(__name__)
@@ -68,6 +75,7 @@ TRIAGE_CURSOR_FILE = "triage_cursor.json"        # agents.rotation.TRIAGE_CURSOR
 STORE_FILE = "rulematches.sqlite"
 CORRELATION_FILE = "rulecorr_state.json"
 PENDING_FILE = "rulematch_pending.json"
+YARA_RUN_FILE = "yara_last_run.json"
 MAX_PENDING_FILE = 4 * 1024 * 1024
 DEFAULT_MAX_RUN_SECONDS = 60.0
 DEFAULT_MAX_PENDING = 200
@@ -105,9 +113,14 @@ class RulesSettings:
     max_run_seconds: float = DEFAULT_MAX_RUN_SECONDS
     # Events cut short by the time bound, queued to be finished at the next call.
     max_pending: int = DEFAULT_MAX_PENDING
+    # YARA bounds (``[rules] yara_*``) and the quarantine its rules scan; no quarantine, no
+    # file scans.
+    yara: yaramatch.Limits = field(default_factory=yaramatch.Limits)
+    quarantine_dir: Optional[Path] = None
 
     @classmethod
-    def from_config(cls, config, state_dir, detections_dir) -> "RulesSettings":
+    def from_config(cls, config, state_dir, detections_dir,
+                    quarantine_dir=None) -> "RulesSettings":
         """Read ``[rules]`` (and ``[feeds]``, ``[agents] record_retention_days``); missing
         keys keep their defaults. Raises ``ConfigError``."""
         from agents import feeds
@@ -169,7 +182,33 @@ class RulesSettings:
                                        2, 10_000),
             correlation_max_timespan=num("correlation_max_timespan",
                                          d.correlation_max_timespan, 1, 30 * 86_400))
+        y = yaramatch.Limits()
+        events_raw = (local.get("yara_scan_events", "") or "").strip().lower()
+        if events_raw not in ("", "true", "false", "yes", "no", "on", "off", "1", "0"):
+            raise ConfigError("[rules] yara_scan_events must be true or false")
+        yara = yaramatch.Limits(
+            scan_events=events_raw in ("", "true", "yes", "on", "1"),
+            max_event_chars=num("yara_max_event_chars", y.max_event_chars, 64, 65_536),
+            event_timeout_s=num("yara_event_timeout_s", y.event_timeout_s, 1, 60),
+            max_file_bytes=num("yara_max_file_bytes", y.max_file_bytes, 1024,
+                               16 * 1024 * 1024),
+            max_rules_per_source=num("yara_max_rules_per_source", y.max_rules_per_source, 1,
+                                     50_000),
+            max_rules=num("yara_max_rules", y.max_rules, 1, 100_000),
+            compile_time_s=num("yara_compile_time_s", y.compile_time_s, 1, 3_600, float),
+            max_scan_bytes=num("yara_max_scan_bytes", y.max_scan_bytes, 1024,
+                               256 * 1024 * 1024),
+            scan_timeout_s=num("yara_scan_timeout_s", y.scan_timeout_s, 1, 600),
+            max_files_per_run=num("yara_max_files_per_run", y.max_files_per_run, 1, 100_000),
+            max_matches_per_pattern=num("yara_max_matches_per_pattern",
+                                        y.max_matches_per_pattern, 1, 10_000),
+            text_budget_s=num("yara_text_budget_s", y.text_budget_s, 0.1, 3_600, float),
+            file_budget_s=num("yara_file_budget_s", y.file_budget_s, 1, 3_600, float),
+            source_timeouts=num("yara_source_timeouts", y.source_timeouts, 1, 1_000),
+            file_wait_s=num("yara_file_wait_s", y.file_wait_s, 0, 86_400, float),
+            file_retries=num("yara_file_retries", y.file_retries, 0, 100))
         return cls(feeds=feed_settings, enabled=raw in ("true", "yes", "on", "1"),
+                   yara=yara, quarantine_dir=Path(quarantine_dir) if quarantine_dir else None,
                    max_lines_per_run=num("max_lines_per_run", DEFAULT_MAX_LINES, 1,
                                          1_000_000),
                    max_bytes_per_run=num("max_bytes_per_run", DEFAULT_MAX_BYTES, 65_536,
@@ -190,15 +229,32 @@ CREATE TABLE IF NOT EXISTS matches (
     author TEXT NOT NULL, level TEXT NOT NULL, techniques TEXT NOT NULL,
     format TEXT NOT NULL, kind TEXT NOT NULL, time TEXT NOT NULL, ts REAL NOT NULL,
     protocol TEXT NOT NULL, session TEXT NOT NULL, src_ip TEXT NOT NULL,
-    src_net TEXT NOT NULL, added REAL NOT NULL
+    src_net TEXT NOT NULL, added REAL NOT NULL, sha256 TEXT NOT NULL DEFAULT ''
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS matches_by_session ON matches (session);
 CREATE INDEX IF NOT EXISTS matches_by_source ON matches (src_ip, ts);
 CREATE INDEX IF NOT EXISTS matches_by_network ON matches (src_net, ts);
 CREATE INDEX IF NOT EXISTS matches_by_time ON matches (ts);
+CREATE TABLE IF NOT EXISTS yara_scans (
+    sha256 TEXT PRIMARY KEY, set_digest TEXT NOT NULL, status TEXT NOT NULL,
+    scanned REAL NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS yara_partial (
+    sha256 TEXT PRIMARY KEY, set_digest TEXT NOT NULL, tries INTEGER NOT NULL,
+    sources TEXT NOT NULL, complete INTEGER NOT NULL, rules TEXT NOT NULL,
+    updated REAL NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS yara_sweep (
+    set_digest TEXT PRIMARY KEY, after TEXT NOT NULL
+) WITHOUT ROWID;
 """
+# Files cut short by the file budget kept between runs at most (about one is added a run).
+MAX_PARTIAL_FILES = 1_000
+_KEEP = object()
+# Run after the matches table is brought up to date (a store from before the sha256 column).
+_SCHEMA_AFTER = "CREATE INDEX IF NOT EXISTS matches_by_file ON matches (sha256);"
 _COLUMNS = ("source_id", "rule_id", "title", "author", "level", "techniques", "format",
-            "kind", "time", "protocol", "session", "src_ip")
+            "kind", "time", "protocol", "session", "src_ip", "sha256")
 
 
 def store_path(state_dir) -> Path:
@@ -226,9 +282,12 @@ def source_network(src_ip: str) -> str:
 
 
 def row_key(line_digest: str, m: sigmamatch.RuleMatch) -> str:
-    """One row per event and rule: the line's digest, the source, the rule and the kind."""
-    return hashlib.sha256("\x1f".join((line_digest, m.source_id, m.rule_id, m.kind))
-                          .encode()).hexdigest()
+    """One row per event and rule: the line's digest, the source, the rule and the kind
+    (and the format, for any but Sigma). A YARA file match passes the file's SHA-256 as
+    ``line_digest``: one row per file and rule."""
+    parts = (line_digest, m.source_id, m.rule_id, m.kind) + \
+        (() if m.format == sigmamatch.FORMAT else (m.format,))
+    return hashlib.sha256("\x1f".join(parts).encode()).hexdigest()
 
 
 def _match_from_row(row: Iterable) -> Optional[dict]:
@@ -289,10 +348,25 @@ class MatchStore:
         con = sqlite3.connect(str(self.path), timeout=BUSY_TIMEOUT, isolation_level=None)
         try:
             con.executescript(_SCHEMA)
+            if "sha256" not in {r[1] for r in con.execute("PRAGMA table_info(matches)")}:
+                con.execute("ALTER TABLE matches ADD COLUMN sha256 TEXT NOT NULL DEFAULT ''")
+            con.executescript(_SCHEMA_AFTER)
             con.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             yield con
         finally:
             con.close()
+
+    @staticmethod
+    def _insert(con, rows: list[tuple[str, sigmamatch.RuleMatch]], now: float) -> None:
+        con.executemany(
+            "INSERT OR IGNORE INTO matches (key, source_id, rule_id, title, author, "
+            "level, techniques, format, kind, time, ts, protocol, session, src_ip, "
+            "src_net, added, sha256) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [(key, m.source_id, m.rule_id, m.title, m.author, m.level,
+              json.dumps(list(m.techniques)), m.format, m.kind, m.time,
+              _ts(m.time, now), m.protocol, m.session, m.src_ip,
+              source_network(m.src_ip), now, m.sha256)
+             for key, m in rows])
 
     def add(self, rows: list[tuple[str, sigmamatch.RuleMatch]], now: float) -> int:
         """Insert the rows not stored yet; returns how many were new."""
@@ -302,21 +376,61 @@ class MatchStore:
             con.execute("BEGIN IMMEDIATE")
             try:
                 before = con.total_changes
-                con.executemany(
-                    "INSERT OR IGNORE INTO matches (key, source_id, rule_id, title, author, "
-                    "level, techniques, format, kind, time, ts, protocol, session, src_ip, "
-                    "src_net, added) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    [(key, m.source_id, m.rule_id, m.title, m.author, m.level,
-                      json.dumps(list(m.techniques)), m.format, m.kind, m.time,
-                      _ts(m.time, now), m.protocol, m.session, m.src_ip,
-                      source_network(m.src_ip), now)
-                     for key, m in rows])
+                self._insert(con, rows, now)
                 added = con.total_changes - before
                 con.execute("COMMIT")
             except BaseException:
                 con.execute("ROLLBACK")
                 raise
         return added
+
+    def add_file_scans(self, scans: list, set_digest: str, now: float, *,
+                       partials: Iterable = (), sweep_after=_KEEP) -> int:
+        """Record YARA scans of captured files (``yaramatch.FileScan``): each file's earlier
+        YARA rows are replaced by this scan's, and the file is marked scanned with the rule
+        set ``set_digest``. In the same transaction: the files cut short to try again
+        (``yaramatch.Partial``; those of another rule set and those now scanned go), and
+        the sweep's position (``None`` clears it). Returns the rows stored."""
+        partials = list(partials)
+        if not scans and not partials and sweep_after is _KEEP:
+            return 0
+        stored = 0
+        with self._open() as con:
+            con.execute("BEGIN IMMEDIATE")
+            try:
+                for scan in scans:
+                    con.execute("DELETE FROM matches WHERE sha256 = ? AND format = ?",
+                                (scan.sha256, sigmamatch.YARA_FORMAT))
+                    before = con.total_changes
+                    self._insert(con, [(row_key(scan.sha256, m), m) for m in scan.matches],
+                                 now)
+                    stored += con.total_changes - before
+                    con.execute("INSERT OR REPLACE INTO yara_scans (sha256, set_digest, "
+                                "status, scanned) VALUES (?, ?, ?, ?)",
+                                (scan.sha256, set_digest, scan.status, now))
+                    con.execute("DELETE FROM yara_partial WHERE sha256 = ?", (scan.sha256,))
+                con.execute("DELETE FROM yara_partial WHERE set_digest != ?", (set_digest,))
+                con.executemany(
+                    "INSERT OR REPLACE INTO yara_partial (sha256, set_digest, tries, sources, "
+                    "complete, rules, updated) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    [(p.sha256, set_digest, p.tries, json.dumps(list(p.sources)),
+                      int(bool(p.complete)),
+                      json.dumps([[r.source_id, r.rule_id, r.title, r.author, r.level,
+                                   list(r.techniques)] for r in p.rules]), now)
+                     for p in partials])
+                con.execute("DELETE FROM yara_partial WHERE sha256 IN (SELECT sha256 FROM "
+                            "yara_partial ORDER BY updated DESC, sha256 LIMIT -1 OFFSET ?)",
+                            (MAX_PARTIAL_FILES,))
+                if sweep_after is not _KEEP:
+                    con.execute("DELETE FROM yara_sweep")
+                    if sweep_after:
+                        con.execute("INSERT INTO yara_sweep (set_digest, after) VALUES (?, ?)",
+                                    (set_digest, sweep_after))
+                con.execute("COMMIT")
+            except BaseException:
+                con.execute("ROLLBACK")
+                raise
+        return stored
 
     def prune(self, cutoff: float) -> int:
         """Remove rows older than ``cutoff`` (by event time) and the oldest beyond
@@ -331,6 +445,9 @@ class MatchStore:
                     con.execute("DELETE FROM matches WHERE key IN (SELECT key FROM matches "
                                 "ORDER BY ts, key LIMIT ?)", (count - self.max_rows,))
                 removed = con.total_changes - before
+                # A file scanned before the cutoff is scanned again if it is still there.
+                con.execute("DELETE FROM yara_scans WHERE scanned < ?", (cutoff,))
+                con.execute("DELETE FROM yara_partial WHERE updated < ?", (cutoff,))
                 con.execute("COMMIT")
             except BaseException:
                 con.execute("ROLLBACK")
@@ -411,6 +528,76 @@ class MatchReader:
             if m is not None:
                 out.append(m)
         return out
+
+    def for_files(self, shas: Iterable[str]) -> dict[str, list[dict]]:
+        """The stored YARA matches of each captured file named, by its SHA-256, oldest
+        first."""
+        ids = list(dict.fromkeys(s for s in shas if isinstance(s, str)
+                                 and sigmamatch.SHA256_RE.fullmatch(s)))[:MAX_LOOKUP_ROWS]
+        cols = ", ".join(_COLUMNS)
+        out: dict[str, list[dict]] = {}
+        for i in range(0, len(ids), 500):
+            chunk = ids[i:i + 500]
+            for row in self._query(
+                    f"SELECT {cols} FROM matches WHERE format = ? AND sha256 IN "  # noqa: S608 - placeholders only
+                    f"({', '.join('?' * len(chunk))}) ORDER BY ts, key LIMIT ?",
+                    [sigmamatch.YARA_FORMAT, *chunk, MAX_LOOKUP_ROWS]):
+                m = _match_from_row(row)
+                if m is not None and m.get("sha256") in chunk:
+                    out.setdefault(m["sha256"], []).append(m)
+        return out
+
+    def scanned(self, shas: Iterable[str], set_digest: str) -> set:
+        """The captured files among ``shas`` already scanned with the YARA rule set
+        ``set_digest``."""
+        ids = [s for s in shas if isinstance(s, str) and sigmamatch.SHA256_RE.fullmatch(s)]
+        out: set = set()
+        for i in range(0, len(ids), 500):
+            chunk = ids[i:i + 500]
+            out.update(r[0] for r in self._query(
+                f"SELECT sha256 FROM yara_scans WHERE set_digest = ? AND sha256 IN "  # noqa: S608 - placeholders only
+                f"({', '.join('?' * len(chunk))})", [set_digest, *chunk]))
+        return out
+
+    def partial(self, sha256: str, set_digest: str) -> Optional["yaramatch.Partial"]:
+        """The captured file ``sha256`` as the file budget left it with the rule set
+        ``set_digest``, or None (none kept, or it does not validate: the file starts
+        over)."""
+        rows = self._query("SELECT tries, sources, complete, rules FROM yara_partial WHERE "
+                           "sha256 = ? AND set_digest = ?", (sha256, set_digest))
+        if not rows:
+            return None
+        tries, sources, complete, found = rows[0]
+        try:
+            sources, found = json.loads(sources), json.loads(found)
+            if not (isinstance(tries, int) and 0 <= tries <= 1_000
+                    and isinstance(sources, list) and len(sources) <= 1_000
+                    and all(isinstance(s, str) and _SOURCE_ID_RE.fullmatch(s) for s in sources)
+                    and isinstance(found, list) and len(found) <= yaramatch.MATCHES_PER_FILE_MAX):
+                return None
+            metas = []
+            for r in found:
+                if not (isinstance(r, list) and len(r) == 6 and all(isinstance(v, str)
+                                                                    for v in r[:5])
+                        and isinstance(r[5], list) and all(isinstance(t, str) for t in r[5])):
+                    return None
+                metas.append(sigmamatch.RuleMeta(*r[:5], tuple(r[5])))
+        except (ValueError, TypeError, RecursionError):
+            return None
+        return yaramatch.Partial(sha256, tries, sources, bool(complete), metas)
+
+    def sweep_after(self, set_digest: str) -> Optional[str]:
+        """The sweep's saved position for the rule set ``set_digest`` (a sidecar name), or
+        None: start from the beginning."""
+        rows = self._query("SELECT after FROM yara_sweep WHERE set_digest = ?", (set_digest,))
+        after = rows[0][0] if rows else None
+        return after if isinstance(after, str) and len(after) <= 64 else None
+
+    def files_scanned_since(self, cutoff: float) -> dict[str, int]:
+        """Captured files scanned at or after ``cutoff``, by how the scan ended."""
+        return {st: n for st, n in self._query(
+            "SELECT status, COUNT(*) FROM yara_scans WHERE scanned >= ? GROUP BY status",
+            (cutoff,)) if isinstance(st, str) and isinstance(n, int)}
 
     def counts_since(self, cutoff: float) -> dict[str, int]:
         """Matches per source with an event time at or after ``cutoff``."""
@@ -564,6 +751,41 @@ def save_pending(path, entries: list[dict]) -> None:
                                           separators=(",", ":")).encode())
 
 
+# ---- what the last run's YARA scanning left undone -----------------------------------------
+
+YARA_RUN_COUNTS = ("texts_skipped", "texts_incomplete", "left_for_later", "out_of_retries",
+                   "waiting_for_file")
+YARA_RUN_FLAGS = ("text_budget_spent", "file_budget_spent")
+_SOURCE_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+
+
+def _yara_run_note(yara: dict, now: datetime.datetime) -> dict:
+    """What ``rules status`` shows of the last run's YARA scanning: when, what was not
+    scanned and why, and the sources set aside. Counts and source ids only."""
+    return {"at": now.isoformat(timespec="seconds"),
+            **{k: int(yara.get(k, 0)) for k in YARA_RUN_COUNTS},
+            **{k: bool(yara.get(k)) for k in YARA_RUN_FLAGS},
+            "sources_set_aside": [s for s in yara.get("sources_set_aside", [])
+                                  if isinstance(s, str) and _SOURCE_ID_RE.fullmatch(s)][:100]}
+
+
+def load_yara_run(state_dir) -> Optional[dict]:
+    """The last run's ``_yara_run_note``, or None when there is none or it is malformed.
+    Never raises."""
+    raw, _note = _read_private_json(Path(state_dir) / YARA_RUN_FILE, 64 * 1024)
+    if not isinstance(raw, dict) or not isinstance(raw.get("at"), str) or len(raw["at"]) > 40:
+        return None
+    aside = raw.get("sources_set_aside")
+    try:
+        return {"at": raw["at"],
+                **{k: max(0, int(raw.get(k, 0))) for k in YARA_RUN_COUNTS},
+                **{k: raw.get(k) is True for k in YARA_RUN_FLAGS},
+                "sources_set_aside": [s for s in (aside if isinstance(aside, list) else [])
+                                      if isinstance(s, str) and _SOURCE_ID_RE.fullmatch(s)][:100]}
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
 def _record_at(log_path, offset: int) -> Optional[dict]:
     """The log record whose line starts at ``offset``, or None."""
     for line_start, _end, rec in iter_records(log_path, offset):
@@ -583,11 +805,34 @@ def _log_end(log_path) -> Optional[int]:
     return sample.end if sample is not None else None
 
 
+def _quarantine_name(rec) -> str:
+    """The stored file's name an upload line gives (``data.quarantine_name``), or ""."""
+    data = rec.get("data") if isinstance(rec, dict) else None
+    name = data.get("quarantine_name") if isinstance(data, dict) else None
+    return name if isinstance(name, str) and len(name) <= 64 else ""
+
+
+def _file_stage(settings: RulesSettings, state_dir: Path, yara_rules,
+                now: datetime.datetime) -> Optional["yaramatch.FileStage"]:
+    """The YARA scans of one call (captured files, and event text), or None with no YARA
+    rule loaded, or with no quarantine and event text off."""
+    if settings.quarantine_dir is None and not settings.yara.scan_events:
+        return None
+    if yara_rules is None:
+        yara_rules = yaramatch.load(settings.feeds, settings.yara, now=now)
+    if not yara_rules.rule_count:
+        return None
+    return yaramatch.FileStage(yara_rules, settings.quarantine_dir,
+                               MatchReader(store_path(state_dir)), limits=settings.yara,
+                               now=now)
+
+
 def run(settings: RulesSettings, state_dir, log_path, *, rules=None, dry_run: bool = False,
-        now: Optional[datetime.datetime] = None) -> dict:
+        now: Optional[datetime.datetime] = None, yara_rules=None) -> dict:
     """Match the log lines past the cursor; see the module docstring. ``rules`` is a loaded
-    ``sigmamatch.SigmaRules`` (loaded from the rule sources when None). A store failure is
-    returned as an error and leaves the cursor where it was."""
+    ``sigmamatch.SigmaRules`` and ``yara_rules`` a loaded ``yaramatch.YaraRules`` (each
+    loaded from the rule sources when None). A store failure is returned as an error and
+    leaves the cursor where it was."""
     if not settings.enabled:
         return {"status": "disabled"}
     from agents import normevent
@@ -597,6 +842,7 @@ def run(settings: RulesSettings, state_dir, log_path, *, rules=None, dry_run: bo
     now = now or datetime.datetime.now(UTC)
     if rules is None:
         rules = sigmamatch.load(settings.feeds, settings.limits, now=now)
+    files = _file_stage(settings, state_dir, yara_rules, now)
     summary: dict = {"rules": rules.rule_count, "correlations": rules.correlation_count,
                      "lines": 0, "events": 0, "matches": 0, "correlation_matches": 0,
                      "stored": 0, "malformed": 0, "more_pending": False}
@@ -664,18 +910,32 @@ def run(settings: RulesSettings, state_dir, log_path, *, rules=None, dry_run: bo
         if summary["lines"] and time.monotonic() > deadline:
             summary["more_pending"] = summary["time_bound"] = True
             break
+        # A captured file the line names is scanned before the line counts as done; with no
+        # room left this run, or its scan cut short by the file budget, the line waits, and
+        # so does a recent line whose file is not in the quarantine yet. A first line waits
+        # too: a file cut short is tried again at most yara_file_retries times, each with
+        # the sources not run on it yet, and a missing file at most yara_file_wait_s.
+        if files is not None and rec:
+            ready = files.for_event(normevent.normalize(rec), _quarantine_name(rec))
+            if ready in (yaramatch.WAIT, yaramatch.NO_ROOM):
+                summary["more_pending"] = True
+                break
         summary["lines"] += 1
         end = line_end
         if rec is None:
             summary["malformed"] += 1
             continue
-        if not rec or not rules.rule_count:
+        if not rec or not (rules.rule_count or files is not None):
             continue
         # The line's digest names its rows, lets the correlation state count a line read
         # again (after a stop before the cursor was saved) only once, and finds the line
         # again if its matching is cut short.
         digest = _line_digest(rec)
         event = normevent.normalize(rec)
+        if files is not None:
+            rows.extend((row_key(digest, m), m) for m in files.for_text(event))
+        if not rules.rule_count:
+            continue
         found, complete = rules.match_detail(event, corr_state, digest[:STATE_LINE_DIGEST])
         summary["events"] += 1
         rows.extend((row_key(digest, m), m) for m in found)
@@ -684,6 +944,9 @@ def run(settings: RulesSettings, state_dir, log_path, *, rules=None, dry_run: bo
             summary["queued"] += 1
             while len(waiting) > settings.max_pending:
                 incomplete(waiting.pop(0))      # the queue is full: never silent
+    if files is not None:
+        files.sweep(deadline)
+        summary["yara"] = files.summary()
     summary["pending"] = len(waiting)
     summary["matches"] = len(rows)
     summary["correlation_matches"] = sum(m.kind == "correlation" for _, m in rows)
@@ -707,10 +970,22 @@ def run(settings: RulesSettings, state_dir, log_path, *, rules=None, dry_run: bo
         cutoff = stamp - settings.retention_days * 86400 if settings.retention_days > 0 \
             else float("-inf")
         summary["pruned"] = store.prune(cutoff)
+        if files is not None:
+            summary["yara"]["stored"] = store.add_file_scans(
+                files.scans, files.rules.set_digest, stamp,
+                partials=files.partials.values(),
+                sweep_after=files.sweep_next if files.sweep_next != files.sweep_after
+                else _KEEP)
     except (OSError, sqlite3.Error) as exc:
         summary["error"] = f"rule match store not written ({type(exc).__name__})"
         log.error("rules: %s; the cursor stays where it was", summary["error"])
         return summary
+    if files is not None:
+        try:
+            _write_private(Path(state_dir) / YARA_RUN_FILE, json.dumps(
+                _yara_run_note(summary["yara"], now), separators=(",", ":")).encode())
+        except OSError as exc:      # only what status shows: the run goes on
+            log.warning("rules: %s not written (%s)", YARA_RUN_FILE, type(exc).__name__)
     if corr_state is not None:
         try:
             save_correlation_state(correlation_path(state_dir), corr_state)
@@ -751,13 +1026,16 @@ def triage_bound(state_dir, log_path, max_pending: int = DEFAULT_MAX_PENDING) ->
 # ---- status --------------------------------------------------------------------------------
 
 def status(settings: RulesSettings, state_dir, log_path, *, rules=None,
-           now: Optional[datetime.datetime] = None) -> dict:
+           now: Optional[datetime.datetime] = None, yara_rules=None) -> dict:
     """Per source: rules loaded, left out by reason, not applicable, matches in the last
-    day; and the cursor's lag behind the log. No rule text."""
+    day; the captured files YARA scanned in the last day; and the cursor's lag behind the
+    log. No rule text."""
     now = now or datetime.datetime.now(UTC)
     state_dir = Path(state_dir)
     if rules is None:
         rules = sigmamatch.load(settings.feeds, settings.limits, now=now)
+    if yara_rules is None:
+        yara_rules = yaramatch.load(settings.feeds, settings.yara, now=now)
     reader = MatchReader(store_path(state_dir))
     day = reader.counts_since(now.timestamp() - 86400)
     incomplete = reader.incomplete_since(now.timestamp() - 86400)
@@ -772,6 +1050,15 @@ def status(settings: RulesSettings, state_dir, log_path, *, rules=None,
             if k != "source_id"})
         entry["matches_last_day"] = day.get(info["source_id"], 0)
         sources.append(entry)
+    yara_by_id = {s["source_id"]: s for s in yara_rules.source_status()}
+    for info in yara_rules.status:
+        entry = {"source_id": info["source_id"], "stale": info["stale"],
+                 "fetched_at": info["fetched_at"]}
+        entry.update({k: v for k, v in yara_by_id.get(info["source_id"], {
+            "format": yaramatch.FORMAT, "rules": 0, "files": 0, "left_out": {}}).items()
+            if k != "source_id"})
+        entry["matches_last_day"] = day.get(info["source_id"], 0)
+        sources.append(entry)
     cursor = Cursor(state_dir / CURSOR_FILE)
     lag = None
     if log_path:
@@ -781,7 +1068,11 @@ def status(settings: RulesSettings, state_dir, log_path, *, rules=None,
     return {"enabled": settings.enabled, "feeds_enabled": bool(
         getattr(settings.feeds, "enabled", False)), "sources": sources, "lag_bytes": lag,
         "rules": rules.rule_count, "correlations": rules.correlation_count,
-        "incomplete_last_day": incomplete, "pending": len(pending)}
+        "incomplete_last_day": incomplete, "pending": len(pending),
+        "yara_rules": yara_rules.rule_count,
+        "quarantine": settings.quarantine_dir is not None,
+        "files_scanned_last_day": reader.files_scanned_since(now.timestamp() - 86400),
+        "yara_last_run": load_yara_run(state_dir)}
 
 
 def status_text(out: dict) -> str:
@@ -794,8 +1085,39 @@ def status_text(out: dict) -> str:
              " bytes",
              f"matching not finished: {out.get('incomplete_last_day', 0)} events in the last "
              f"day, {out.get('pending', 0)} waiting to be tried again"]
+    scanned = Counter(out.get("files_scanned_last_day") or {})
+    lines.append(f"YARA rules loaded: {out.get('yara_rules', 0)}; captured files scanned in "
+                 f"the last day: {sum(scanned.values())}"
+                 + (" (" + ", ".join(f"{k}: {n}" for k, n in sorted(scanned.items())) + ")"
+                    if scanned else "")
+                 + ("" if out.get("quarantine", True) else "; no quarantine to scan"))
+    last = out.get("yara_last_run")
+    if last:
+        aside = last.get("sources_set_aside") or []
+        lines.append(
+            f"last YARA run ({last.get('at', '-')}): "
+            f"{last.get('texts_skipped', 0)} events not scanned as text"
+            + (" (text time budget spent)" if last.get("text_budget_spent") else "")
+            + f", {last.get('texts_incomplete', 0)} text scans timed out"
+            + f", {last.get('left_for_later', 0)} files left for the next run"
+            + (" (file time budget spent)" if last.get("file_budget_spent") else "")
+            + (f", {last['out_of_retries']} files recorded incomplete after their retries"
+               if last.get("out_of_retries") else "")
+            + f", {last.get('waiting_for_file', 0)} lines waiting for their file"
+            + (f"; set aside after repeated timeouts: {', '.join(aside)}" if aside else ""))
     for s in out.get("sources", []):
         left = Counter(s.get("left_out") or {})
+        if s.get("format") == yaramatch.FORMAT:
+            lines.append(
+                f"{s['source_id']} (yara): {s.get('rules', 0)} loaded from "
+                f"{s.get('files', 0)} files, {sum(left.values())} left out"
+                + (" (" + ", ".join(f"{k}: {n}" for k, n in sorted(left.items())) + ")"
+                   if left else "")
+                + f", {s.get('matches_last_day', 0)} matches in the last day"
+                + (", stale" if s.get("stale") else "")
+                + (", loaded only in part (compile time bound)" if s.get("load_cut_short")
+                   else ""))
+            continue
         lines.append(
             f"{s['source_id']}: {s.get('rules', 0)} loaded, "
             f"{s.get('correlations', 0)} correlation rules, "

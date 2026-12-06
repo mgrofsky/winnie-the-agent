@@ -554,7 +554,8 @@ With `[rules] enabled`, a record also carries the Sigma rules that matched its e
 
 | Field | What it holds | Cap |
 |---|---|---|
-| `rule_matches` | per rule source, rule and kind: `source_id`, `format` (`sigma`), `kind` (`event`, `correlation`, or `incomplete` with no source or rule: matching did not finish), `rule_id` (the rule's UUID), `title`, `author`, `level`, `techniques` (ATT&CK ids from the rule's tags), `time` and `session` (the first matching event's time and connection) and `count` | 50; titles and authors of 200 printable characters |
+| `rule_matches` | per rule source, rule, kind and format: `source_id`, `format` (`sigma` or `yara`), `kind` (`event`, `correlation`, `file` for a YARA rule that matched a captured file, or `incomplete` with no source or rule: matching did not finish), `rule_id` (a Sigma rule's UUID or a YARA rule's name), `title`, `author`, `level`, `techniques` (ATT&CK ids from the rule's tags or metadata), `time` and `session` (the first matching event's time and connection) and `count` | 50; titles and authors of 200 printable characters |
+| `files[].rule_matches` | the YARA rules that matched that captured file's bytes, in the same shape, kind `file` or `incomplete` | 20 per file |
 
 The rule match stage (`agents/rulematch.py`, `python -m agents rules match`, and the first
 stage of `run-all`) reads the event log from its own cursor
@@ -609,10 +610,45 @@ not fit under 64 MiB loses the addresses seen longest ago at save. Entries of a 
 no longer loaded, or changed, are dropped. A correlation match is a row of kind `correlation`
 with the time, connection and address of the event that met it.
 
+YARA rules (`agents/yaramatch.py`) scan captured files in the same stage. Each `yara` rule
+source's files are compiled one at a time by yara-x (includes off, modules outside an allow
+list of byte parsers ignored per rule, a file whose compiled rules still import another
+module refused), then together into one rule set per source, a namespace per file, cached
+by the source's content digest. The rule sets together have a digest (engine version,
+allowed modules, scan bounds, each source's compiled text). Files are found through the
+quarantine's sidecars (`<name>.bin.json`); a line naming an upload's `file_sha256` gets its
+file scanned before the line counts as done (its sidecar read directly from the line's
+`quarantine_name` when that sidecar names the same SHA-256, else looked for among the newest
+sidecars), and the rest of the quarantine is swept afterwards, within `[rules]
+yara_max_files_per_run` and the call's time bound, through a bounded window of sidecars in
+name order whose position (table `yara_sweep`) moves past the files done and starts over at
+the end. A file the file budget cuts short keeps what its finished sources found (table
+`yara_partial`) and is tried again with the others at most `yara_file_retries` times, its
+line waiting meanwhile; then it is recorded with an `incomplete` row. A file is read with `O_NOFOLLOW | O_NONBLOCK`, only as a regular file, capped,
+and checked against its SHA-256 before yara-x scans the bytes in memory (`fast_scan`, a
+per-scan timeout, a cap on matches per pattern). Each scan goes to the store in one
+transaction: the file's earlier YARA rows are replaced by this scan's (kind `file`, keyed by
+the file's SHA-256, the source, the rule and the kind, with the `sha256` column set; a scan
+cut short adds one `incomplete` row), and the `yara_scans` table records the file's
+SHA-256, the rule set's digest and how the scan ended (`complete`, `incomplete`,
+`unreadable`, `mismatch`), so a file is scanned again only when the set changes or its scan
+record expires with the retention. A store from before the `sha256` column gains it on
+first open. The same rule sets also scan each new line's normalized `command` and
+`http_body`, each capped at `yara_max_event_chars` with its own short timeout; a rule counts
+there when one of its strings matched or it matches the text but not as many zero bytes,
+and the matches are stored like Sigma's, kind `event` (or `incomplete`) on the line, with
+format `yara`. Per call, file scanning and text scanning each have a time budget
+(`yara_file_budget_s`, `yara_text_budget_s`) and a source that times out
+`yara_source_timeouts` times is set aside; files left over wait for a later call, text left
+over is not scanned. A line naming a file not yet in the quarantine rereads the sidecars and,
+if it is recent (`yara_file_wait_s`), waits. What the last call left undone is kept in
+`yara_last_run.json` for `rules status`.
+
 Triage reads the store read-only: an SSH session's matches by its connection id; a
 campaign's by the connection ids it kept, and, when it counted connections it did not keep
 and its source is proven, by its source address (or IPv6 /64) and protocol within its
-window. Rule matches are shown on the record page, in the digest and as console signals
+window; each captured file's YARA matches by its SHA-256, kept on the file entry and listed
+on the record. Rule matches are shown on the record page, in the digest and as console signals
 (`rule.<source id>.<rule id>` and `attack.<technique id>`, and `rule.incomplete` for events
 whose matching did not finish), each title with its author.
 They never feed `judgement`, blocklists, playbooks, OTX, STIX or sightings, and the key is

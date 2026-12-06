@@ -116,6 +116,43 @@ def test_a_malwarebazaar_family_shows_beside_the_hash_with_the_feed_name(signed_
     assert seen.problems() == []
 
 
+def test_a_yara_match_shows_its_rule_and_author_beside_the_hash(signed_in, lab):
+    from agents.triage import FileEntry, with_rule_matches, write_record
+
+    page, seen = signed_in
+    rid = "campaign-ftp-198.51.100.98-yarafiles"
+    hostile_title = "<img src=x onerror=\"window.__winnie_xss=1\"> dropper"
+
+    def match(rule_id, title, author, kind="file"):
+        return {"source_id": "example-yara", "rule_id": rule_id, "title": title,
+                "author": author, "level": "high", "techniques": ["T1105"], "format": "yara",
+                "kind": kind, "time": "2026-11-01T12:00:00+00:00", "protocol": "ftp",
+                "session": "ftp-1", "src_ip": "198.51.100.98", "sha256": SHA}
+
+    class Reader:
+        def for_item(self, *args, **kw):
+            return []
+
+        def for_files(self, shas):
+            return {SHA: [match("Example_Dropper", hostile_title, "Example Author")]}
+
+    record = with_rule_matches(_record(rid, "campaign", "ftp", "198.51.100.98", lab.tree.now,
+                                       "SUSPICIOUS",
+                                       files=[FileEntry(at="2026-11-01T12:00:00+00:00",
+                                                        op="write", name="/up/a.bin", size=40,
+                                                        service="ftp", sha256=SHA)]),
+                               Reader(), None)
+    write_record(record, lab.tree.reports)
+    page.goto(f"{lab.base_url}/#/records/{rid}")
+    page.wait_for_load_state("networkidle")
+    files = page.locator("section.section", has=page.get_by_role("heading", name="Files (1)"))
+    cell = files.locator("tbody tr").nth(0).locator("td").last
+    expect(cell).to_contain_text(SHA[:12] + "…")
+    expect(cell).to_contain_text("YARA: " + hostile_title + " (by Example Author)")
+    assert_nothing_injected(page)
+    assert seen.problems() == []
+
+
 def test_a_record_without_files_has_no_files_section(signed_in, lab):
     from agents.triage import write_record
 
