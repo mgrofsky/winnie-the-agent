@@ -1775,8 +1775,8 @@ A rule source is a feed that brings detection rules instead of a list: kind `sig
 rules, `.yml` and `.yaml`), `yara` (`.yar` and `.yara`) or `stix` (STIX 2.1 bundles,
 `.json`). The rules are data the operator fetches from a provider of their choice with their
 own key, or keeps in a local folder; they are stored on the sensor and never shown or sent
-anywhere. Sigma rules are matched against the sensor's own events when
-[rule matching](#rule-matching) is on. A rule source is added, switched, keyed and tested like any other feed, in
+anywhere. Sigma rules are matched against the sensor's own events, and YARA rules scan the
+files its traps captured, when [rule matching](#rule-matching) is on. A rule source is added, switched, keyed and tested like any other feed, in
 `feeds.toml` or on the Feeds screen, and takes one of three formats:
 
 - `file`: the download is one rule file.
@@ -1912,8 +1912,10 @@ lookup = false
 
 The Sigma rules of the rule sources that are on are matched against what this sensor
 observed: one normalized event at a time (the record `agents/normevent.py` builds from each
-log line), per source address. This is not a SIEM: there is no log store, search or query
-language, and a rule only ever sees this sensor's own events. A match is shown beside a
+log line), per source address. Their YARA rules scan the files the traps captured (see
+[YARA rules on captured files](#yara-rules-on-captured-files)). This is not a SIEM: there
+is no log store, search or query language, and a rule only ever sees this sensor's own
+events and files. A match is shown beside a
 record for context and never changes its judgement, the blocklist, playbooks or any
 export.
 
@@ -2083,19 +2085,122 @@ One address's `correlation_max_events` is shared by every correlation rule and g
 single event matches as many correlated rules as that bound, older matches are evicted
 before any rule can reach its count (`events_evicted` in the stage's result shows it).
 
+### YARA rules on captured files
+
+The YARA rules of the rule sources of kind `yara` that are on scan the files this sensor's
+traps captured in the quarantine (FTP and S3 uploads, model-server blobs, anything the
+quarantine kept). Turn on `[feeds] enabled`, a `yara` rule source and `[rules] enabled`;
+the agents find the quarantine where the traps keep it (`<data-dir>/quarantine`, or
+`[listeners] quarantine_dir`).
+
+What is scanned, and when:
+
+- **An upload a log line names.** When a line records an FTP or S3 upload the quarantine kept
+  whole (`file_sha256`), the stage scans that file before the line counts as matched, so
+  triage, which waits for the stage, writes the record with the file's matches.
+- **Every other captured file** not yet scanned with the current rule set, newest first,
+  after the new lines: a file no line names, and every file again when the rule set changes
+  (a source fetched with new rules, a source turned on or off, a bound changed).
+- Each file is scanned once per rule set, at most `yara_max_files_per_run` (200) per call
+  and for at most `yara_file_budget_s` (20 seconds) of scanning per call; a line whose file
+  has no room left in this call waits for the next one, and so does triage. Files left for
+  later are counted in the result (`left_for_later`) and scanned at a later call.
+- **A file not in the quarantine yet.** When a line names a file the stage cannot find, it
+  reads the sidecars again (at most four reads a call). If the file is still not there and
+  the line is less than `yara_file_wait_s` (120 seconds) old, the line waits for a later
+  call (`waiting_for_file`), and so does triage. An older line whose file never appeared
+  goes on and is counted as `not_found`.
+- **Records are written once.** A record triage wrote before a rescan (after the rule set
+  changed) keeps the file matches it was written with; the new matches are in the store,
+  `rules status` and the records written after the rescan.
+
+How a file is read: from the quarantine's own sidecar (`<name>.bin.json`) the stage takes the
+file's SHA-256; it opens `<name>.bin` without following a link, only when it is a regular
+file (a FIFO or device is never waited on), reads at most `yara_max_scan_bytes` (16 MiB),
+and checks that the bytes hash to that SHA-256. The bytes go to the scanner in memory: the
+file is never executed, unpacked or written anywhere. A file that is a link, not a regular
+file, over `yara_max_scan_bytes` or gone is recorded as `unreadable`, one whose bytes do
+not match as `mismatch`; neither is scanned, and each gets a match of kind `incomplete` so
+its record shows the file was not scanned.
+
+How rules load:
+
+- Each rule file is compiled on its own, in its own namespace, with `include` refused (a
+  file with an include statement is left out, `include refused`; one in a comment does not
+  count).
+- Modules: `pe`, `elf`, `macho`, `dotnet`, `dex`, `lnk`, `hash`, `math` and `string`, which
+  read only the scanned bytes. A rule that uses any other module (`console`, `cuckoo`, `vt`,
+  `time`, `zip`, `crx`, or one the engine does not know) is left out, counted as `module
+  refused`, and the rest of its file loads.
+- A file that does not compile is left out (`file does not compile`); a rule that does not
+  compile is left out and the rest of its file loads (`rule does not compile`). Two causes
+  have their own reasons: a rule with a string its condition never uses (`unused string`;
+  the engine refuses it, and a string named `$_...` is exempt), and a rule whose name is
+  not a match id of at most 128 letters, digits and underscores (`rule name not allowed`).
+  A file over `yara_max_file_bytes` (1 MiB) or not UTF-8 is left out. At most
+  `yara_max_rules_per_source` (5,000) and `yara_max_rules` (20,000) rules load; a file that
+  would pass either is left out whole. Compiling one source may take `yara_compile_time_s`
+  (30 seconds), checked between files; past it the files compiled so far are used and the
+  source shows as loaded only in part.
+
+Each scan has a timeout, `yara_scan_timeout_s` (5 seconds). A scan cut short is stored as a
+match of kind `incomplete` on that file ("rule matching did not finish"), with whatever the
+other sources matched; it is not tried again until the rule set changes. Matches are tracked
+only where a rule's condition counts them or reads their offsets, and then at most
+`yara_max_matches_per_pattern` (1,000) per pattern, so a file that repeats a pattern
+millions of times costs little memory. The cap is also what a count sees: a rule whose
+condition needs a count at or over the cap (`#a > 1000` at the default) can never match.
+Raise the setting (up to 10,000) if a source has such rules.
+
+A source whose scans time out `yara_source_timeouts` (2) times in one call, on files or on
+event text, is set aside for the rest of that call: its remaining scans are skipped, files
+wait for the next call (a file is not recorded as scanned without it), and `rules status`
+names it on its "last YARA run" line.
+
+A match keeps the source id, the rule's name as its id, and from the rule's metadata its
+title (`title` or `description`, else the name), `author`, level (`severity` or `level`
+naming a Sigma level: `informational`, `low`, `medium`, `high`, `critical`) and ATT&CK
+technique ids (from metadata whose key names attack, mitre, technique, tactic or ttp, and
+from tags such as `T1105`). The same rule name in two files of one source is one rule. With
+the file's SHA-256 it keeps the time, connection and address of the line that named the
+file (or the sidecar's time and address). No rule text, matched string or file content is
+kept.
+
+The same rules also scan two fields of each new log line's normalized event: a decoded
+command (`command`) and an HTTP request body (`http_body`). Each field is scanned on its
+own, at most `yara_max_event_chars` (4,096) characters of it, with a timeout of
+`yara_event_timeout_s` (1 second; the engine's timeout counts whole seconds, so it cannot be
+shorter). A rule counts on event text when one of its strings matched, or when it matches
+the text but not as many zero bytes: a rule resting on another rule's strings (a private
+rule included) counts, and a rule whose condition is only about size or always true
+(`filesize < 100`, `true`) does not match every command. A match is stored as kind `event`
+on that line, in the same shape as a Sigma match with format `yara`; a scan that timed out
+is stored as kind `incomplete` on the line.
+
+Text scanning is best effort. One call spends at most `yara_text_budget_s` (5 seconds) on
+it; past that, and for a source set aside, the call's remaining event text is not scanned.
+Those lines are not held: they count as matched, the number is in the result
+(`texts_skipped`) and on the "last YARA run" line of `rules status`, and they are not
+scanned as text later. `yara_scan_events = false` turns event text off and leaves files on.
+Event text is scanned even when there is no quarantine.
+
 ### Commands
 
 ```sh
-python -m agents rules match            # match the new log lines, store the matches
+python -m agents rules match            # match the new log lines, scan captured files, store
 python -m agents rules match --dry-run  # match, store nothing, leave the cursor
 python -m agents rules status           # per source: loaded, not applicable, left out, matches
 ```
 
 `rules status` lists, per rule source, the rules and correlation rules loaded, the rules
 not applicable, the rules left out by reason, the matches of the last day, whether the
-source is stale or was loaded only in part; and the stage's lag behind the log in bytes, the
-events whose matching did not finish in the last day and the events waiting to be tried
-again. No rule text, pattern or matched value is printed, logged or stored.
+source is stale or was loaded only in part; for a YARA source the rules loaded from how
+many files and the rules left out by reason; and the stage's lag behind the log in bytes, the
+events whose matching did not finish in the last day, the events waiting to be tried
+again, the YARA rules loaded and the captured files scanned in the last day by how each scan
+ended, and what the last call's YARA scanning left undone: events not scanned as text,
+text scans that timed out, files left for the next call, lines waiting for their file, and
+the sources set aside after repeated timeouts. No rule text, pattern or matched value is printed, logged or stored.
 
 The stage keeps its place in `<state-dir>/rulematch_cursor.json`, the same kind of cursor the
 triage and export readers use, so a rotated, truncated or rewritten log is read again from
@@ -2123,6 +2228,12 @@ Known limits:
   matches of its connection; a campaign those of the connections it kept, and, when it
   counted more than it kept, those of its source address (or IPv6 /64) and protocol within
   its window. At most 50 rules per record.
+- **On a captured file.** Each file entry of a record (`files`) with a SHA-256 gets the YARA
+  rules that matched those bytes (`rule_matches`, kind `file`, or `incomplete` when its scan
+  did not finish), looked up by the hash, so every record of a source that sent the same
+  file gets them; the record's own `rule_matches` lists them too. On the record page the
+  file's row names them after its hash, as "YARA: title (by author)", and the digest line
+  counts files: `rule Example dropper script (by Example Author): high, 1 file`.
 - **On the record page** they are listed under "Rule matches" with the title, the level, the
   count, the author and the ATT&CK techniques.
 - **In the digest** each is a line such as

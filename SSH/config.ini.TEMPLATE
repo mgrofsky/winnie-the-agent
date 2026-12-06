@@ -616,7 +616,8 @@ stale_hours = 48
 # sources from the console). Folders written in operator_file by hand are kept.
 #rules_dir = /srv/winnie-rules
 
-# Sigma rule matching (python -m agents rules match|status; run-all runs it before triage).
+# Sigma and YARA rule matching (python -m agents rules match|status; run-all runs it before
+# triage).
 # The Sigma rules of the rule sources that are on in [feeds] (none while [feeds] enabled is
 # off) are matched against each new event log line, through the field map in
 # detections/pipelines/winnie-events.yml. Matches are kept in rulematches.sqlite in the
@@ -674,6 +675,39 @@ stale_hours = 48
 #correlation_max_sources = 1000
 #correlation_max_events = 100
 #correlation_max_timespan = 86400
+# YARA rules (rule sources of kind yara) scan the files the traps captured in the quarantine:
+# each upload a log line names before the line counts as matched, then any other file not
+# yet scanned with the current rule set, newest first. A file is read as bytes (never run or
+# unpacked), opened only when it is a regular file, and checked against its SHA-256. Rules
+# that use a module reading anything but the scanned bytes are left out, and include
+# statements are refused. Matches show on the record and on its captured file.
+# One rule file's size; rules per source and in all; seconds to compile one source.
+#yara_max_file_bytes = 1048576
+#yara_max_rules_per_source = 5000
+#yara_max_rules = 20000
+#yara_compile_time_s = 30
+# One captured file: bytes read (a larger one is not scanned) and the scan's timeout in whole
+# seconds (a scan cut short is stored as "rule matching did not finish").
+#yara_max_scan_bytes = 16777216
+#yara_scan_timeout_s = 5
+# Captured files scanned per call and seconds of file scanning per call (the rest wait for
+# the next call), and matches tracked per pattern for a condition that counts them (about
+# 42 bytes each; a rule needing a count at or over this can never match).
+#yara_max_files_per_run = 200
+#yara_file_budget_s = 20
+#yara_max_matches_per_pattern = 1000
+# Each event's typed or decoded command and HTTP request body are scanned too, up to
+# yara_max_event_chars characters each, with a timeout of its own in whole seconds. A rule
+# counts on text when one of its strings, or a rule it rests on, is found there. Best
+# effort: past yara_text_budget_s seconds a call scans no more event text (counted).
+#yara_scan_events = true
+#yara_max_event_chars = 4096
+#yara_event_timeout_s = 1
+#yara_text_budget_s = 5
+# A source whose scans time out this many times in a call is set aside for that call.
+#yara_source_timeouts = 2
+# Seconds a line naming an upload waits for the file to reach the quarantine.
+#yara_file_wait_s = 120
 
 # Where source addresses are: country, region, city and network owner (AS number), shown in
 # the console and the digest and stored on each triage record. Read from MaxMind-format
