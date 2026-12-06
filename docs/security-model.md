@@ -440,7 +440,8 @@ authentication only and are never rendered into a prompt.
     are not looked up. Each answer field is checked against a strict pattern, and the
     family is display only.
 - **Rule matching.** Sigma rules from the rule sources that are on, matched against the
-  sensor's own normalized events, off by default (`[rules]`, see
+  sensor's own normalized events, and YARA rules over its captured files, off by default
+  (`[rules]`, see
   [operations.md](operations.md#rule-matching)). It runs in the agents process, never in a
   honeypot container, and makes no network request.
   - *Rule files are untrusted input.* Whoever writes a rule source controls the rules. A
@@ -501,6 +502,33 @@ authentication only and are never rendered into a prompt.
   - *Detection drafts.* The detect agent checks each Sigma rule it drafts with the same
     matcher against the events it was drafted from; a draft that matches none of them is not
     written. Drafts still need human approval.
+  - *YARA rules and captured files.* YARA rules from `yara` rule sources scan the files the
+    traps captured, in the agents process with yara-x, through the quarantine's read-only
+    mount. Both the rules and the files are untrusted.
+    - Rules are data: each file is compiled on its own with includes disabled, and a file
+      with an include line is refused. Only modules that read the scanned bytes and nothing
+      else are allowed (`pe`, `elf`, `macho`, `dotnet`, `dex`, `lnk`, `hash`, `math`,
+      `string`). A rule using any other module, such as `console` (output), `time` (the
+      clock), `cuckoo` or `vt` (outside reports), is left out, and a file whose compiled
+      rules still import another module is refused whole, so a module the list does not
+      know is refused too. A rule cannot run code, read a file or make a request.
+    - Bounds: a rule file's size, rules per source and in all, and compile time per source
+      (checked between files: one file's compile cannot be interrupted, so the file size
+      cap bounds it; a 1 MiB file of about 15,000 rules compiles in under a second).
+    - Files are bytes: the stage opens a quarantine file only by the name the quarantine's
+      own sidecar gives (checked against the quarantine's naming), without following a
+      link, only when it is a regular file, reads at most `yara_max_scan_bytes`, and checks
+      the bytes against the SHA-256 they are filed under. Nothing is executed, unpacked or
+      written out; yara-x reads the bytes from memory.
+    - Scans: a timeout per scan (a scan cut short is stored as `incomplete`, never
+      dropped), a count of files per call, and the call's own wall-clock bound. Pattern
+      matches are tracked only where a condition needs them, and then at most
+      `yara_max_matches_per_pattern` per pattern: a file built to repeat patterns at every
+      offset (over 2 GB of match records unbounded) costs a few megabytes.
+    - Kept: the rule's name, its title, author, level and ATT&CK ids from its metadata
+      (validated and clipped), and the file's SHA-256. No rule text, matched string or file
+      content is stored, printed or logged; yara-x's error messages quote rule text, so
+      only a reason is counted.
 - **Notification content.** Built from structured fields; attacker-derived URLs, domains,
   addresses and `@` are defanged in chat, email and ticket outputs; the enrichment
   response is treated as untrusted and flattened to a few short scalar fields.

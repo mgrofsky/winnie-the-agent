@@ -90,11 +90,17 @@ MAX_INT = 2 ** 53
 
 SOURCE_ID_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,47}")
 RULE_ID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+# A YARA rule's id is its name (``agents.yaramatch``).
+YARA_FORMAT = "yara"
+YARA_RULE_ID_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}")
+FORMATS = (FORMAT, YARA_FORMAT)
+SHA256_RE = re.compile(r"[0-9a-f]{64}")
 TECHNIQUE_RE = re.compile(r"T\d{4}(\.\d{3})?")
 PROTOCOL_RE = re.compile(r"[a-z0-9]{1,16}")
 TIME_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|[+-]\d{2}:\d{2})?")
 LEVELS = ("informational", "low", "medium", "high", "critical")
-KINDS = ("event", "correlation", "incomplete")
+# "file": a YARA rule that matched a captured file (``sha256`` names it).
+KINDS = ("event", "correlation", "incomplete", "file")
 # An event whose matching did not finish, even when tried again: stored so it is never
 # silent, with no source or rule.
 INCOMPLETE_TITLE = "rule matching did not finish"
@@ -451,15 +457,24 @@ class RuleMatch:
     protocol: str
     session: str
     src_ip: str
+    # The captured file a YARA rule matched (kind "file", or "incomplete" for a file whose
+    # scan did not finish); empty otherwise.
+    sha256: str = ""
 
     def __post_init__(self) -> None:
         incomplete = self.kind == "incomplete"
         if incomplete and (self.source_id or self.rule_id or self.title != INCOMPLETE_TITLE
                            or self.author or self.level or self.techniques):
             raise ValueError("rule match does not validate")
+        yara = self.format == YARA_FORMAT
+        rule_re = YARA_RULE_ID_RE if yara else RULE_ID_RE
+        if (self.kind == "file") != (yara and bool(self.sha256) and not incomplete) or \
+                (self.sha256 and not (yara and SHA256_RE.fullmatch(self.sha256))) or \
+                (yara and self.kind == "correlation"):
+            raise ValueError("rule match does not validate")
         if not ((incomplete or (SOURCE_ID_RE.fullmatch(self.source_id)
-                                and RULE_ID_RE.fullmatch(self.rule_id)))
-                and self.format == FORMAT and self.kind in KINDS
+                                and rule_re.fullmatch(self.rule_id)))
+                and self.format in FORMATS and self.kind in KINDS
                 and (self.level == "" or self.level in LEVELS)
                 and len(self.techniques) <= TECHNIQUES_MAX
                 and all(TECHNIQUE_RE.fullmatch(t) for t in self.techniques)
@@ -472,11 +487,14 @@ class RuleMatch:
             raise ValueError("rule match does not validate")
 
     def as_dict(self) -> dict:
-        return {"source_id": self.source_id, "rule_id": self.rule_id, "title": self.title,
-                "author": self.author, "level": self.level,
-                "techniques": list(self.techniques), "format": self.format,
-                "kind": self.kind, "time": self.time, "protocol": self.protocol,
-                "session": self.session, "src_ip": self.src_ip}
+        out = {"source_id": self.source_id, "rule_id": self.rule_id, "title": self.title,
+               "author": self.author, "level": self.level,
+               "techniques": list(self.techniques), "format": self.format,
+               "kind": self.kind, "time": self.time, "protocol": self.protocol,
+               "session": self.session, "src_ip": self.src_ip}
+        if self.sha256:
+            out["sha256"] = self.sha256
+        return out
 
 
 def _is_address(value: str) -> bool:
@@ -491,22 +509,32 @@ INCOMPLETE_META = RuleMeta(source_id="", rule_id="", title=INCOMPLETE_TITLE, aut
                            level="", techniques=())
 
 
-def incomplete_match(data: dict) -> Optional[RuleMatch]:
-    """The match that stands for an event whose matching did not finish."""
-    return _match(INCOMPLETE_META, data, kind="incomplete")
+def incomplete_match(data: dict, fmt: str = FORMAT, sha256: str = "") -> Optional[RuleMatch]:
+    """The match that stands for an event (or, with ``sha256``, a captured file) whose
+    matching did not finish."""
+    return _match(INCOMPLETE_META, data, kind="incomplete", fmt=fmt, sha256=sha256)
 
 
-def _match(meta: RuleMeta, data: dict, kind: str = "event") -> Optional[RuleMatch]:
+def _match(meta: RuleMeta, data: dict, kind: str = "event", fmt: str = FORMAT,
+           sha256: str = "") -> Optional[RuleMatch]:
     try:
         src = data.get("src_ip", "")
         return RuleMatch(source_id=meta.source_id, rule_id=meta.rule_id, title=meta.title,
                          author=meta.author, level=meta.level, techniques=meta.techniques,
-                         format=FORMAT, kind=kind, time=data.get("time", ""),
+                         format=fmt, kind=kind, time=data.get("time", ""),
                          protocol=data.get("protocol", ""),
                          session=clean_label(data.get("session", ""), SESSION_MAX),
-                         src_ip=src if isinstance(src, str) and _is_address(src) else "")
+                         src_ip=src if isinstance(src, str) and _is_address(src) else "",
+                         sha256=sha256)
     except (ValueError, TypeError):
         return None
+
+
+def make_match(meta: RuleMeta, data: dict, *, kind: str, fmt: str,
+               sha256: str = "") -> Optional[RuleMatch]:
+    """A match of ``meta``'s rule on ``data`` (the fields ``event_data`` keeps), or None when
+    it does not validate."""
+    return _match(meta, data, kind=kind, fmt=fmt, sha256=sha256)
 
 
 # ---- events ----------------------------------------------------------------------------------
