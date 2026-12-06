@@ -2098,15 +2098,27 @@ What is scanned, and when:
 - **An upload a log line names.** When a line records an FTP or S3 upload the quarantine kept
   whole (`file_sha256`), the stage scans that file before the line counts as matched, so
   triage, which waits for the stage, writes the record with the file's matches.
-- **Every other captured file** not yet scanned with the current rule set, newest first,
-  after the new lines: a file no line names, and every file again when the rule set changes
-  (a source fetched with new rules, a source turned on or off, a bound changed).
+- **Every other captured file** not yet scanned with the current rule set, after the new
+  lines: a file no line names, and every file again when the rule set changes (a source
+  fetched with new rules, a source turned on or off, a bound changed). Each call reads a
+  window of at most 20,000 sidecars in name order, from where the last
+  call stopped; the position moves past the files done and is kept in the store with the
+  scans. At the end of the quarantine it starts over, so a quarantine of any size is
+  covered in turn, and a rule set change starts it from the beginning.
 - Each file is scanned once per rule set, at most `yara_max_files_per_run` (200) per call
   and for at most `yara_file_budget_s` (20 seconds) of scanning per call; a line whose file
   has no room left in this call waits for the next one, and so does triage. Files left for
   later are counted in the result (`left_for_later`) and scanned at a later call.
-- **A file not in the quarantine yet.** When a line names a file the stage cannot find, it
-  reads the sidecars again (at most four reads a call). If the file is still not there and
+- **A file the budget cuts short.** When the file budget runs out while a file is being
+  scanned, what the sources that ran found is kept in the store and the file is tried
+  again at the next call with the sources that did not run; its line, even the first of
+  the call, waits, and so does triage. After `yara_file_retries` (2) such retries the file
+  is recorded with what it has and a match of kind `incomplete`, counted as
+  `out_of_retries`, and the line goes on: a line never waits for ever.
+- **A file not in the quarantine yet.** An upload line names the stored file
+  (`quarantine_name`); the stage reads that file's sidecar directly and uses it when it
+  names the same SHA-256. Otherwise it looks among the newest sidecars, and reads them again
+  when the file is not there (at most four reads a call). If the file is still not there and
   the line is less than `yara_file_wait_s` (120 seconds) old, the line waits for a later
   call (`waiting_for_file`), and so does triage. An older line whose file never appeared
   goes on and is counted as `not_found`.

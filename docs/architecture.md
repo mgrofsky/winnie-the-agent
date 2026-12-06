@@ -616,10 +616,15 @@ list of byte parsers ignored per rule, a file whose compiled rules still import 
 module refused), then together into one rule set per source, a namespace per file, cached
 by the source's content digest. The rule sets together have a digest (engine version,
 allowed modules, scan bounds, each source's compiled text). Files are found through the
-quarantine's sidecars (`<name>.bin.json`, read newest first and bounded); a line naming an
-upload's `file_sha256` gets its file scanned before the line counts as done, and the rest of
-the quarantine is swept afterwards, within `[rules] yara_max_files_per_run` and the call's
-time bound. A file is read with `O_NOFOLLOW | O_NONBLOCK`, only as a regular file, capped,
+quarantine's sidecars (`<name>.bin.json`); a line naming an upload's `file_sha256` gets its
+file scanned before the line counts as done (its sidecar read directly from the line's
+`quarantine_name` when that sidecar names the same SHA-256, else looked for among the newest
+sidecars), and the rest of the quarantine is swept afterwards, within `[rules]
+yara_max_files_per_run` and the call's time bound, through a bounded window of sidecars in
+name order whose position (table `yara_sweep`) moves past the files done and starts over at
+the end. A file the file budget cuts short keeps what its finished sources found (table
+`yara_partial`) and is tried again with the others at most `yara_file_retries` times, its
+line waiting meanwhile; then it is recorded with an `incomplete` row. A file is read with `O_NOFOLLOW | O_NONBLOCK`, only as a regular file, capped,
 and checked against its SHA-256 before yara-x scans the bytes in memory (`fast_scan`, a
 per-scan timeout, a cap on matches per pattern). Each scan goes to the store in one
 transaction: the file's earlier YARA rows are replaced by this scan's (kind `file`, keyed by

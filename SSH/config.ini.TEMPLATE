@@ -708,6 +708,9 @@ stale_hours = 48
 #yara_source_timeouts = 2
 # Seconds a line naming an upload waits for the file to reach the quarantine.
 #yara_file_wait_s = 120
+# Later calls a file cut short by the file budget is tried again on (with the sources that
+# did not run); after them it is recorded as incomplete and its line goes on. 0 to 100.
+#yara_file_retries = 2
 
 # Where source addresses are: country, region, city and network owner (AS number), shown in
 # the console and the digest and stored on each triage record. Read from MaxMind-format

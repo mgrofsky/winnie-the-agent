@@ -519,13 +519,16 @@ authentication only and are never rendered into a prompt.
     - Files are bytes: the stage opens a quarantine file only by the name the quarantine's
       own sidecar gives (checked against the quarantine's naming), without following a
       link, only when it is a regular file, reads at most `yara_max_scan_bytes`, and checks
-      the bytes against the SHA-256 they are filed under. Nothing is executed, unpacked or
-      written out; yara-x reads the bytes from memory.
+      the bytes against the SHA-256 they are filed under. A name an upload line gives is
+      used only to find that file's sidecar (checked against the same naming, read without
+      following a link), and only when the sidecar names the line's SHA-256. Nothing is
+      executed, unpacked or written out; yara-x reads the bytes from memory.
     - Scans: a timeout per scan (a scan cut short, or a file that could not be read, is
       stored as `incomplete`, never dropped), a count of files per call, a time budget per
       call for files and another for event text, a source set aside for the call after
       repeated timeouts, and the call's own wall-clock bound, so hostile rules cannot hold
-      triage for long. Event text is best effort: past its budget it is not scanned, and
+      triage for long. A file cut short by the budget holds its line for at most
+      `yara_file_retries` more calls before it is recorded as `incomplete`. Event text is best effort: past its budget it is not scanned, and
       that is counted. Pattern
       matches are tracked only where a condition needs them, and then at most
       `yara_max_matches_per_pattern` per pattern: a file built to repeat patterns at every

@@ -898,6 +898,111 @@ def test_budget_settings_from_config():
             RulesSettings.from_config(cfg, "/nonexistent/state", "/nonexistent/det")
 
 
+# ---- second review: files over the budget, the sidecar window ------------------------------
+
+def _named_upload(sha: str, name: str, **kw) -> list[dict]:
+    events = ftp_upload(ip=SRC, sha=sha, **kw)
+    events[1]["data"]["quarantine_name"] = name
+    return events
+
+
+def test_a_first_line_whose_file_runs_past_the_budget_waits_and_keeps_what_finished(tmp_path):
+    log, state, q = _stage(tmp_path)
+    sha = put_capture(q, MATCHING + b"\0" * 200_000)
+    write_log(log, ftp_upload(ip=SRC, sha=sha))
+    limits = Limits(scan_timeout_s=1, file_budget_s=0.5, source_timeouts=100)
+    # Sources run in id order: the slow one first.
+    rules = _sources(("a-slow", SLOW_FILE), ("b-good", DROPPER), limits=limits)
+    s = _settings(q, yara=limits)
+    out = rulematch.run(s, state, log, rules=_no_sigma(), yara_rules=rules, now=LATER)
+    # The slow source spent the budget before the other ran: the STOR line, the first the
+    # file scan reached, waits and triage waits with it; nothing is recorded yet.
+    assert out["lines"] == 1 and out["more_pending"]
+    assert rulematch.triage_bound(state, log) < log.stat().st_size
+    assert _scans(state) == [] and _yara_rows(state) == []
+    # The next run scans with the source that did not run, keeps the first run's result
+    # (a timeout: incomplete), and the line goes on.
+    out = rulematch.run(s, state, log, rules=_no_sigma(), yara_rules=rules, now=LATER)
+    assert out["lines"] == 1 and not out["more_pending"]
+    assert rulematch.triage_bound(state, log) == log.stat().st_size
+    assert _scans(state) == [(sha, yaramatch.INCOMPLETE)]
+    assert [(r[0], r[1], r[2]) for r in _yara_rows(state)] == [
+        ("", "", "incomplete"), ("b-good", "Example_Dropper", "file")]
+
+
+def test_a_file_over_the_budget_every_run_ends_after_its_retries(tmp_path):
+    log, state, q = _stage(tmp_path)
+    sha = put_capture(q, b"\0" * 200_000)
+    write_log(log, ftp_upload(ip=SRC, sha=sha))
+    limits = Limits(scan_timeout_s=1, file_budget_s=0.5, source_timeouts=100, file_retries=1)
+    rules = _sources(("slow-1", SLOW_FILE), ("slow-2", SLOW_FILE), ("slow-3", SLOW_FILE),
+                     limits=limits)
+    s = _settings(q, yara=limits)
+    out = rulematch.run(s, state, log, rules=_no_sigma(), yara_rules=rules, now=LATER)
+    assert out["lines"] == 1 and out["more_pending"] and _scans(state) == []
+    # Its one retry runs out too: the file gets what it has (one incomplete row) and the
+    # line goes on, though one source never ran. A line never waits for ever.
+    out = rulematch.run(s, state, log, rules=_no_sigma(), yara_rules=rules, now=LATER)
+    assert out["lines"] == 1 and not out["more_pending"]
+    assert out["yara"]["out_of_retries"] == 1
+    assert _scans(state) == [(sha, yaramatch.INCOMPLETE)]
+    assert [r[2] for r in _yara_rows(state)] == ["incomplete"]
+    assert rulematch.triage_bound(state, log) == log.stat().st_size
+
+
+def test_the_sidecar_window_moves_past_files_already_scanned(tmp_path):
+    log, state, q = _stage(tmp_path)
+    shas = {put_capture(q, MATCHING + str(i).encode()) for i in range(8)}
+    write_log(log, [_command("ls")])
+    s = _settings(q, yara=Limits(max_sidecars=3))
+    counts = [rulematch.run(s, state, log, rules=_no_sigma(), yara_rules=ruleset(DROPPER),
+                            now=LATER)["yara"]["files_scanned"] for _ in range(4)]
+    # Before, each run read the same three sidecars and five files were never scanned.
+    assert {sha for sha, _status in _scans(state)} == shas
+    assert counts == [3, 3, 2, 0]
+    # A changed rule set starts the window over and reaches every file again.
+    changed = ruleset(rule("Example_Script", strings='    $s = "#!/bin/sh"', condition="$s"))
+    for _ in range(3):
+        rulematch.run(s, state, log, rules=_no_sigma(), yara_rules=changed, now=LATER)
+    assert sum(1 for r in _yara_rows(state) if r[1] == "Example_Script") == 8
+
+
+def test_a_line_finds_its_file_by_name_outside_the_sidecar_window(tmp_path):
+    log, state, q = _stage(tmp_path)
+    name = "f" * 32 + ".bin"
+    sha = put_capture(q, MATCHING, name=name)
+    os.utime(q / (name + ".json"), (1_000_000, 1_000_000))       # the oldest sidecar
+    for i in range(3):
+        put_capture(q, CLEAN + str(i).encode())
+    write_log(log, _named_upload(sha, name))
+    s = _settings(q, yara=Limits(max_sidecars=1))
+    out = rulematch.run(s, state, log, rules=_no_sigma(), yara_rules=ruleset(DROPPER), now=LATER)
+    # Before, the line's file was not among the sidecars read and was counted not found.
+    assert out["yara"]["not_found"] == 0
+    assert [r for r in _yara_rows(state) if r[4] == sha] == [
+        ("test-yara", "Example_Dropper", "file", "yara", sha, "ftp-1", SRC)]
+    # A name whose sidecar names another file is not trusted: the window is used instead.
+    log2, state2, _ = _stage(tmp_path / "other")
+    write_log(log2, _named_upload("e" * 64, name))
+    out = rulematch.run(s, state2, log2, rules=_no_sigma(), yara_rules=ruleset(DROPPER),
+                        now=LATER)
+    assert out["yara"]["not_found"] == 1
+
+
+def test_file_retries_from_config():
+    import configparser
+
+    cfg = configparser.ConfigParser()
+    cfg.read_string("[rules]\nyara_file_retries = 5\n")
+    y = RulesSettings.from_config(cfg, "/nonexistent/state", "/nonexistent/det").yara
+    assert y.file_retries == 5 and Limits().file_retries == 2
+    assert ruleset(DROPPER).set_digest == ruleset(DROPPER, limits=y).set_digest
+    cfg = configparser.ConfigParser()
+    cfg.read_string("[rules]\nyara_file_retries = 101\n")
+    with pytest.raises(rulematch.ConfigError):
+        RulesSettings.from_config(cfg, "/nonexistent/state", "/nonexistent/det")
+
+
 # ---- speed -------------------------------------------------------------------------------
 
 def test_five_hundred_rules_against_a_one_mib_file():

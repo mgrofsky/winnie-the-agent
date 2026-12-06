@@ -205,7 +205,8 @@ class RulesSettings:
             text_budget_s=num("yara_text_budget_s", y.text_budget_s, 0.1, 3_600, float),
             file_budget_s=num("yara_file_budget_s", y.file_budget_s, 1, 3_600, float),
             source_timeouts=num("yara_source_timeouts", y.source_timeouts, 1, 1_000),
-            file_wait_s=num("yara_file_wait_s", y.file_wait_s, 0, 86_400, float))
+            file_wait_s=num("yara_file_wait_s", y.file_wait_s, 0, 86_400, float),
+            file_retries=num("yara_file_retries", y.file_retries, 0, 100))
         return cls(feeds=feed_settings, enabled=raw in ("true", "yes", "on", "1"),
                    yara=yara, quarantine_dir=Path(quarantine_dir) if quarantine_dir else None,
                    max_lines_per_run=num("max_lines_per_run", DEFAULT_MAX_LINES, 1,
@@ -238,7 +239,18 @@ CREATE TABLE IF NOT EXISTS yara_scans (
     sha256 TEXT PRIMARY KEY, set_digest TEXT NOT NULL, status TEXT NOT NULL,
     scanned REAL NOT NULL
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS yara_partial (
+    sha256 TEXT PRIMARY KEY, set_digest TEXT NOT NULL, tries INTEGER NOT NULL,
+    sources TEXT NOT NULL, complete INTEGER NOT NULL, rules TEXT NOT NULL,
+    updated REAL NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS yara_sweep (
+    set_digest TEXT PRIMARY KEY, after TEXT NOT NULL
+) WITHOUT ROWID;
 """
+# Files cut short by the file budget kept between runs at most (about one is added a run).
+MAX_PARTIAL_FILES = 1_000
+_KEEP = object()
 # Run after the matches table is brought up to date (a store from before the sha256 column).
 _SCHEMA_AFTER = "CREATE INDEX IF NOT EXISTS matches_by_file ON matches (sha256);"
 _COLUMNS = ("source_id", "rule_id", "title", "author", "level", "techniques", "format",
@@ -372,11 +384,15 @@ class MatchStore:
                 raise
         return added
 
-    def add_file_scans(self, scans: list, set_digest: str, now: float) -> int:
+    def add_file_scans(self, scans: list, set_digest: str, now: float, *,
+                       partials: Iterable = (), sweep_after=_KEEP) -> int:
         """Record YARA scans of captured files (``yaramatch.FileScan``): each file's earlier
         YARA rows are replaced by this scan's, and the file is marked scanned with the rule
-        set ``set_digest``. Returns the rows stored."""
-        if not scans:
+        set ``set_digest``. In the same transaction: the files cut short to try again
+        (``yaramatch.Partial``; those of another rule set and those now scanned go), and
+        the sweep's position (``None`` clears it). Returns the rows stored."""
+        partials = list(partials)
+        if not scans and not partials and sweep_after is _KEEP:
             return 0
         stored = 0
         with self._open() as con:
@@ -392,6 +408,24 @@ class MatchStore:
                     con.execute("INSERT OR REPLACE INTO yara_scans (sha256, set_digest, "
                                 "status, scanned) VALUES (?, ?, ?, ?)",
                                 (scan.sha256, set_digest, scan.status, now))
+                    con.execute("DELETE FROM yara_partial WHERE sha256 = ?", (scan.sha256,))
+                con.execute("DELETE FROM yara_partial WHERE set_digest != ?", (set_digest,))
+                con.executemany(
+                    "INSERT OR REPLACE INTO yara_partial (sha256, set_digest, tries, sources, "
+                    "complete, rules, updated) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    [(p.sha256, set_digest, p.tries, json.dumps(list(p.sources)),
+                      int(bool(p.complete)),
+                      json.dumps([[r.source_id, r.rule_id, r.title, r.author, r.level,
+                                   list(r.techniques)] for r in p.rules]), now)
+                     for p in partials])
+                con.execute("DELETE FROM yara_partial WHERE sha256 IN (SELECT sha256 FROM "
+                            "yara_partial ORDER BY updated DESC, sha256 LIMIT -1 OFFSET ?)",
+                            (MAX_PARTIAL_FILES,))
+                if sweep_after is not _KEEP:
+                    con.execute("DELETE FROM yara_sweep")
+                    if sweep_after:
+                        con.execute("INSERT INTO yara_sweep (set_digest, after) VALUES (?, ?)",
+                                    (set_digest, sweep_after))
                 con.execute("COMMIT")
             except BaseException:
                 con.execute("ROLLBACK")
@@ -413,6 +447,7 @@ class MatchStore:
                 removed = con.total_changes - before
                 # A file scanned before the cutoff is scanned again if it is still there.
                 con.execute("DELETE FROM yara_scans WHERE scanned < ?", (cutoff,))
+                con.execute("DELETE FROM yara_partial WHERE updated < ?", (cutoff,))
                 con.execute("COMMIT")
             except BaseException:
                 con.execute("ROLLBACK")
@@ -523,6 +558,40 @@ class MatchReader:
                 f"SELECT sha256 FROM yara_scans WHERE set_digest = ? AND sha256 IN "  # noqa: S608 - placeholders only
                 f"({', '.join('?' * len(chunk))})", [set_digest, *chunk]))
         return out
+
+    def partial(self, sha256: str, set_digest: str) -> Optional["yaramatch.Partial"]:
+        """The captured file ``sha256`` as the file budget left it with the rule set
+        ``set_digest``, or None (none kept, or it does not validate: the file starts
+        over)."""
+        rows = self._query("SELECT tries, sources, complete, rules FROM yara_partial WHERE "
+                           "sha256 = ? AND set_digest = ?", (sha256, set_digest))
+        if not rows:
+            return None
+        tries, sources, complete, found = rows[0]
+        try:
+            sources, found = json.loads(sources), json.loads(found)
+            if not (isinstance(tries, int) and 0 <= tries <= 1_000
+                    and isinstance(sources, list) and len(sources) <= 1_000
+                    and all(isinstance(s, str) and _SOURCE_ID_RE.fullmatch(s) for s in sources)
+                    and isinstance(found, list) and len(found) <= yaramatch.MATCHES_PER_FILE_MAX):
+                return None
+            metas = []
+            for r in found:
+                if not (isinstance(r, list) and len(r) == 6 and all(isinstance(v, str)
+                                                                    for v in r[:5])
+                        and isinstance(r[5], list) and all(isinstance(t, str) for t in r[5])):
+                    return None
+                metas.append(sigmamatch.RuleMeta(*r[:5], tuple(r[5])))
+        except (ValueError, TypeError, RecursionError):
+            return None
+        return yaramatch.Partial(sha256, tries, sources, bool(complete), metas)
+
+    def sweep_after(self, set_digest: str) -> Optional[str]:
+        """The sweep's saved position for the rule set ``set_digest`` (a sidecar name), or
+        None: start from the beginning."""
+        rows = self._query("SELECT after FROM yara_sweep WHERE set_digest = ?", (set_digest,))
+        after = rows[0][0] if rows else None
+        return after if isinstance(after, str) and len(after) <= 64 else None
 
     def files_scanned_since(self, cutoff: float) -> dict[str, int]:
         """Captured files scanned at or after ``cutoff``, by how the scan ended."""
@@ -684,7 +753,8 @@ def save_pending(path, entries: list[dict]) -> None:
 
 # ---- what the last run's YARA scanning left undone -----------------------------------------
 
-YARA_RUN_COUNTS = ("texts_skipped", "texts_incomplete", "left_for_later", "waiting_for_file")
+YARA_RUN_COUNTS = ("texts_skipped", "texts_incomplete", "left_for_later", "out_of_retries",
+                   "waiting_for_file")
 YARA_RUN_FLAGS = ("text_budget_spent", "file_budget_spent")
 _SOURCE_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 
@@ -733,6 +803,13 @@ def _line_digest(rec: dict) -> str:
 def _log_end(log_path) -> Optional[int]:
     sample = Cursor.sample(log_path)
     return sample.end if sample is not None else None
+
+
+def _quarantine_name(rec) -> str:
+    """The stored file's name an upload line gives (``data.quarantine_name``), or ""."""
+    data = rec.get("data") if isinstance(rec, dict) else None
+    name = data.get("quarantine_name") if isinstance(data, dict) else None
+    return name if isinstance(name, str) and len(name) <= 64 else ""
 
 
 def _file_stage(settings: RulesSettings, state_dir: Path, yara_rules,
@@ -834,11 +911,13 @@ def run(settings: RulesSettings, state_dir, log_path, *, rules=None, dry_run: bo
             summary["more_pending"] = summary["time_bound"] = True
             break
         # A captured file the line names is scanned before the line counts as done; with no
-        # room left this run, the line waits, and so does a recent line whose file is not in
-        # the quarantine yet (even a first line: that wait is bounded by yara_file_wait_s).
+        # room left this run, or its scan cut short by the file budget, the line waits, and
+        # so does a recent line whose file is not in the quarantine yet. A first line waits
+        # too: a file cut short is tried again at most yara_file_retries times, each with
+        # the sources not run on it yet, and a missing file at most yara_file_wait_s.
         if files is not None and rec:
-            ready = files.for_event(normevent.normalize(rec))
-            if ready == yaramatch.WAIT or (ready == yaramatch.NO_ROOM and summary["lines"]):
+            ready = files.for_event(normevent.normalize(rec), _quarantine_name(rec))
+            if ready in (yaramatch.WAIT, yaramatch.NO_ROOM):
                 summary["more_pending"] = True
                 break
         summary["lines"] += 1
@@ -892,8 +971,11 @@ def run(settings: RulesSettings, state_dir, log_path, *, rules=None, dry_run: bo
             else float("-inf")
         summary["pruned"] = store.prune(cutoff)
         if files is not None:
-            summary["yara"]["stored"] = store.add_file_scans(files.scans,
-                                                             files.rules.set_digest, stamp)
+            summary["yara"]["stored"] = store.add_file_scans(
+                files.scans, files.rules.set_digest, stamp,
+                partials=files.partials.values(),
+                sweep_after=files.sweep_next if files.sweep_next != files.sweep_after
+                else _KEEP)
     except (OSError, sqlite3.Error) as exc:
         summary["error"] = f"rule match store not written ({type(exc).__name__})"
         log.error("rules: %s; the cursor stays where it was", summary["error"])
@@ -1019,6 +1101,8 @@ def status_text(out: dict) -> str:
             + f", {last.get('texts_incomplete', 0)} text scans timed out"
             + f", {last.get('left_for_later', 0)} files left for the next run"
             + (" (file time budget spent)" if last.get("file_budget_spent") else "")
+            + (f", {last['out_of_retries']} files recorded incomplete after their retries"
+               if last.get("out_of_retries") else "")
             + f", {last.get('waiting_for_file', 0)} lines waiting for their file"
             + (f"; set aside after repeated timeouts: {', '.join(aside)}" if aside else ""))
     for s in out.get("sources", []):
