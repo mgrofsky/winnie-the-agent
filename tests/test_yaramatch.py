@@ -786,15 +786,17 @@ def test_the_text_time_budget_stops_text_scanning_without_holding_lines(tmp_path
     out = rulematch.run(_settings(q, yara=Limits(text_budget_s=1.5, source_timeouts=100)),
                         state, log, rules=_no_sigma(), yara_rules=rules, now=LATER)
     # Before, ten lines against three slow sources took thirty seconds. Now the first line
-    # spends the budget (two timeouts: the third source is past the deadline).
+    # spends the budget. The engine counts its timeout in whole seconds from its own tick,
+    # so the first scan may end early: two timeouts and the third source past the deadline,
+    # or all three on the first line.
     assert time.monotonic() - began < 30.0
-    assert rules.stats["timeouts"] == 2
+    assert rules.stats["timeouts"] in (2, 3)
     y = out["yara"]
-    assert y["text_budget_spent"] and y["texts_skipped"] == 10
+    assert y["text_budget_spent"] and y["texts_skipped"] in (9, 10)
     assert out["lines"] == 10 and not out["more_pending"]
     status = rulematch.status(_settings(q), state, log, rules=_no_sigma(), yara_rules=rules,
                               now=LATER)
-    assert status["yara_last_run"]["texts_skipped"] == 10
+    assert status["yara_last_run"]["texts_skipped"] == y["texts_skipped"]
     assert "(text time budget spent)" in rulematch.status_text(status)
 
 
