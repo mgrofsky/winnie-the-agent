@@ -95,7 +95,13 @@ RULE_ID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-
 # A YARA rule's id is its name (``agents.yaramatch``).
 YARA_FORMAT = "yara"
 YARA_RULE_ID_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}")
-FORMATS = (FORMAT, YARA_FORMAT)
+# A Suricata alert's rule id is ``<gid>:<sid>`` (``agents.suricata``); its source id is
+# always ``suricata`` and its kind ``event``.
+SURICATA_FORMAT = "suricata"
+SURICATA_RULE_ID_RE = re.compile(r"[1-9][0-9]{0,9}:[1-9][0-9]{0,9}")
+FORMATS = (FORMAT, YARA_FORMAT, SURICATA_FORMAT)
+# Repeats of one Suricata signature from one source in one window are one match with a count.
+COUNT_MAX = 1_000_000_000
 SHA256_RE = re.compile(r"[0-9a-f]{64}")
 TECHNIQUE_RE = re.compile(r"T\d{4}(\.\d{3})?")
 PROTOCOL_RE = re.compile(r"[a-z0-9]{1,16}")
@@ -462,6 +468,9 @@ class RuleMatch:
     # The captured file a YARA rule matched (kind "file", or "incomplete" for a file whose
     # scan did not finish); empty otherwise.
     sha256: str = ""
+    # How many alerts this one match stands for (a Suricata signature repeated by one source
+    # within one window); 1 for every other match.
+    count: int = 1
 
     def __post_init__(self) -> None:
         incomplete = self.kind == "incomplete"
@@ -469,10 +478,14 @@ class RuleMatch:
                            or self.author or self.level or self.techniques):
             raise ValueError("rule match does not validate")
         yara = self.format == YARA_FORMAT
-        rule_re = YARA_RULE_ID_RE if yara else RULE_ID_RE
+        suricata = self.format == SURICATA_FORMAT
+        rule_re = YARA_RULE_ID_RE if yara else SURICATA_RULE_ID_RE if suricata else RULE_ID_RE
         if (self.kind == "file") != (yara and bool(self.sha256) and not incomplete) or \
                 (self.sha256 and not (yara and SHA256_RE.fullmatch(self.sha256))) or \
-                (yara and self.kind == "correlation"):
+                (yara and self.kind == "correlation") or \
+                (suricata and (self.kind != "event" or self.source_id != SURICATA_FORMAT)) or \
+                not (isinstance(self.count, int) and not isinstance(self.count, bool)
+                     and 1 <= self.count <= COUNT_MAX) or (self.count > 1 and not suricata):
             raise ValueError("rule match does not validate")
         if not ((incomplete or (SOURCE_ID_RE.fullmatch(self.source_id)
                                 and rule_re.fullmatch(self.rule_id)))
@@ -496,6 +509,8 @@ class RuleMatch:
                "session": self.session, "src_ip": self.src_ip}
         if self.sha256:
             out["sha256"] = self.sha256
+        if self.count > 1:
+            out["count"] = self.count
         return out
 
 

@@ -217,10 +217,10 @@ VIEW_HASH_RE = re.compile(r"[0-9a-f]{64}")
 FRAMEWORK_RE = re.compile(FRAMEWORK_PATTERN)
 TECHNIQUE_ID_RE = re.compile(TECHNIQUE_RE)
 # A behaviour, indicator, feed or technique id, or a rule's ``rule.<source id>.<rule id>``
-# (a Sigma rule's UUID or a YARA rule's name).
+# (a Sigma rule's UUID, a YARA rule's name or a Suricata alert's <gid>:<sid>).
 RULE_SIGNAL_PATTERN = (r"^(?:rule\.[a-z0-9][a-z0-9_-]{0,47}\."
                        r"(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
-                       r"|[A-Za-z_][A-Za-z0-9_]{0,127})"
+                       r"|[A-Za-z_][A-Za-z0-9_]{0,127}|[1-9][0-9]{0,9}:[1-9][0-9]{0,9})"
                        r"|rule\.incomplete)$")
 SIGNAL_RE = re.compile(f"(?:{SIGNAL_ID_PATTERN})|(?:{RULE_SIGNAL_PATTERN})")
 # Signals on the Records list: technique ids on one item, and the facet entries served.
@@ -679,6 +679,9 @@ def malware_signal_id(family: str) -> Optional[str]:
     return MALWARE_SIGNAL_PREFIX + slug if slug else None
 
 
+SURICATA_LABEL = "Suricata rule source says: "
+
+
 def rule_label(title: str, author: str) -> str:
     """A rule's title with its author, as the Detection Rule License asks wherever a match
     is shown."""
@@ -721,7 +724,10 @@ def _signals_of(r: TriageRecord, kinds: Optional[dict] = None) -> _Signals:
     # technique such a rule names.
     for m in r.rule_matches:
         sid = rule_signal_id(m.source_id, m.rule_id)
-        signals.setdefault(sid, (sid, rule_label(m.title, m.author), "rule"))
+        # A Suricata signature is third-party text, labelled as what the rule source says.
+        label = SURICATA_LABEL + m.title if m.format == "suricata" else \
+            rule_label(m.title, m.author)
+        signals.setdefault(sid, (sid, label, "rule"))
         for t in m.techniques:
             sid = attack_signal_id(t)
             signals.setdefault(sid, (sid, "ATT&CK " + t, "rule"))

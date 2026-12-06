@@ -263,6 +263,9 @@ def _feed_def(raw: object, where: str, *, custom: bool, error=CatalogError,
         where = f"{where} ({fid})"
     else:
         raise error(f"{where}: id must match [a-z0-9][a-z0-9_-]{{0,47}}")
+    if fid == "suricata":
+        # The source id of Suricata alerts (agents.suricata) in matches and playbooks.
+        raise error(f"{where}: the id suricata is kept for Suricata alerts")
     unknown = set(raw) - set(_FEED_FIELDS) - set(extra)
     if unknown:
         raise error(f"{where}: unknown field(s) {', '.join(sorted(unknown))[:200]}")

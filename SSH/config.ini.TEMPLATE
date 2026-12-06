@@ -731,6 +731,44 @@ stale_hours = 48
 # did not run); after them it is recorded as incomplete and its line goes on. 0 to 100.
 #yara_file_retries = 2
 
+# Suricata alerts (the suricata compose profile runs Suricata beside the sensor with your own
+# ruleset; its updater and any ruleset key stay in Suricata's container). The rule match stage
+# above reads the alert lines of its EVE file, so [rules] enabled must be on too; nothing else
+# in the file is read. Each alert is kept for the source address that is not the sensor's,
+# with the signature text as its title and the severity as its level (1 high, 2 medium, 3 low,
+# 4 informational), shows on the records of that source whose time span holds it, and can
+# trigger a playbook (rule_sources = ["suricata"]). See docs/operations.md, "Suricata alerts".
+#[suricata]
+#enabled = false
+#eve_file = /suricata/eve.json
+# The sensor's own addresses or networks as Suricata sees them on the capture interface (behind
+# NAT, the interface's private address), comma or space separated; [listeners]
+# ftp_pasv_address counts too. With none, every alert is left out.
+#sensor_addresses = 192.0.2.10, 2001:db8::10
+# Work per call: lines, bytes and seconds read (the rest waits), and new matches stored.
+#max_lines_per_run = 20000
+#max_bytes_per_run = 33554432
+#max_run_seconds = 20
+#max_rows_per_run = 2000
+# One line: bytes (a longer one is skipped) and JSON nesting depth.
+#max_line_bytes = 65536
+#max_json_depth = 16
+# Alerts older than this are left out; the file is reported stale after stale_hours unchanged.
+#max_age_hours = 24
+#stale_hours = 24
+# Seconds outside a record's time span an alert of its source still belongs to it, and seconds
+# an alert over TCP waits for the source's activity in the event log before it is kept by
+# address only (then the match loop never acts on it).
+#slack_s = 120
+#record_wait_s = 300
+# Repeats of one signature from one source on one connection within repeat_window_s seconds
+# are one match with a count; at most max_signatures_per_source new matches per source per call.
+#repeat_window_s = 3600
+#max_signatures_per_source = 50
+# Alerts waiting for the source's activity, and sources whose recent activity is remembered.
+#max_pending = 2000
+#max_index_sources = 5000
+
 # Where source addresses are: country, region, city and network owner (AS number), shown in
 # the console and the digest and stored on each triage record. Read from MaxMind-format
 # .mmdb files on disk (MaxMind GeoLite2 City / ASN or DB-IP Lite City / ASN) with the

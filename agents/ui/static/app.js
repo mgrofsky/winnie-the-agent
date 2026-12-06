@@ -49,7 +49,7 @@
   const FRAMEWORK_RE = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}$/;
   const TECHNIQUE_RE = /^T\d{4}(\.\d{3})?$/;
   // A behaviour, indicator, feed or technique id, or a Sigma rule's rule.<source>.<rule id>.
-  const SIGNAL_RE = /^(?:[a-z0-9][a-z0-9_.-]{1,63}|rule\.[a-z0-9][a-z0-9_-]{0,47}\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
+  const SIGNAL_RE = /^(?:[a-z0-9][a-z0-9_.-]{1,63}|rule\.[a-z0-9][a-z0-9_-]{0,47}\.(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[1-9][0-9]{0,9}:[1-9][0-9]{0,9}))$/;
   // What a record is (agents/identity.py), strongest first, with the words the console uses.
   const IDENTITIES = [["chain", "Multi-stage chain"], ["probe", "Single-GET prober"],
     ["behaviour", "Behaviour"], ["framework", "Framework-like"], ["tool", "Tool"],
@@ -2595,11 +2595,14 @@
       s.body.append(el("ul", { cls: "nl-list", attrs: { "aria-label": "Rule matches" } }, rules.map((m) => {
         const techniques = arr(m.techniques).map(str).filter((t) => TECHNIQUE_RE.test(t));
         const count = typeof m.count === "number" ? m.count : 1;
+        // A Suricata signature is third-party text: shown as what the rule source says.
+        const alert = m.format === "suricata";
         return el("li", null,
+          alert ? el("span", { cls: "muted rule-says", text: "rule source says: " }) : null,
           el("strong", { cls: "wrap", text: str(m.title) }),
-          el("span", { cls: "muted", text: " · " + (m.kind === "correlation" ? "correlation rule" : "rule") +
-            (str(m.level) ? " · " + str(m.level) : "") + " · " + num(count) + " event" + (count === 1 ? "" : "s") }),
-          el("div", { cls: "faint wrap", text: "Author: " + (str(m.author) || "not given") + " · source " + str(m.source_id) }),
+          el("span", { cls: "muted", text: " · " + (alert ? "Suricata alert " + str(m.rule_id) : m.kind === "correlation" ? "correlation rule" : "rule") +
+            (str(m.level) ? " · " + str(m.level) : "") + " · " + num(count) + (alert ? " alert" : " event") + (count === 1 ? "" : "s") }),
+          alert ? null : el("div", { cls: "faint wrap", text: "Author: " + (str(m.author) || "not given") + " · source " + str(m.source_id) }),
           techniques.length ? el("div", { cls: "faint wrap", text: "ATT&CK: " + techniques.join(", ") }) : null);
       })));
     }

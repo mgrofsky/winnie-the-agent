@@ -47,6 +47,7 @@ Off unless ``[rules] enabled``; rule sources are fetched and turned on in ``[fee
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import datetime
 import fcntl
 import hashlib
@@ -93,6 +94,8 @@ DEFAULT_MAX_STORED = 100_000
 DEFAULT_RETENTION_DAYS = 90.0
 # What a lookup for one record returns at most, before the record's own cap.
 MAX_LOOKUP_ROWS = 5_000
+# Seconds outside a record's time span a Suricata alert of its source still belongs to it.
+DEFAULT_ALERT_SLACK = 120.0
 
 
 class ConfigError(ValueError):
@@ -159,6 +162,9 @@ class RulesSettings:
     # file scans.
     yara: yaramatch.Limits = field(default_factory=yaramatch.Limits)
     quarantine_dir: Optional[Path] = None
+    # ``[suricata]`` (``agents.suricata.SuricataSettings``): the EVE alerts this stage reads
+    # too; None or not enabled, none.
+    suricata: object = None
 
     @classmethod
     def from_config(cls, config, state_dir, detections_dir,
@@ -249,7 +255,14 @@ class RulesSettings:
             source_timeouts=num("yara_source_timeouts", y.source_timeouts, 1, 1_000),
             file_wait_s=num("yara_file_wait_s", y.file_wait_s, 0, 86_400, float),
             file_retries=num("yara_file_retries", y.file_retries, 0, 100))
+        from agents import suricata
+
+        try:
+            suricata_settings = suricata.SuricataSettings.from_config(config)
+        except suricata.ConfigError as exc:
+            raise ConfigError(str(exc)) from None
         return cls(feeds=feed_settings, enabled=raw in ("true", "yes", "on", "1"),
+                   suricata=suricata_settings,
                    yara=yara, quarantine_dir=Path(quarantine_dir) if quarantine_dir else None,
                    max_lines_per_run=num("max_lines_per_run", DEFAULT_MAX_LINES, 1,
                                          1_000_000),
@@ -274,8 +287,10 @@ CREATE TABLE IF NOT EXISTS matches (
     format TEXT NOT NULL, kind TEXT NOT NULL, time TEXT NOT NULL, ts REAL NOT NULL,
     protocol TEXT NOT NULL, session TEXT NOT NULL, src_ip TEXT NOT NULL,
     src_net TEXT NOT NULL, added REAL NOT NULL, sha256 TEXT NOT NULL DEFAULT '',
-    seq INTEGER
+    seq INTEGER, count INTEGER NOT NULL DEFAULT 1, last_ts REAL
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS suricata_seen (id TEXT PRIMARY KEY, ts REAL NOT NULL) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS suricata_seen_by_time ON suricata_seen (ts);
 CREATE TABLE IF NOT EXISTS meta (name TEXT PRIMARY KEY, value INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS matches_by_session ON matches (session);
 CREATE INDEX IF NOT EXISTS matches_by_source ON matches (src_ip, ts);
@@ -305,7 +320,9 @@ _KEEP = object()
 # Run after the matches table is brought up to date (a store from before the sha256 column).
 _SCHEMA_AFTER = "CREATE INDEX IF NOT EXISTS matches_by_file ON matches (sha256);"
 _COLUMNS = ("source_id", "rule_id", "title", "author", "level", "techniques", "format",
-            "kind", "time", "protocol", "session", "src_ip", "sha256")
+            "kind", "time", "protocol", "session", "src_ip", "sha256", "count")
+# Suricata alerts already counted (``suricata_seen``) are kept at most this many.
+MAX_SEEN_ALERTS = 1_000_000
 
 
 def store_path(state_dir) -> Path:
@@ -404,6 +421,10 @@ class MatchStore:
                 con.execute("ALTER TABLE matches ADD COLUMN sha256 TEXT NOT NULL DEFAULT ''")
             if "seq" not in columns:
                 con.execute("ALTER TABLE matches ADD COLUMN seq INTEGER")
+            if "count" not in columns:
+                con.execute("ALTER TABLE matches ADD COLUMN count INTEGER NOT NULL DEFAULT 1")
+            if "last_ts" not in columns:
+                con.execute("ALTER TABLE matches ADD COLUMN last_ts REAL")
             con.executescript(_SCHEMA_AFTER)
             con.execute(_SEQ_INDEX)
             con.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
@@ -419,13 +440,13 @@ class MatchStore:
         con.executemany(
             "INSERT OR IGNORE INTO matches (key, source_id, rule_id, title, author, "
             "level, techniques, format, kind, time, ts, protocol, session, src_ip, "
-            "src_net, added, sha256, seq) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
-            "?, ?, ?)",
+            "src_net, added, sha256, seq, count) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
+            "?, ?, ?, ?, ?, ?)",
             [(key, m.source_id, m.rule_id, m.title, m.author, m.level,
               json.dumps(list(m.techniques)), m.format, m.kind, m.time,
               _ts(m.time, now), m.protocol, m.session, m.src_ip,
               source_network(m.src_ip), now, m.sha256,
-              None if seq is None else seq + i + 1)
+              None if seq is None else seq + i + 1, m.count)
              for i, (key, m) in enumerate(rows)])
 
     def add(self, rows: list[tuple[str, sigmamatch.RuleMatch]], now: float) -> int:
@@ -447,6 +468,59 @@ class MatchStore:
                 con.execute("ROLLBACK")
                 raise
         return added
+
+    def add_alerts(self, alerts: list[tuple[str, str, sigmamatch.RuleMatch]], now: float,
+                   seen_cutoff: float) -> tuple[int, int]:
+        """Store Suricata alerts (``agents.suricata``): each is (alert id, row key, match).
+        An alert whose id is already in ``suricata_seen`` is not counted again, so a line
+        read twice (after a stop before the EVE cursor was saved) counts once. A new row
+        gets the next insertion number, as ``add`` gives; a repeat of a stored row adds to
+        its ``count`` and keeps its number, so the match loop sees one match, and moves the
+        row's ``last_ts`` to the latest alert counted, so the row covers the span of its
+        alerts. Ids of alerts older than ``seen_cutoff`` go. Returns (rows added, alerts
+        counted)."""
+        if not alerts:
+            return 0, 0
+        with self._open() as con:
+            con.execute("BEGIN IMMEDIATE")
+            try:
+                fresh: dict[str, list] = {}
+                for alert_id, key, m in alerts:
+                    cur = con.execute("INSERT OR IGNORE INTO suricata_seen (id, ts) "
+                                      "VALUES (?, ?)", (alert_id, _ts(m.time, now)))
+                    if cur.rowcount != 1:
+                        continue
+                    at = _ts(m.time, now)
+                    if key in fresh:
+                        fresh[key][1] += 1
+                        fresh[key][2] = max(fresh[key][2], at)
+                    else:
+                        fresh[key] = [m, 1, at]
+                found = con.execute("SELECT value FROM meta WHERE name = 'seq'").fetchone()
+                seq = int(found[0]) if found else 0
+                added = 0
+                for key, (m, n, last) in fresh.items():
+                    cur = con.execute(
+                        "UPDATE matches SET count = MIN(count + ?, ?), "
+                        "last_ts = MAX(COALESCE(last_ts, ts), ?) WHERE key = ?",
+                        (n, sigmamatch.COUNT_MAX, last, key))
+                    if cur.rowcount:
+                        continue
+                    self._insert(con, [(key, dataclasses.replace(m, count=n))], now, seq)
+                    con.execute("UPDATE matches SET last_ts = ? WHERE key = ?", (last, key))
+                    seq += 1
+                    added += 1
+                con.execute("INSERT OR REPLACE INTO meta (name, value) VALUES ('seq', ?)",
+                            (seq,))
+                con.execute("DELETE FROM suricata_seen WHERE ts < ?", (seen_cutoff,))
+                con.execute("DELETE FROM suricata_seen WHERE id IN (SELECT id FROM "
+                            "suricata_seen ORDER BY ts DESC, id LIMIT -1 OFFSET ?)",
+                            (MAX_SEEN_ALERTS,))
+                con.execute("COMMIT")
+            except BaseException:
+                con.execute("ROLLBACK")
+                raise
+        return added, sum(n for _m, n, _last in fresh.values())
 
     def add_file_scans(self, scans: list, set_digest: str, now: float, *,
                        partials: Iterable = (), sweep_after=_KEEP) -> int:
@@ -521,10 +595,12 @@ class MatchStore:
 
 class MatchReader:
     """Read-only lookups in the store, for triage and status. A missing or unreadable store
-    answers with nothing. Never raises."""
+    answers with nothing. Never raises. ``alert_slack_s`` is how far outside a record's
+    time span a Suricata alert of its source still belongs to it (``[suricata] slack_s``)."""
 
-    def __init__(self, path) -> None:
+    def __init__(self, path, alert_slack_s: float = DEFAULT_ALERT_SLACK) -> None:
         self.path = Path(path)
+        self.alert_slack_s = alert_slack_s
 
     def _query(self, sql: str, params) -> list:
         if not self.path.is_file() or self.path.is_symlink():
@@ -589,6 +665,39 @@ class MatchReader:
                 continue
             seen.add(row[-2])
             m = _match_from_row(row[:len(_COLUMNS)])
+            if m is not None:
+                out.append(m)
+        return out
+
+    def alerts_for(self, src_ip: str, protocol: str, start: Optional[datetime.datetime],
+                   end: Optional[datetime.datetime]) -> list[dict]:
+        """The stored Suricata alerts of a record, oldest first: those of its source address
+        (an IPv6 campaign's /64) whose alerts, from the first to the last counted, come
+        within ``alert_slack_s`` of the span from ``start`` to ``end``, and that were tied to the record's protocol or to none (an
+        alert kept by source address only)."""
+        if start is None:
+            return []
+        end = end if end is not None and end >= start else start
+        try:
+            net = ipaddress.ip_network(src_ip, strict=False)
+        except ValueError:
+            return []
+        if net.num_addresses == 1:
+            where, params = "src_ip = ?", (str(net.network_address),)
+        elif net.version == 6 and net.prefixlen == 64:
+            where, params = "src_net = ?", (str(net),)
+        else:
+            return []
+        cols = ", ".join(_COLUMNS)
+        out = []
+        for row in self._query(
+                f"SELECT {cols} FROM matches WHERE {where} AND format = ? "  # noqa: S608 - placeholders only
+                "AND (protocol = '' OR protocol = ?) AND COALESCE(last_ts, ts) >= ? "
+                "AND ts <= ? ORDER BY ts, key LIMIT ?",
+                (*params, sigmamatch.SURICATA_FORMAT, protocol,
+                 start.timestamp() - self.alert_slack_s, end.timestamp() + self.alert_slack_s,
+                 MAX_LOOKUP_ROWS)):
+            m = _match_from_row(row)
             if m is not None:
                 out.append(m)
         return out
@@ -912,6 +1021,16 @@ def _file_stage(settings: RulesSettings, state_dir: Path, yara_rules,
                                now=now)
 
 
+def _alert_reader(settings: RulesSettings, state_dir: Path, now: datetime.datetime):
+    """This call's Suricata EVE reader (``agents.suricata.Reader``), or None while
+    ``[suricata] enabled`` is off."""
+    if settings.suricata is None or not getattr(settings.suricata, "enabled", False):
+        return None
+    from agents import suricata
+
+    return suricata.Reader(settings.suricata, state_dir, now)
+
+
 def run(settings: RulesSettings, state_dir, log_path, *, rules=None, dry_run: bool = False,
         now: Optional[datetime.datetime] = None, yara_rules=None) -> dict:
     """Match the log lines past the cursor; see the module docstring. ``rules`` is a loaded
@@ -928,6 +1047,7 @@ def run(settings: RulesSettings, state_dir, log_path, *, rules=None, dry_run: bo
     if rules is None:
         rules = sigmamatch.load(settings.feeds, settings.limits, now=now)
     files = _file_stage(settings, state_dir, yara_rules, now)
+    alerts = _alert_reader(settings, state_dir, now)
     summary: dict = {"rules": rules.rule_count, "correlations": rules.correlation_count,
                      "lines": 0, "events": 0, "matches": 0, "correlation_matches": 0,
                      "stored": 0, "malformed": 0, "more_pending": False}
@@ -1010,6 +1130,8 @@ def run(settings: RulesSettings, state_dir, log_path, *, rules=None, dry_run: bo
         if rec is None:
             summary["malformed"] += 1
             continue
+        if alerts is not None and rec:
+            alerts.observe(normevent.normalize(rec))
         if not rec or not (rules.rule_count or files is not None):
             continue
         # The line's digest names its rows, lets the correlation state count a line read
@@ -1032,6 +1154,11 @@ def run(settings: RulesSettings, state_dir, log_path, *, rules=None, dry_run: bo
     if files is not None:
         files.sweep(deadline)
         summary["yara"] = files.summary()
+    if alerts is not None:
+        # Suricata alerts, after the lines above told the reader what the sensor saw.
+        alerts.read()
+        summary["suricata"] = alerts.summary()
+        summary["more_pending"] = summary["more_pending"] or alerts.more
     summary["pending"] = len(waiting)
     summary["matches"] = len(rows)
     summary["correlation_matches"] = sum(m.kind == "correlation" for _, m in rows)
@@ -1065,6 +1192,16 @@ def run(settings: RulesSettings, state_dir, log_path, *, rules=None, dry_run: bo
         summary["error"] = f"rule match store not written ({type(exc).__name__})"
         log.error("rules: %s; the cursor stays where it was", summary["error"])
         return summary
+    if alerts is not None:
+        # Its own store transaction, state and cursor: a failure here leaves the EVE cursor
+        # where it was and never holds back the rest of the stage.
+        try:
+            alerts.commit(store, stamp)
+            summary["suricata"] = alerts.summary()
+        except (OSError, sqlite3.Error) as exc:
+            summary["suricata"]["error"] = f"alerts not stored ({type(exc).__name__})"
+            log.error("rules: suricata alerts not stored (%s); the EVE cursor stays where "
+                      "it was", type(exc).__name__)
     if files is not None:
         try:
             _write_private(Path(state_dir) / YARA_RUN_FILE, json.dumps(
@@ -1152,7 +1289,13 @@ def status(settings: RulesSettings, state_dir, log_path, *, rules=None,
             lag = max(0, log_end - cursor.start_offset(log_path))
     from agents.matchloop import read_heartbeat
 
-    return {"enabled": settings.enabled, "feeds_enabled": bool(
+    alerts = None
+    if settings.suricata is not None and getattr(settings.suricata, "enabled", False):
+        from agents import suricata
+
+        alerts = suricata.status(settings.suricata, state_dir, now,
+                                 day.get(suricata.SOURCE_ID, 0))
+    return {"enabled": settings.enabled, "suricata": alerts, "feeds_enabled": bool(
         getattr(settings.feeds, "enabled", False)), "sources": sources, "lag_bytes": lag,
         "rules": rules.rule_count, "correlations": rules.correlation_count,
         "incomplete_last_day": incomplete, "pending": len(pending),
@@ -1196,6 +1339,12 @@ def status_text(out: dict) -> str:
     from agents.matchloop import heartbeat_text
 
     lines.append(heartbeat_text(out.get("loop")))
+    if out.get("suricata"):
+        from agents.suricata import status_text as alert_text
+
+        lines.append(alert_text(out["suricata"]) + (
+            "" if out.get("enabled") else "; NOT READ: the match stage runs only while "
+                                          "[rules] enabled is on"))
     for s in out.get("sources", []):
         left = Counter(s.get("left_out") or {})
         if s.get("format") == yaramatch.FORMAT:

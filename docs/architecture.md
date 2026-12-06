@@ -19,7 +19,7 @@ halves share files, never a network connection.
 | Budgets | `agents/budget.py` | Spend and concurrency limits for every model call, shared by the SSH and listener processes. |
 | Triage | `agents/triage.py`, `agents/sessions.py` | Turns the log into one validated record per SSH session or trap campaign; writes the daily digest. |
 | Response | `agents/respond.py`, `agents/playbooks.py`, `agents/source_state.py`, `agents/connectors/` | Runs playbooks on new records. See [playbooks.md](playbooks.md). |
-| Rule matching | `agents/rulematch.py`, `agents/sigmamatch.py`, `agents/normevent.py` | Matches the operator's Sigma rules against this sensor's normalized events; `run-all` runs it before triage. See [operations.md](operations.md#rule-matching). |
+| Rule matching | `agents/rulematch.py`, `agents/sigmamatch.py`, `agents/normevent.py` | Matches the operator's Sigma rules against this sensor's normalized events, YARA rules against captured files, and reads Suricata alerts (`agents/suricata.py`); `run-all` runs it before triage. See [operations.md](operations.md#rule-matching). |
 | Match loop | `agents/matchloop.py` | `python -m agents match --follow`: runs the match stage as lines arrive and applies rule-triggered playbooks' local steps to the per-source state within seconds; the hourly run does the rest. See [operations.md](operations.md#the-match-loop). |
 | Tuner | `agents/tuner.py` | Adjusts fake accounts, SIP extensions, lures and login thresholds in the overlay. |
 | Detect | `agents/detect.py` | Writes Sigma rule drafts and blocklist candidates to `detections/pending/`. |
@@ -672,11 +672,31 @@ over is not scanned. A line naming a file not yet in the quarantine rereads the 
 if it is recent (`yara_file_wait_s`), waits. What the last call left undone is kept in
 `yara_last_run.json` for `rules status`.
 
+Suricata alerts (`agents/suricata.py`, `[suricata]`) come in through the same stage. After the
+YARA sweep, a `Reader` tails the EVE file of the optional `suricata` compose service, which
+the agents mount read-only. It uses the same kind of cursor as the event log
+(`suricata_cursor.json`), reads only `event_type` alert lines, and is bounded in lines,
+bytes and time per call. Each kept alert is a `RuleMatch` of format `suricata` (source id
+`suricata`, rule id `gid:sid`, the signature as title, level from severity, ATT&CK ids from
+`mitre_technique_id` metadata), kind `event`, for the address that is not in `[suricata]
+sensor_addresses` (or `[listeners] ftp_pasv_address`). While it reads the log lines, the stage
+records each TCP source's recent activity (by address or IPv6 /64, bounded in sources). A
+TCP alert of a known source is stored with that protocol. One with no activity yet waits in
+`suricata_state.json` for up to `record_wait_s`, then is stored by source address only
+(protocol and connection empty). Other protocols are stored by source address only at
+once. Repeats of a signature from a source on one connection within `repeat_window_s` are one row
+whose `count` grows. The `suricata_seen` table holds a digest of every alert stored, written
+in the same transaction, so a line read again after a stop is not counted twice. The cursor
+and the state are saved after the store commits. The match loop also wakes on a change to
+the EVE file, and refuses rows with an empty protocol.
+
 Triage reads the store read-only: an SSH session's matches by its connection id; a
 campaign's by the connection ids it kept, and, when it counted connections it did not keep
 and its source is proven, by its source address (or IPv6 /64) and protocol within its
 window; each captured file's YARA matches by its SHA-256, kept on the file entry and listed
-on the record. Rule matches are shown on the record page, in the digest and as console signals
+on the record; Suricata rows by the item's source address (or IPv6 /64) and time span,
+widened by `slack_s`, limited to the item's protocol for rows that have one, and summed by
+count. Rule matches are shown on the record page, in the digest and as console signals
 (`rule.<source id>.<rule id>` and `attack.<technique id>`, and `rule.incomplete` for events
 whose matching did not finish), each title with its author.
 They never feed `judgement`, blocklists, playbooks, OTX, STIX or sightings, and the key is
