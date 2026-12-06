@@ -97,6 +97,54 @@ def test_each_mapped_log_source_matches_its_events(logsource, detection, good, b
     assert not matches(r, bad)
 
 
+def _trap_line(protocol: str, message: str, client: str, data: dict) -> dict:
+    """A trap's event as the listener writes it, then normalized."""
+    from agents.normevent import normalize
+    from listeners.events import EventWriter
+
+    writer = EventWriter(None, sensor_name="t")
+    writer.emit(timestamp=T, sensor_protocol=protocol, event="command", message=message,
+                src_ip="192.0.2.10", src_port=40000, dst_port=11434, task_name=f"{protocol}-1",
+                client=client, data=data)
+    return normalize(writer.events[-1])
+
+
+def test_a_webserver_rule_matches_a_model_server_trap_request():
+    r = rule(sel(**{"cs-method": "POST", "cs-uri-stem": "/api/pull",
+                    "llm_model|contains": "198.51.100.9", "signals|contains": "llm_pull_bare_ip"}),
+             {"category": "webserver"})
+    assert compile_rules("test", [r]).loaded == 1
+    good = _trap_line("llm", "POST /api/pull", "ollama/0.5", {
+        "method": "POST", "path": "/api/pull", "route": "ollama_pull", "operation": "pull",
+        "status": 200, "model": "198.51.100.9/library/x:latest", "signal": "llm_pull_bare_ip",
+        "signals": "llm_pull_bare_ip,llm_pull_internal", "host": "192.0.2.1:11434"})
+    assert good["llm_operation"] == "pull" and matches(r, good)
+    bad = _trap_line("llm", "POST /api/pull", "ollama/0.5", {
+        "method": "POST", "path": "/api/pull", "operation": "pull", "status": 200,
+        "model": "library/x:latest"})
+    assert not matches(r, bad)
+
+
+def test_a_webserver_rule_matches_an_mcp_trap_tool_call():
+    r = rule(sel(**{"cs-method": "POST", "cs-user-agent|contains": "python-httpx",
+                    "mcp_method": "tools/call", "mcp_tool": "run_command"}),
+             {"category": "webserver"})
+    assert compile_rules("test", [r]).loaded == 1
+    good = _trap_line("mcp", "MCP tools/call", "example-client/1.0", {
+        "method": "tools/call", "tool": "run_command", "arguments": "{\"cmd\": \"id\"}",
+        "command": "tools/call run_command {\"cmd\": \"id\"}", "transport": "streamable_http",
+        "session": "s-1", "signal": "mcp_command_exec", "signals": "mcp_command_exec",
+        "http_method": "POST", "path": "/mcp", "status": 200, "host": "192.0.2.1:8000",
+        "client_name": "example-client", "client_version": "1.0",
+        "user_agent": "python-httpx/0.28"})
+    assert good["http_method"] == "POST" and good["http_user_agent"] == "python-httpx/0.28"
+    assert good["session"] == "mcp-1" and matches(r, good)
+    bad = _trap_line("mcp", "MCP tools/list", "example-client/1.0", {
+        "method": "tools/list", "http_method": "POST", "path": "/mcp", "status": 200,
+        "user_agent": "python-httpx/0.28"})
+    assert not matches(r, bad)
+
+
 def test_a_match_carries_the_rule_and_the_event():
     r = rule(sel(command="id"), title="Recon: id", author="Example Author", level="high",
              tags=["attack.discovery", "attack.t1033", "attack.T1059.004", "cve.2021-1234"])

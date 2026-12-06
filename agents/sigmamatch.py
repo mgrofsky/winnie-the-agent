@@ -68,6 +68,8 @@ EVENT_FIELDS = frozenset({
     "http_method", "http_path", "http_query", "http_host", "http_user_agent", "http_referer",
     "http_body", "http_status", "http_content_type", "http_origin", "http_x_forwarded_for",
     "s3_operation", "s3_bucket", "s3_key",
+    "llm_operation", "llm_route", "llm_model",
+    "mcp_method", "mcp_tool", "mcp_prompt", "mcp_resource", "signals",
     "file_name", "file_sha256", "file_size",
     "mail_from", "mail_rcpt", "mail_subject", "mail_sha256",
     "sip_method", "sip_uri", "sip_from", "sip_to", "sip_contact", "sip_dialed",
@@ -82,7 +84,7 @@ INT_FIELDS = frozenset({"src_port", "dst_port", "http_status", "file_size"})
 BOOL_FIELDS = frozenset({"success"})
 # A keyword (a value with no field) is searched in the event's other text fields.
 NOT_KEYWORD_TEXT = frozenset({"protocol", "event", "time", "session", "sensor", "transport",
-                              "site", "signal"})
+                              "site", "signal", "signals", "llm_operation", "llm_route"})
 MAX_VALUE = 4096                      # normevent's longest field
 MAX_INT = 2 ** 53
 

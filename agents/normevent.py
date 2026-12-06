@@ -12,10 +12,16 @@ Fields (each present only when the line carries it):
 - typed input: ``command`` (SSH, Telnet, FTP, SMTP, Redis), ``redis_cmd``, ``ftp_cmd``,
   ``smtp_cmd``
 - SQL: ``statement``, ``sql_database``
-- HTTP and S3: ``http_method``, ``http_path``, ``http_query``, ``http_host``,
-  ``http_user_agent``, ``http_referer``, ``http_body``, ``http_status``,
-  ``http_content_type``, ``http_origin``, ``http_x_forwarded_for``, ``s3_operation``,
-  ``s3_bucket``, ``s3_key``
+- HTTP, S3, the model server trap (``llm``) and the MCP trap (``mcp``): ``http_method``,
+  ``http_path``, ``http_query``, ``http_host``, ``http_user_agent``, ``http_referer``,
+  ``http_body``, ``http_status``, ``http_content_type``, ``http_origin``,
+  ``http_x_forwarded_for``; S3: ``s3_operation``, ``s3_bucket``, ``s3_key``
+- model server trap: ``llm_operation`` (inventory, generate, chat, embed, pull, push,
+  create, copy, delete, key, blob, other), ``llm_route``, ``llm_model``
+- MCP trap: ``mcp_method`` (the JSON-RPC method), ``mcp_tool``, ``mcp_prompt``,
+  ``mcp_resource``
+- both traps: ``signals``, the trap's signal names joined by commas (``signal`` is the
+  strongest)
 - files: ``file_name``, ``file_sha256``, ``file_size``
 - SMTP: ``mail_from``, ``mail_rcpt``, ``mail_subject``, ``mail_sha256``
 - SIP: ``sip_method``, ``sip_uri``, ``sip_from``, ``sip_to``, ``sip_contact``,
@@ -50,8 +56,11 @@ MAX_TEXT = 512          # most string fields
 MAX_LONG = 4096         # command, statement, HTTP body and path, HL7 message
 MAX_SHORT = 64          # names, verbs, ids
 MAX_B64 = 8192          # SSH ``details`` characters decoded (a multiple of 4); the rest is cut
+MAX_NAME = 128          # a model, tool or prompt name
+MAX_SIGNALS = 16        # signal names kept from a trap's ``signals`` list
 
 PROTOCOL_RE = re.compile(r"[a-z0-9]{1,16}")
+SIGNAL_RE = re.compile(r"[a-z0-9_]{1,48}")
 SHA256_RE = re.compile(r"[0-9a-f]{64}")
 HEX = "0123456789abcdefABCDEF"
 ADDRESS_RE = re.compile(r"<([^<>]{0,512})>")
@@ -171,13 +180,34 @@ def _address(line: Optional[str]) -> Optional[str]:
     return (m.group(1)[:MAX_TEXT] or None) if m else None
 
 
-def _http(out: dict, data: dict, client: Optional[str]) -> None:
-    _put(out, "http_method", _text(data.get("method"), 16))
+def _http(out: dict, data: dict, client: Optional[str], method_key: str = "method") -> None:
+    _put(out, "http_method", _text(data.get(method_key), 16))
     _put(out, "http_path", _text(data.get("path"), MAX_LONG))
     _put(out, "http_query", _text(data.get("query"), MAX_LONG))
     _put(out, "http_host", _text(data.get("host")))
     _put(out, "http_user_agent", client)
     _put(out, "http_status", _int(data.get("status")))
+
+
+def _http_headers(out: dict, data: dict) -> None:
+    _put(out, "http_content_type", _text(data.get("content_type")))
+    _put(out, "http_origin", _text(data.get("origin")))
+    _put(out, "http_x_forwarded_for", _text(data.get("x_forwarded_for")))
+
+
+def _signals(value) -> Optional[str]:
+    """The trap's comma-joined signal names, each checked, at most ``MAX_SIGNALS``."""
+    text = _text(value, MAX_TEXT)
+    if text is None:
+        return None
+    names = [n for n in text.split(",")[:MAX_SIGNALS] if SIGNAL_RE.fullmatch(n)]
+    return ",".join(names) or None
+
+
+def _name(value, cap: int) -> Optional[str]:
+    """A model, tool, prompt or method name: printable, capped."""
+    text = _text(value, cap)
+    return text if text is not None and text.isprintable() else None
 
 
 def _ssh(out: dict, rec: dict) -> None:
@@ -228,12 +258,31 @@ def _listener(out: dict, rec: dict, protocol: str) -> None:
         _http(out, data, client)
         _put(out, "http_referer", _text(data.get("referer")))
         _put(out, "http_body", _text(data.get("body"), MAX_LONG))
-        _put(out, "http_content_type", _text(data.get("content_type")))
-        _put(out, "http_origin", _text(data.get("origin")))
-        _put(out, "http_x_forwarded_for", _text(data.get("x_forwarded_for")))
+        _http_headers(out, data)
         names = _text(data.get("upload_names"))
         if names and data.get("method") in ("POST", "PUT"):
             _put(out, "file_name", names.split("/", 1)[0][:255] or None)
+    elif protocol == "llm":
+        # One event per request: the route the request took and what the trap made of it.
+        if out.get("event") == "command":
+            _http(out, data, client)
+            _http_headers(out, data)
+        _put(out, "llm_operation", _name(data.get("operation"), MAX_SHORT))
+        _put(out, "llm_route", _name(data.get("route"), MAX_SHORT))
+        _put(out, "llm_model", _name(data.get("model"), MAX_NAME))
+        _put(out, "signals", _signals(data.get("signals")))
+    elif protocol == "mcp":
+        # One event per JSON-RPC message: ``method`` is the JSON-RPC method and
+        # ``http_method`` the request's; ``client`` may be the MCP client's own name, with
+        # the request's User-Agent in ``user_agent``.
+        if out.get("event") == "command":
+            _http(out, data, _text(data.get("user_agent")) or client, "http_method")
+            _http_headers(out, data)
+        _put(out, "mcp_method", _name(data.get("method"), MAX_SHORT))
+        _put(out, "mcp_tool", _name(data.get("tool"), MAX_NAME))
+        _put(out, "mcp_prompt", _name(data.get("prompt"), MAX_NAME))
+        _put(out, "mcp_resource", _name(data.get("resource"), MAX_TEXT))
+        _put(out, "signals", _signals(data.get("signals")))
     elif protocol == "s3":
         if out.get("event") == "command":
             _http(out, data, client)

@@ -1962,8 +1962,8 @@ describe:
 | Log source | Events | Sigma fields | Event fields |
 |---|---|---|---|
 | `category: process_creation`, `product: linux` | SSH and Telnet commands | `CommandLine`, `Image` (the first word), `User` | `command`, `command_image`, `username` |
-| `category: webserver` | HTTP and S3 requests | `cs-method`, `cs-uri-stem`, `cs-uri-query`, `cs-uri`, `cs-user-agent`, `cs-host`, `cs-referer`, `sc-status`, `c-ip` | `http_method`, `http_path`, `http_query`, `http_uri`, `http_user_agent`, `http_host`, `http_referer`, `http_status`, `src_ip` |
-| `category: proxy` | HTTP and S3 requests | `c-uri`, `c-uri-stem`, `c-uri-query`, `c-useragent`, `cs-method`, `cs-host`, `cs-referer`, `sc-status`, `c-ip` | as for `webserver` |
+| `category: webserver` | HTTP, S3, model server trap (`llm`) and MCP trap (`mcp`) requests | `cs-method`, `cs-uri-stem`, `cs-uri-query`, `cs-uri`, `cs-user-agent`, `cs-host`, `cs-referer`, `sc-status`, `c-ip` | `http_method`, `http_path`, `http_query`, `http_uri`, `http_user_agent`, `http_host`, `http_referer`, `http_status`, `src_ip` |
+| `category: proxy` | as for `webserver` | `c-uri`, `c-uri-stem`, `c-uri-query`, `c-useragent`, `cs-method`, `cs-host`, `cs-referer`, `sc-status`, `c-ip` | as for `webserver` |
 | `category: database` | PostgreSQL, MySQL and MSSQL statements | `Query`, `query`, `Statement` | `statement` |
 | `category: authentication` | login attempts on any protocol | `User`, `UserName`, `TargetUserName`, `IpAddress`, `SourceIp`, `Outcome`, `EventOutcome` | `username`, `src_ip`, `auth_outcome` (`success` or `failure`) |
 | `product: redis` | Redis commands | keywords | the command text |
@@ -1973,6 +1973,21 @@ describe:
 A keyword (a value with no field) is looked for in the event's text fields, not in its
 protocol, event name, session, sensor or time. `product: winnie` is for rules written for
 this sensor: they name the event fields directly, such as `http_x_forwarded_for|cidr`.
+
+The two traps add their own fields, named as they are in `webserver`, `proxy` and
+`product: winnie` rules:
+
+| Field | Trap | Value |
+|---|---|---|
+| `llm_operation` | model server | what the request asked for: `inventory`, `generate`, `chat`, `embed`, `pull`, `push`, `create`, `copy`, `delete`, `key`, `blob` or `other` |
+| `llm_route` | model server | the API route the request matched |
+| `llm_model` | model server | the model name the request gave |
+| `mcp_method` | MCP | the JSON-RPC method, such as `tools/call` |
+| `mcp_tool`, `mcp_prompt`, `mcp_resource` | MCP | the tool, prompt or resource URI the message names |
+| `signals` | both | the trap's signal names, joined by commas (`signal` holds the strongest) |
+
+For the MCP trap, `http_user_agent` is the request's User-Agent header and `client` is the
+name and version the MCP client gave.
 
 ### Rules that are not applicable
 
