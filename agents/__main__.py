@@ -465,6 +465,49 @@ def _netclass(cp: ConfigParser, validate: bool = False) -> dict:
     return out
 
 
+def _match_loop(cp, *, state: Path, reports: Path, data_dir, log_path, source_state,
+                rules_settings, respond_settings, respond_enabled: bool) -> dict:
+    """``match --follow``: run the match loop until SIGTERM or SIGINT. See
+    ``agents.matchloop``."""
+    from agents import matchloop, rulematch
+    from agents.source_state import source_state_path
+
+    try:
+        settings = rules_settings()
+        loop_settings = matchloop.LoopSettings.from_config(cp)
+    except rulematch.ConfigError as exc:
+        return {"error": str(exc)[:200]}
+    if not settings.enabled:
+        return {"error": "[rules] enabled is off; the match loop has nothing to do"}
+    if not log_path:
+        return {"error": "no event log: pass --log or set [honeypot] log_file"}
+    try:
+        rs = respond_settings()
+    except ValueError as exc:
+        # Without a valid never_act_on list no address is safe to act on.
+        return {"error": f"[respond]: {str(exc)[:160]}"}
+    try:
+        seed = runtime.sensor_seed(cp, data_dir, create=False)
+    except Exception as exc:  # noqa: BLE001 - without a seed no token is planted
+        log.warning("match loop: no sensor seed (%s); plant_token steps wait for the hourly "
+                    "run", type(exc).__name__)
+        seed = None
+    loop = matchloop.MatchLoop(settings, loop_settings, state, log_path,
+                               source_state_file=source_state_path(source_state),
+                               reports_dir=reports, respond_settings=rs,
+                               respond_enabled=respond_enabled, seed=seed)
+    log.info("match loop started: every %g s at most, idle up to %g s",
+             loop_settings.follow_interval_s, loop_settings.follow_max_idle_s)
+    try:
+        return loop.run()
+    except matchloop.LoopRunning as exc:
+        log.error("%s", exc)
+        return {"error": str(exc)}
+    except OSError as exc:
+        return {"error": f"cannot use the state directory {state} "
+                         f"({exc.strerror or type(exc).__name__})"}
+
+
 def _run(argv=None, rotation: Optional[dict] = None) -> dict:
     """Parse args and run the requested agents. Returns a summary dict (also used by tests).
     ``rotation``, when given, is filled with what ``log_rotation_status`` needs."""
@@ -473,7 +516,8 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
                                             "ship", "run-all", "queue", "approve", "reject", "unblock",
                                             "enforce", "playbooks", "ui", "stix", "learned",
                                             "analyses", "behaviours", "netclass",
-                                            "wordlists", "feeds", "bazaar", "rules"])
+                                            "wordlists", "feeds", "bazaar", "rules",
+                                            "match"])
     parser.add_argument("target", nargs="?", help="approval id for approve / reject; address "
                                                   "or network for unblock; address for "
                                                   "enforce; fetch or verify for wordlists; "
@@ -537,6 +581,9 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
     parser.add_argument("--rdns", action="store_true",
                         help="behaviours: look up reverse DNS of sources (off otherwise, "
                              "whatever [rdns] says)")
+    parser.add_argument("--follow", action="store_true",
+                        help="match (or rules match): keep running, matching new log lines "
+                             "as they arrive and applying rule-triggered local steps")
     parser.add_argument("--all", action="store_true", help="queue: include decided/expired items")
     parser.add_argument("--source-state", default=None, help="per-source state file "
                         "(default $WINNIE_SOURCE_STATE or <repo>/decoy/source_state.json)")
@@ -550,6 +597,12 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
             (["--force"] if args.force else [])
         if stray:
             parser.error("unrecognized arguments: " + " ".join(stray))
+    if args.command == "rules" and args.target == "match" and args.follow:
+        args.command, args.target = "match", None
+    if args.follow and (args.command != "match" or args.dry_run):
+        parser.error("--follow belongs to match (or rules match), without --dry-run")
+    if args.command == "match" and args.target is not None:
+        parser.error(f"unrecognized arguments: {args.target}")
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 
     cp, base, cfg_error = _load_config(args.config)
@@ -999,6 +1052,35 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
             return locked(_rules)
         return _rules()
 
+    if args.command == "match" and not args.follow:
+        # ``match`` alone is ``rules match``.
+        from agents import rulematch
+
+        try:
+            rule_settings = _rules_settings()
+        except rulematch.ConfigError as exc:
+            results["match"] = {"error": str(exc)[:200]}
+            return results
+
+        def _match_once() -> dict:
+            results["match"] = rulematch.command(rule_settings, "match", state, log_path,
+                                                 dry_run=args.dry_run)
+            return results
+
+        return _match_once() if args.dry_run else locked(_match_once)
+
+    if args.command == "match":
+        # The loop never takes the run lock (run-all holds it for an hour's work); it shares
+        # only the stage lock, and never builds a model client.
+        results["match"] = _match_loop(cp, state=state, reports=reports, data_dir=data_dir,
+                                       log_path=log_path, source_state=args.source_state,
+                                       rules_settings=_rules_settings,
+                                       respond_settings=_settings,
+                                       respond_enabled=str(respond_cfg.get(
+                                           "enabled", "true")).lower() in
+                                       ("1", "true", "yes", "on"))
+        return results
+
     if args.command == "tune" and (args.history or args.rollback is not None):
         from agents.tuner import history, rollback
 
@@ -1018,9 +1100,11 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
         try:
             scenario = _scenario(cp, data_dir, overlay)
             if scenario is not None and not args.dry_run:
+                from agents.respond import honeytokens_lock
                 from scenarios.loader import write_honeytokens
 
-                write_honeytokens(scenario, reports / "honeytokens.json")
+                with honeytokens_lock(reports):     # the match loop may plant a token now
+                    write_honeytokens(scenario, reports / "honeytokens.json")
         except Exception as exc:  # noqa: BLE001 - the other stages still run
             results["scenario_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
             log.error("scenario load failed: %s", results["scenario_error"])
@@ -1108,6 +1192,17 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
                 log.warning("rule matching failed this run; triage is not held for it, so "
                             "records written now may lack rule matches")
                 return None
+            if isinstance(stage_out, dict) and stage_out.get("status") == "busy":
+                # The match loop held the stage: while its heartbeat is fresh and not
+                # failing it keeps matching, so triage waits at the cursor as usual.
+                from agents.matchloop import read_heartbeat
+
+                hb = read_heartbeat(state)
+                if hb is None or hb.get("stale") or hb.get("failure_alarm"):
+                    log.warning("rule matching was skipped this run and no healthy match "
+                                "loop holds the stage; triage is not held for it, so records "
+                                "written now may lack rule matches")
+                    return None
             return rulematch.triage_bound(state, log_path, settings.max_pending)
 
         if args.command == "run-all":
@@ -1118,9 +1213,19 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
 
                 try:
                     settings = _rules_settings()
-                    if settings.enabled:
+                    if settings.enabled and args.dry_run:
                         results["rules"] = rulematch.run(settings, state, log_path,
-                                                         dry_run=args.dry_run)
+                                                         dry_run=True)
+                    elif settings.enabled:
+                        # The match loop takes the same lock for each turn: wait for its
+                        # turn to finish, a bounded time, then leave matching to it.
+                        with rulematch.stage_lock(state, settings.stage_lock_wait_s):
+                            results["rules"] = rulematch.run(settings, state, log_path)
+                except rulematch.StageBusy:
+                    busy = (f"another process held the match stage for "
+                            f"{settings.stage_lock_wait_s:g} s; matching skipped this run")
+                    results["rules"] = {"status": "busy", "note": busy}
+                    log.warning("rules: %s", busy)
                 except rulematch.ConfigError as exc:
                     failed = {"error": str(exc)[:200]}
                     results["rules"] = failed

@@ -1403,7 +1403,21 @@ class Api:
                               for (proto, reason, pool), n in limits.most_common()],
             "size_alarm": self._size_alarm(),
             "ship_failures": self._ship_failures(),
+            "match_loop": self._match_loop(now),
         }
+
+    def _match_loop(self, now: datetime.datetime) -> Optional[dict]:
+        """The match loop's heartbeat, whitelisted fields only; None when no loop has run
+        with this state directory."""
+        from agents.matchloop import read_heartbeat
+
+        hb = read_heartbeat(self.paths.state, now)
+        if hb is None:
+            return None
+        return {k: hb.get(k) for k in (
+            "state", "last_turn_at", "age_s", "stale", "failure_alarm",
+            "consecutive_failures", "last_error", "lag_bytes", "turns", "matches_total",
+            "actions_total", "stale_after_s")}
 
     def _ship_failures(self) -> list[dict]:
         path = self.paths.state / "ship_events.jsonl"

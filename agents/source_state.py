@@ -10,12 +10,17 @@ last ``keep_snapshots`` plus anything younger than ``keep_days``. The file
 lives next to the overlay (``$WINNIE_SOURCE_STATE``, default ``<repo>/decoy/source_state.json``);
 in containers that is the overlay volume, written by agents and read-only for front-ends.
 
-Front-ends use ``SourceStateView`` (mtime reload, expired entries ignored).
+Front-ends use ``SourceStateView`` (mtime reload, expired entries ignored). Writers (the
+hourly response run and the match loop) go through ``update``, which holds an exclusive lock
+(``<state dir>/source_state.lock``) from the read to the replace, so neither loses the
+other's change.
 """
 
 from __future__ import annotations
 
+import contextlib
 import datetime
+import fcntl
 import hashlib
 import ipaddress
 import json
@@ -260,12 +265,39 @@ def prune_snapshots(snaps: Path, keep_snapshots: int = DEFAULT_KEEP_SNAPSHOTS,
     return removed
 
 
+LOCK_FILE = "source_state.lock"
+
+
+@contextlib.contextmanager
+def update_lock(state_dir: os.PathLike | str):
+    """The exclusive lock every writer of the per-source state holds from its read to its
+    replace. The lock file is opened without following a link."""
+    state_dir = Path(state_dir)
+    state_dir.mkdir(parents=True, exist_ok=True)
+    fd = os.open(state_dir / LOCK_FILE, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0),
+                 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
 def update(path: os.PathLike | str, state_dir: os.PathLike | str,
            mutate: Callable[[SourceState], SourceState], now: Optional[datetime.datetime] = None,
            dry_run: bool = False, keep_snapshots: int = DEFAULT_KEEP_SNAPSHOTS,
            keep_days: float = DEFAULT_KEEP_DAYS) -> tuple[SourceState, Optional[int]]:
     """Apply ``mutate`` to the current state; snapshot, validate, prune, atomic replace.
-    Returns (new state, snapshot number or None when nothing changed / dry run)."""
+    Returns (new state, snapshot number or None when nothing changed / dry run). Holds
+    ``update_lock`` throughout, so two writers never interleave."""
+    if dry_run:
+        return _update(path, state_dir, mutate, now, True, keep_snapshots, keep_days)
+    with update_lock(state_dir):
+        return _update(path, state_dir, mutate, now, False, keep_snapshots, keep_days)
+
+
+def _update(path, state_dir, mutate, now, dry_run, keep_snapshots,
+            keep_days) -> tuple[SourceState, Optional[int]]:
     path, state_dir = Path(path), Path(state_dir)
     before_text = path.read_text(encoding="utf-8") if path.exists() else None
     current = load(path)

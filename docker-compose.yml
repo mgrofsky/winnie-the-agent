@@ -165,6 +165,32 @@ services:
       # [geoip] database files (optional, read only); the same directory as agents.
       # - ./geoip:/geoip:ro
 
+  # Match loop (python -m agents match --follow), off unless asked for:
+  #   docker compose --profile match-loop up -d match-loop
+  # Needs [rules] enabled. It matches new log lines against the rule sources as they arrive
+  # and applies a rule-triggered playbook's local steps to the per-source state; the hourly
+  # run in agents still writes records, calls the model and queues enforce requests. Same
+  # image and directories as agents; no network at all, no model key, no AWS settings and
+  # no connector secrets.
+  match-loop:
+    <<: *hardening
+    image: winnie-agents:local
+    profiles: ["match-loop"]
+    network_mode: none
+    environment:
+      WINNIE_DATA_DIR: /data
+      WINNIE_OVERLAY: /overlay/overlay.json
+      WINNIE_SOURCE_STATE: /overlay/source_state.json
+    command: ["python", "-m", "agents", "match", "--follow", "--config", "/config/config.ini",
+              "--log", "/data/ssh_log.log", "--data-dir", "/data",
+              "--reports-dir", "/agents/reports", "--state-dir", "/agents/state",
+              "--detections-dir", "/agents/detections"]
+    volumes:
+      - ./SSH/config.ini:/config/config.ini:ro
+      - frontend:/data:ro
+      - agentdata:/agents
+      - overlay:/overlay
+
   # One example sensor per scenario. Only the default stack above runs unless a profile
   # is chosen. Each needs its own host ports (or address) in a real deployment, and would
   # get its own frontend volume and agents service.

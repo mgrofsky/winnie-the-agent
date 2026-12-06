@@ -212,6 +212,26 @@ def test_overview_health(api, tree):
     assert h["ship_failures"] and all(set(e) == {"timestamp", "event", "error", "lines"}
                                       for e in h["ship_failures"])
     assert "private-prefix" not in json.dumps(h)
+    assert h["match_loop"] is None                      # no match loop ran here
+
+
+def test_overview_health_shows_the_match_loop(tmp_path):
+    from agents import matchloop
+
+    tree = ui_fixture.build_tree(tmp_path / "tree")
+    hb = {"version": 1, "pid": 4242, "started_at": tree.now.isoformat(), "state": "failing",
+          "last_turn_at": tree.now.isoformat(), "turns": 9, "failed_turns": 6,
+          "consecutive_failures": 6, "failure_alarm": True, "last_error": "OSError",
+          "lag_bytes": 512, "matches_total": 4, "actions_total": 2, "stale_after_s": 300,
+          "secret_extra": "not served"}
+    (tree.state / matchloop.HEARTBEAT_FILE).write_text(json.dumps(hb))
+    a = Api(tree.api_paths(), cache_seconds=0)
+    loop = a.get("/api/overview", {})[1]["health"]["match_loop"]
+    assert set(loop) == {"state", "last_turn_at", "age_s", "stale", "failure_alarm",
+                         "consecutive_failures", "last_error", "lag_bytes", "turns",
+                         "matches_total", "actions_total", "stale_after_s"}
+    assert (loop["state"], loop["failure_alarm"], loop["turns"]) == ("failing", True, 9)
+    assert "pid" not in loop and "not served" not in json.dumps(loop)
 
 
 def test_overview_never_names_configured_paths(tmp_path):

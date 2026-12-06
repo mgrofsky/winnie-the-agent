@@ -33,7 +33,8 @@ def test_volume_write_boundaries():
     agents = {src: mode for src, _d, mode in _mounts(services["agents"])}
     assert agents["frontend"] == "ro" and agents["agentdata"] == "rw" and agents["overlay"] == "rw"
     for name, svc in services.items():
-        if name in ("agents", "ui"):     # ui: see test_ui_console_is_read_only_and_loopback
+        # ui and match-loop: see their own tests below.
+        if name in ("agents", "ui", "match-loop"):
             continue
         mounts = {src: mode for src, _d, mode in _mounts(svc)}
         assert "agentdata" not in mounts, f"{name} must not see agent data"
@@ -191,8 +192,10 @@ def _override(name):
     return yaml.load((ROOT / name).read_text(), Loader=_OverrideLoader)
 
 
-# Three kinds of service: agents, the operator console (ui) and the front-ends (the rest).
-FRONTENDS = [name for name in _compose()["services"] if name not in ("agents", "ui")]
+# Four kinds of service: agents, the operator console (ui), the match loop and the
+# front-ends (the rest).
+FRONTENDS = [name for name in _compose()["services"]
+             if name not in ("agents", "ui", "match-loop")]
 
 
 def test_every_frontend_is_only_on_the_frontend_network():
@@ -269,6 +272,31 @@ def test_ui_actions_override_changes_only_the_agent_data_mode_and_the_command():
     # Compose merges volumes by target, so this replaces only the /agents mount.
     assert ui["volumes"] == ["agentdata:/agents"]
     assert {dst for _s, dst, _m in _mounts(ui)} <= {dst for _s, dst, _m in _mounts(base)}
+
+
+def test_the_match_loop_is_optional_offline_and_holds_no_secrets():
+    services = _compose()["services"]
+    loop = services["match-loop"]
+    assert loop.get("profiles") == ["match-loop"], "the loop must be off unless asked for"
+    assert loop.get("network_mode") == "none" and "ports" not in loop
+    assert loop["read_only"] is True and loop["user"] == "10001:10001"
+    assert loop["cap_drop"] == ["ALL"] and "no-new-privileges:true" in loop["security_opt"]
+    assert loop["image"] == services["agents"]["image"]
+    for key in loop.get("environment") or {}:
+        assert not key.startswith(("ANTHROPIC", "AWS_", "WINNIE_WEBHOOK")), key
+        assert not key.endswith(("_API_KEY", "_TOKEN")), key
+    for key in ("WINNIE_DATA_DIR", "WINNIE_OVERLAY", "WINNIE_SOURCE_STATE"):
+        assert loop["environment"][key] == services["agents"]["environment"][key]
+    # The agents' directories, with the same modes: it writes agent state and the
+    # per-source state, and only reads the front-end data and the config.
+    assert {src: mode for src, _d, mode in _mounts(loop)} == \
+        {src: mode for src, _d, mode in _mounts(services["agents"])}
+    cmd = loop["command"]
+    assert cmd[:5] == ["python", "-m", "agents", "match", "--follow"]
+    run_all = services["agents"]["command"][-1]
+    for flag in ("--config", "--log", "--data-dir", "--reports-dir", "--state-dir",
+                 "--detections-dir"):
+        assert f"{flag} {cmd[cmd.index(flag) + 1]}" in run_all, flag
 
 
 def test_ui_overrides_keep_it_on_loopback():

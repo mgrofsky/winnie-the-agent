@@ -289,6 +289,10 @@ class EngineState:
         self.suppressed = ints("suppressed")            # connector -> dropped, not yet reported
         raw_last = notify.get("last_notice") if isinstance(notify.get("last_notice"), dict) else {}
         self.last_notice: dict[str, str] = {str(k): str(v) for k, v in raw_last.items()}
+        # The last run's proxy finding; the match loop refuses per-source actions while it
+        # stands, as this run does.
+        proxy = data.get("proxy")
+        self.proxy: Optional[dict] = proxy if isinstance(proxy, dict) else None
 
     def roll(self, now: datetime.datetime) -> None:
         today = now.date().isoformat()
@@ -305,7 +309,8 @@ class EngineState:
                                  "day": self.day, "counts": self.counts,
                                  "notify": {"sent": self.sent, "by_playbook": self.by_playbook,
                                             "suppressed": self.suppressed,
-                                            "last_notice": self.last_notice}})
+                                            "last_notice": self.last_notice},
+                                 "proxy": self.proxy})
 
 
 def _connector_cap(connectors, name: str, settings: RespondSettings) -> int:
@@ -1047,9 +1052,31 @@ def reject(aid: str, state_dir: os.PathLike | str, by: Optional[str] = None,
 
 # ---- per-source token registry ----------------------------------------------------------
 
+@contextlib.contextmanager
+def honeytokens_lock(reports_dir: Path):
+    """The lock every writer of ``honeytokens.json`` holds (the response run, the match loop
+    and the scenario's token list), so none loses another's tokens. Opened without
+    following a link."""
+    reports_dir = Path(reports_dir)
+    reports_dir.mkdir(parents=True, exist_ok=True)
+    fd = os.open(reports_dir / ".honeytokens.lock",
+                 os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
 def register_source_tokens(reports_dir: Path, state: SourceState, seed: str) -> None:
     """Add every planted per-source token to the honeytoken registry so triage attributes
-    reuse to the exact source it was given to."""
+    reuse to the exact source it was given to. The response run and the match loop both
+    call this, under ``honeytokens_lock``."""
+    with honeytokens_lock(reports_dir):
+        _register_source_tokens(reports_dir, state, seed)
+
+
+def _register_source_tokens(reports_dir: Path, state: SourceState, seed: str) -> None:
     path = reports_dir / "honeytokens.json"
     reg = _read_json(path, {})
     # Keep every token planted before (even if its entry expired): reuse later is still
@@ -1218,6 +1245,8 @@ class _Run:
     sensor: str = ""
     runs: list = dataclasses.field(default_factory=list)
     local_ops: list = dataclasses.field(default_factory=list)  # (step, record, playbook)
+    # (source key, playbook) -> when the match loop last applied its local steps.
+    loop_notes: dict = dataclasses.field(default_factory=dict)
 
 
 def run_respond(reports_dir: os.PathLike | str, state_dir: os.PathLike | str,
@@ -1245,6 +1274,9 @@ def run_respond(reports_dir: os.PathLike | str, state_dir: os.PathLike | str,
 
     window = _records_in_window(run.reports_dir, run.now, settings.lookback_hours)
     run.proxy = _proxy_check(window, settings)
+    if not dry_run:
+        run.st.proxy = {"at": _iso(run.now), **run.proxy} if run.proxy is not None else None
+    run.loop_notes = _loop_notes(run.state_dir, run.now, settings.lookback_hours)
     for record in window:
         if record.id not in run.st.processed:
             _respond_to_record(run, record, playbooks, networks)
@@ -1258,6 +1290,22 @@ def run_respond(reports_dir: os.PathLike | str, state_dir: os.PathLike | str,
             "proxy_suspected": run.proxy, "suppressed_notices": notices,
             "suppressed_pending": {k: v for k, v in run.st.suppressed.items() if v},
             "retention": retention, "size_alarm": alarm}
+
+
+def _loop_notes(state_dir: Path, now: datetime.datetime, lookback_hours: float) -> dict:
+    """What the match loop applied within the lookback, by (source key, playbook): the
+    response record of a playbook the loop already started says when. Never raises."""
+    from agents.matchloop import read_notes
+
+    since = now - datetime.timedelta(hours=lookback_hours)
+    out: dict = {}
+    for note in read_notes(state_dir):
+        try:
+            if _parse(note["at"]) >= since:
+                out[(note["source"], note["playbook"])] = note["at"]
+        except (KeyError, TypeError, ValueError):
+            continue
+    return out
 
 
 def _records_in_window(reports_dir: Path, now: datetime.datetime,
@@ -1327,6 +1375,8 @@ def _run_playbook(run: _Run, pb: Playbook, record: TriageRecord, facts, key: str
     now = run.now
     result = {"timestamp": _iso(now), "playbook": pb.name, "dry_run": run.dry_run,
               "trigger": _trigger(record, key, pb), "summary": summary, "steps": steps_out}
+    if (key, pb.name) in run.loop_notes:
+        result["loop_applied_at"] = run.loop_notes[(key, pb.name)]
     run.runs.append(result)
     if not run.dry_run:
         run.st.cooldowns[ck] = _iso(now)

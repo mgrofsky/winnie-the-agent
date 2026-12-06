@@ -19,6 +19,8 @@ halves share files, never a network connection.
 | Budgets | `agents/budget.py` | Spend and concurrency limits for every model call, shared by the SSH and listener processes. |
 | Triage | `agents/triage.py`, `agents/sessions.py` | Turns the log into one validated record per SSH session or trap campaign; writes the daily digest. |
 | Response | `agents/respond.py`, `agents/playbooks.py`, `agents/source_state.py`, `agents/connectors/` | Runs playbooks on new records. See [playbooks.md](playbooks.md). |
+| Rule matching | `agents/rulematch.py`, `agents/sigmamatch.py`, `agents/normevent.py` | Matches the operator's Sigma rules against this sensor's normalized events; `run-all` runs it before triage. See [operations.md](operations.md#rule-matching). |
+| Match loop | `agents/matchloop.py` | `python -m agents match --follow`: runs the match stage as lines arrive and applies rule-triggered playbooks' local steps to the per-source state within seconds; the hourly run does the rest. See [operations.md](operations.md#the-match-loop). |
 | Tuner | `agents/tuner.py` | Adjusts fake accounts, SIP extensions, lures and login thresholds in the overlay. |
 | Detect | `agents/detect.py` | Writes Sigma rule drafts and blocklist candidates to `detections/pending/`. |
 | Event export | `agents/ship.py` | Copies new event log lines to S3 as JSON lines for a SIEM (`[connector.s3_events]`, off by default). See [operations.md](operations.md#event-export-to-s3). |
@@ -590,6 +592,24 @@ line read, so an item the bound splits is not written early. A record is written
 this, and not a later rewrite, is what keeps every match on its record. The stage's first
 call starts at triage's cursor; a run whose stage failed does not hold triage. Since
 rotation needs triage's cursor at the end of the log, it also waits for matching.
+
+The match loop (`agents/matchloop.py`, `python -m agents match --follow`) runs the same
+stage in its own long-running process. Each turn holds the stage lock
+(`<state dir>/rulematch.lock`, also taken by `run-all` and `rules match` around the stage),
+calls `rulematch.run`, then reads the rows stored since its checkpoint (the store's
+`added` time and row key, `MatchReader.added_after`) and decides each against the enabled
+playbooks with a rule trigger that `playbooks.loop_decidable` accepts. The local steps it
+applies go through `respond._apply_local` in one `source_state.update`, which holds
+`<state dir>/source_state.lock` from read to replace, as the response run's update does.
+Write order per turn: stage (store, correlation state, queue, cursor), per-source state,
+ledger and checkpoint (`matchloop_actions.json`), notes for the hourly run
+(`matchloop_notes.json`), heartbeat (`matchloop_heartbeat.json`), all mode 0600 and
+written by rename. A stop before the ledger is saved applies the same steps again at the
+next turn, which leaves the same per-source state. Lock order is the run lock, then the
+stage lock, then the per-source state lock; the loop never takes the run lock.
+`run-all` waits `[rules] stage_lock_wait_s` for the stage lock and otherwise skips the stage
+(`"status": "busy"`); triage then stays held while the loop's heartbeat is fresh and not
+failing.
 
 Correlation rules (`event_count`, `value_count`, `temporal`, `temporal_ordered`) are
 evaluated by Winnie's own code over state per source (an IPv4 address, an IPv4-mapped

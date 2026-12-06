@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime
+import fcntl
 import hashlib
 import ipaddress
 import json
@@ -90,6 +91,43 @@ class ConfigError(ValueError):
     pass
 
 
+# ---- the stage lock --------------------------------------------------------------------------
+
+STAGE_LOCK_FILE = "rulematch.lock"
+DEFAULT_STAGE_LOCK_WAIT = 30.0
+
+
+class StageBusy(RuntimeError):
+    """Another process (the match loop, ``run-all`` or ``rules match``) is running the stage."""
+
+
+@contextlib.contextmanager
+def stage_lock(state_dir, wait_s: float = 0.0, *, clock=time.monotonic, sleep=time.sleep):
+    """Exclusive lock over the match stage (``<state dir>/rulematch.lock``, opened without
+    following a link), held by the match loop for each turn and by ``run-all`` and
+    ``rules match`` around their stage. Waits up to ``wait_s`` seconds, then raises
+    ``StageBusy``."""
+    state_dir = Path(state_dir)
+    state_dir.mkdir(parents=True, exist_ok=True)
+    fd = os.open(state_dir / STAGE_LOCK_FILE,
+                 os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        deadline = clock() + max(0.0, wait_s)
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                left = deadline - clock()
+                if left <= 0:
+                    raise StageBusy("the rule match stage is running in another process "
+                                    "(the match loop, run-all or rules match)") from None
+                sleep(min(0.25, left))
+        yield
+    finally:
+        os.close(fd)
+
+
 @dataclass(frozen=True)
 class RulesSettings:
     """``[rules]``. ``feeds`` is the ``[feeds]`` settings the rule sources come from."""
@@ -105,6 +143,8 @@ class RulesSettings:
     max_run_seconds: float = DEFAULT_MAX_RUN_SECONDS
     # Events cut short by the time bound, queued to be finished at the next call.
     max_pending: int = DEFAULT_MAX_PENDING
+    # How long run-all and rules match wait for the stage lock the match loop holds.
+    stage_lock_wait_s: float = DEFAULT_STAGE_LOCK_WAIT
 
     @classmethod
     def from_config(cls, config, state_dir, detections_dir) -> "RulesSettings":
@@ -178,7 +218,9 @@ class RulesSettings:
                    retention_days=max(0.0, retention), limits=limits,
                    max_run_seconds=num("max_run_seconds", DEFAULT_MAX_RUN_SECONDS, 1, 86_400,
                                        float),
-                   max_pending=num("max_pending", DEFAULT_MAX_PENDING, 1, 100_000))
+                   max_pending=num("max_pending", DEFAULT_MAX_PENDING, 1, 100_000),
+                   stage_lock_wait_s=num("stage_lock_wait_s", DEFAULT_STAGE_LOCK_WAIT, 0, 600,
+                                         float))
 
 
 # ---- the store -----------------------------------------------------------------------------
@@ -196,6 +238,7 @@ CREATE INDEX IF NOT EXISTS matches_by_session ON matches (session);
 CREATE INDEX IF NOT EXISTS matches_by_source ON matches (src_ip, ts);
 CREATE INDEX IF NOT EXISTS matches_by_network ON matches (src_net, ts);
 CREATE INDEX IF NOT EXISTS matches_by_time ON matches (ts);
+CREATE INDEX IF NOT EXISTS matches_by_added ON matches (added, key);
 """
 _COLUMNS = ("source_id", "rule_id", "title", "author", "level", "techniques", "format",
             "kind", "time", "protocol", "session", "src_ip")
@@ -410,6 +453,23 @@ class MatchReader:
             m = _match_from_row(row[:len(_COLUMNS)])
             if m is not None:
                 out.append(m)
+        return out
+
+    def added_after(self, added: float, key: str, limit: int) -> list[dict]:
+        """Matches stored after the position (``added``, ``key``), in the order they were
+        stored, at most ``limit``: each a match dict with its row ``key`` and ``added``
+        time, for the match loop's checkpoint."""
+        cols = ", ".join(_COLUMNS)
+        out = []
+        for row in self._query(
+                f"SELECT {cols}, key, added FROM matches WHERE added > ? OR "  # noqa: S608 - placeholders only
+                "(added = ? AND key > ?) ORDER BY added, key LIMIT ?",
+                (added, added, key, limit)):
+            m = _match_from_row(row[:len(_COLUMNS)])
+            if m is not None and isinstance(row[-1], (int, float)) and isinstance(row[-2], str):
+                out.append({**m, "key": row[-2], "added": float(row[-1])})
+            elif isinstance(row[-1], (int, float)) and isinstance(row[-2], str):
+                out.append({"key": row[-2], "added": float(row[-1]), "kind": "invalid"})
         return out
 
     def counts_since(self, cutoff: float) -> dict[str, int]:
@@ -778,10 +838,13 @@ def status(settings: RulesSettings, state_dir, log_path, *, rules=None,
         log_end = _log_end(log_path)
         if log_end is not None:
             lag = max(0, log_end - cursor.start_offset(log_path))
+    from agents.matchloop import read_heartbeat
+
     return {"enabled": settings.enabled, "feeds_enabled": bool(
         getattr(settings.feeds, "enabled", False)), "sources": sources, "lag_bytes": lag,
         "rules": rules.rule_count, "correlations": rules.correlation_count,
-        "incomplete_last_day": incomplete, "pending": len(pending)}
+        "incomplete_last_day": incomplete, "pending": len(pending),
+        "loop": read_heartbeat(state_dir, now)}
 
 
 def status_text(out: dict) -> str:
@@ -794,6 +857,9 @@ def status_text(out: dict) -> str:
              " bytes",
              f"matching not finished: {out.get('incomplete_last_day', 0)} events in the last "
              f"day, {out.get('pending', 0)} waiting to be tried again"]
+    from agents.matchloop import heartbeat_text
+
+    lines.append(heartbeat_text(out.get("loop")))
     for s in out.get("sources", []):
         left = Counter(s.get("left_out") or {})
         lines.append(
@@ -816,7 +882,12 @@ def command(settings: RulesSettings, target: Optional[str], state_dir, log_path,
         if not settings.enabled:
             return {"status": "disabled", "note": "[rules] enabled is off"}
         try:
-            return run(settings, state_dir, log_path, dry_run=dry_run)
+            if dry_run:
+                return run(settings, state_dir, log_path, dry_run=True)
+            with stage_lock(state_dir, settings.stage_lock_wait_s):
+                return run(settings, state_dir, log_path)
+        except StageBusy as exc:
+            return {"error": str(exc)}
         except Exception as exc:  # noqa: BLE001 - the type only; messages may quote a rule
             return {"error": f"rule matching failed ({type(exc).__name__})"}
     if target == "status":

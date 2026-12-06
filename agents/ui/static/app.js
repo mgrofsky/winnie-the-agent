@@ -1313,6 +1313,24 @@
         "; newest ", timeNode(f.timestamp), ": " + str(f.event) + " " + str(f.error) +
         (typeof f.lines === "number" ? " (" + plural(f.lines, "line", "lines") + ")" : "") + "."]]);
     }
+
+    // Shown only where a match loop has run (python -m agents match --follow).
+    const loop = h.match_loop;
+    if (loop && typeof loop === "object") {
+      const counts = plural(loop.turns || 0, "turn", "turns") + ", " +
+        plural(loop.actions_total || 0, "action", "actions") + ", lag " + bytes(loop.lag_bytes || 0);
+      if (loop.state === "stopped") {
+        rows.push(["Match loop", "warn", ["Stopped; last turn ", timeNode(loop.last_turn_at), ". " + counts + "."]]);
+      } else if (loop.failure_alarm) {
+        rows.push(["Match loop", "bad", plural(loop.consecutive_failures || 0, "turn", "turns") +
+          " failed in a row (" + str(loop.last_error) + "). " + counts + "."]);
+      } else if (loop.stale) {
+        rows.push(["Match loop", "bad", ["No turn since ", timeNode(loop.last_turn_at),
+          ". The loop may have stopped. " + counts + "."]]);
+      } else {
+        rows.push(["Match loop", "ok", ["Last turn ", timeNode(loop.last_turn_at), ". " + counts + "."]]);
+      }
+    }
     return rows;
   }
 

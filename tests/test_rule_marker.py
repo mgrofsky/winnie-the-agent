@@ -100,3 +100,72 @@ def test_a_marker_in_a_rule_never_leaves_the_matcher(tmp_path, caplog, capfd):
     assert MARKER not in caplog.text
     out, err = capfd.readouterr()
     assert MARKER not in out + err
+
+
+def test_a_marker_never_reaches_the_loop_the_queue_or_the_console(tmp_path, caplog, capfd,
+                                                                  public_test_net):
+    """The match loop's per-source state, heartbeat, notes and ledger, the approval queue
+    item with its rule evidence, the logs and the console's queue and health answers."""
+    import datetime
+
+    from agents import matchloop
+    from agents.playbooks import load_playbooks
+    from agents.respond import RespondSettings, list_queue, run_respond
+
+    caplog.set_level(logging.DEBUG)
+    tree = ui_fixture.build_tree(tmp_path / "tree")
+    doc = {"title": "Redis dump directory changed", "id": str(uuid.uuid4()),
+           "name": "loop-" + MARKER, "author": "Example Author", "level": "high",
+           "logsource": {"product": "redis"},
+           "detection": {"keywords": ["CONFIG SET dir"], "filter": {"command|contains": MARKER},
+                         "condition": "keywords and not filter"}}
+    rules = sigmamatch.SigmaRules([sigmamatch.compile_rules("marker-test", [doc])])
+    rules.status = [{"source_id": "marker-test", "stale": False, "fetched_at": None,
+                     "last_error": False}]
+    books = tmp_path / "playbooks"
+    books.mkdir()
+    (books / "rule_block.toml").write_text(
+        'name = "rule_block"\n[when]\nrule_level_at_least = "high"\n'
+        '[[steps]]\naction = "tarpit"\ndelay_ms = 1500\n'
+        '[[steps]]\naction = "export_blocklist"\n[steps.only_if]\n'
+        'signals = ["redis_takeover"]\n', encoding="utf-8")
+    log = write_log(tmp_path / "events.jsonl", [
+        trap_event("redis", "auth_attempt", "198.51.100.34", "r1", minutes=0,
+                   username="default", password="redis", success=True),
+        trap_event("redis", "command", "198.51.100.34", "r1", minutes=0.1,
+                   data={"input": "CONFIG SET dir /root/.ssh", "high_signal": True,
+                         "signal": "redis_takeover"})])
+    state = tree.state
+    loop = matchloop.MatchLoop(RulesSettings(enabled=True), matchloop.LoopSettings(), state,
+                               log, source_state_file=tree.source_state,
+                               reports_dir=tree.reports, playbooks_dir=books,
+                               respond_settings=RespondSettings(), seed="c" * 64,
+                               load_rules=lambda _n: rules, now=lambda: LATER)
+    loop.turn()
+    outputs: list = [loop.hb, matchloop.read_heartbeat(state, LATER),
+                     matchloop.read_notes(state)]
+    assert outputs[2] and outputs[2][0]["playbook"] == "rule_block"     # not vacuous
+    reader = MatchReader(rulematch.store_path(state))
+    later = LATER + datetime.timedelta(minutes=30)
+    run_triage(log, tree.reports, None, now=later, state_dir=state, rule_matches=reader)
+    pbs, errors = load_playbooks(books)
+    assert errors == []
+    outputs.append(run_respond(tree.reports, state, tmp_path / "det", tree.source_state,
+                               playbooks=pbs, seed="c" * 64, now=later, queue_enforce=True))
+    queue = list_queue(state, now=later)
+    item = next(i for i in queue if i["playbook"] == "rule_block")
+    assert item["evidence"]["rule_matches"][0]["title"] == "Redis dump directory changed"
+    outputs.append(queue)
+    api = Api(tree.api_paths(), cache_seconds=0)
+    for path, query in (("/api/queue", {}), ("/api/overview", {})):
+        code, body = api.get(path, query)
+        assert code == 200, path
+        outputs.append(body)
+    text = json.dumps(outputs, default=str)
+    assert "Redis dump directory changed" in text
+    assert MARKER not in text
+    for p in _every_file(state, tree.root, tmp_path / "det"):
+        assert MARKER.encode() not in p.read_bytes(), p
+    assert MARKER not in caplog.text
+    out, err = capfd.readouterr()
+    assert MARKER not in out + err

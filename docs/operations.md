@@ -1948,6 +1948,9 @@ The triage result says how many bytes wait (`held_bytes`); the stage's `lag_byte
 - A run whose match stage fails (a store error, a broken rule set) does not hold triage:
   triage reads on and logs a warning, and records written in that run may lack matches. A
   broken stage never stops triage.
+- A run that skipped matching because the match loop held the stage keeps triage held while
+  the loop's heartbeat is fresh and not failing; otherwise triage reads on with a warning
+  ([The match loop](#the-match-loop)).
 - `triage --dry-run` and `run-all --dry-run` are not held.
 - Run `triage` alone only alongside the stage (`run-all`, or `rules match` before it):
   without it triage waits.
@@ -2105,13 +2108,15 @@ before any rule can reach its count (`events_evicted` in the stage's result show
 python -m agents rules match            # match the new log lines, store the matches
 python -m agents rules match --dry-run  # match, store nothing, leave the cursor
 python -m agents rules status           # per source: loaded, not applicable, left out, matches
+python -m agents match --follow         # the match loop (see The match loop)
 ```
 
 `rules status` lists, per rule source, the rules and correlation rules loaded, the rules
 not applicable, the rules left out by reason, the matches of the last day, whether the
 source is stale or was loaded only in part; and the stage's lag behind the log in bytes, the
 events whose matching did not finish in the last day and the events waiting to be tried
-again. No rule text, pattern or matched value is printed, logged or stored.
+again, and the match loop's heartbeat. No rule text, pattern or matched value is printed,
+logged or stored.
 
 The stage keeps its place in `<state-dir>/rulematch_cursor.json`, the same kind of cursor the
 triage and export readers use, so a rotated, truncated or rewritten log is read again from
@@ -2150,6 +2155,116 @@ Known limits:
   `rule matching did not finish, N events`.
 - Rule authors are credited wherever a rule's title is shown, as the Detection Rule License
   that SigmaHQ's rules carry asks.
+
+### Playbook rule triggers
+
+A playbook's `[when]` (or a step's `only_if`) can ask for a rule match: by rule id
+(`rule_ids`), rule source (`rule_sources`), lowest level (`rule_level_at_least`), ATT&CK
+technique (`rule_techniques`, where `T1059` also takes its sub-techniques) and kind
+(`rule_kinds`: `event`, `correlation` or both). One match on the record must meet all of
+them. An incomplete match (matching did not finish) and a feed match never meet a rule
+trigger. `python -m agents playbooks --validate` checks the fields. The shipped
+`rule_match_high` playbook asks for a match of level high or above; it does nothing until
+rule matching is on and a rule source is loaded. See
+[Playbooks: rule match triggers](playbooks.md#rule-match-triggers) for the fields and an
+example.
+
+The safety model is the same as for every playbook: local steps (tarpit, budget mode,
+planted token, tag, fuller capture) apply inside the honeypot; an enforce step (a block, a
+detection to publish, a ticket) becomes a request in the approval queue and needs another
+condition than the rule match. The request names the matching rules by title, author, level
+and techniques, never their text.
+
+### The match loop
+
+`run-all` runs once an hour. The match loop runs beside it and matches new lines as they
+arrive, so a rule-triggered playbook can slow a source down while it is still connected:
+
+```sh
+python -m agents match --follow    # or: python -m agents rules match --follow
+python -m agents match             # one call, the same as rules match
+```
+
+With Docker, the `match-loop` profile runs it in its own container, using the agents' image
+and directories:
+
+```sh
+docker compose --profile match-loop up -d match-loop
+docker compose logs match-loop
+```
+
+That container has no network (`network_mode: none`), no model key, no AWS settings and no
+connector secrets. It runs read-only as the agents' user with every capability dropped and
+`no-new-privileges`, and writes only the agents' data volume and the per-source state.
+
+**What a turn does.** Each turn runs the match stage on the lines since its cursor, reads
+the matches stored since the loop's own checkpoint, and for each one that meets a
+playbook's rule trigger applies that playbook's local steps to the per-source state the
+front-ends read. A turn may do this and nothing else:
+
+- Only a playbook whose `[when]` sets a rule condition and otherwise only `protocols`, and
+  only the local steps whose `only_if` is empty or uses the same conditions. A playbook or
+  step that needs a judgement, a signal or another record field waits for the hourly run.
+- Never a notify, enrich or enforce step, never a model call, never a network request.
+- The response engine's source gates hold: nothing for a non-global address or one in
+  `[respond] never_act_on`, nothing while the last response run suspected a proxy, nothing
+  for a source seen over SIP (its address may come over UDP, which only triage checks), and
+  nothing at all while `[respond] enabled` is off. `plant_token` needs the sensor seed.
+- One (source, rule, playbook) is applied once per `loop_action_ttl_hours` (24 by default),
+  and a playbook at most `max_runs_per_day` times a day.
+
+The loop leaves a note for each playbook it applied (`<state-dir>/matchloop_notes.json`,
+kept 7 days). The hourly run still writes the record with its rule matches, runs every
+playbook as usual and queues any enforce request for a person; its result marks a run whose
+local steps the loop applied first (`loop_applied_at`). Applying a local step twice leaves
+the same per-source state.
+
+**When it runs a turn.** The loop checks the event log's size and inode every second and
+runs a turn when the log changed and at least `follow_interval_s` (5 s by default) has
+passed since the last turn, or at once while work is left over. With nothing new it still
+runs a turn after an idle wait that doubles from `follow_interval_s` up to
+`follow_max_idle_s` (60 s), so the heartbeat stays fresh. A turn reads at most
+`loop_max_matches_per_turn` matches and applies at most `loop_max_actions_per_turn`
+playbooks, within the stage's own bounds; the rest waits for the next turn.
+
+**One at a time.** One loop runs per state directory (`<state-dir>/matchloop.lock`): a
+second one exits with "another match loop holds ...". The loop never takes the run lock
+`run-all` holds. Each turn holds the stage lock (`<state-dir>/rulematch.lock`) that
+`run-all` and `rules match` also take around the stage. `run-all` waits up to
+`[rules] stage_lock_wait_s` (30 s) for a turn to finish; past that it skips matching for
+that run, logs a warning, and reports `"status": "busy"` for the stage. Triage then stays
+held at the stage's cursor while the loop's heartbeat is fresh and not failing, and reads
+on with a warning when it is not.
+
+**Restarts.** The stage keeps its cursor; the loop keeps a checkpoint in the order matches
+were stored and a ledger of what it applied (`<state-dir>/matchloop_actions.json`). After a
+stop it carries on from the checkpoint and applies nothing twice. The first start begins at
+the matches stored from then on: earlier matches belong to records the hourly run handles.
+
+**Errors.** A failed turn is logged by its error type only, counted, and tried again after a
+back-off that doubles from `follow_interval_s` up to `follow_max_idle_s`. The loop does not
+stop on errors. After `loop_failure_alarm` (5) failed turns in a row the heartbeat says so.
+
+**Stopping.** SIGTERM or SIGINT (`docker compose stop`, Ctrl-C) lets the current turn
+finish; the loop then writes a `stopped` heartbeat and exits.
+
+**Heartbeat.** `<state-dir>/matchloop_heartbeat.json` (owner only) holds the last turn's
+time, the stage's lag in bytes, counts of turns, matches and actions, the last error's type
+and the failures in a row. `rules status` prints it, and the console's Overview shows a
+"Match loop" check wherever a loop has run. It is flagged stale when no turn ran for longer
+than twice `follow_max_idle_s` plus `max_run_seconds` plus 30 s, and failing after
+`loop_failure_alarm` failures in a row.
+
+```ini
+[rules]
+#follow_interval_s = 5
+#follow_max_idle_s = 60
+#loop_max_matches_per_turn = 1000
+#loop_max_actions_per_turn = 100
+#loop_action_ttl_hours = 24
+#loop_failure_alarm = 5
+#stage_lock_wait_s = 30
+```
 
 ## MalwareBazaar lookups
 

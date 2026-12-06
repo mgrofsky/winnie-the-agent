@@ -504,6 +504,21 @@ authentication only and are never rendered into a prompt.
     indicator matches is refused at load. The request names the rule's labels (title,
     author, level, ATT&CK ids), never its text. A match whose matching did not finish meets
     no trigger.
+  - *The match loop applies local steps only.* `python -m agents match --follow` (the
+    optional `match-loop` compose service) runs the match stage as lines arrive and, for a
+    match that meets a playbook's rule trigger, applies that playbook's local steps to the
+    per-source state: the same changes a response run may make on its own. It runs only
+    playbooks and steps whose conditions it can decide from the match (rule conditions and
+    `protocols`), never a notify, enrich or enforce step, never a model call or a network
+    request; its container has no network and holds no model key, AWS setting or connector
+    secret. The response engine's gates hold: no non-global or `never_act_on` source, no
+    action while the last response run suspected a proxy, none for a SIP source (whose
+    address may come over UDP and is checked only by triage), nothing while `[respond]` is
+    off, and one (source, rule, playbook) at most once a day. Its heartbeat, notes and
+    ledger hold rule ids, source ids and counts, never rule text. It takes its own instance
+    lock and the stage lock, never the run lock; every writer of the per-source state and
+    the honeytoken registry holds that file's lock, so the loop and the hourly run never
+    lose each other's changes.
   - *Detection drafts.* The detect agent checks each Sigma rule it drafts with the same
     matcher against the events it was drafted from; a draft that matches none of them is not
     written. Drafts still need human approval.

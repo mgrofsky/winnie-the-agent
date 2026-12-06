@@ -144,6 +144,16 @@ action = "export_blocklist"
 judgement_at_least = "MALICIOUS"
 ```
 
+**Within seconds, with the match loop.** The match loop (`python -m agents match --follow`,
+see [operations.md](operations.md#the-match-loop)) applies a rule-triggered playbook's local
+steps as soon as the match is stored, before the hourly run writes the record. It runs a
+playbook only when its `[when]` uses rule conditions and otherwise only `protocols`, and
+only the local steps whose `only_if` uses the same conditions. In the example above the loop
+applies the tarpit and the tag; the block request waits for the hourly run, where triage's
+judgement decides it and a person approves it. The loop applies one (source, rule,
+playbook) once per day, counts toward `max_runs_per_day`, and leaves a note the hourly run
+shows as `loop_applied_at` on the playbook's run.
+
 ## Actions and tiers
 
 Every action's tier is fixed in code (`ACTION_TIERS` in `agents/playbooks.py`). A playbook
