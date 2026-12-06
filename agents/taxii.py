@@ -41,6 +41,7 @@ MAX_MAX_OBJECTS = 1_000_000
 PAGE_LIMIT = 1000                       # objects asked for per page
 MAX_NEXT_LEN = 1024
 MAX_DEPTH = 64                          # JSON nesting in one page
+MAX_OBJECT_BYTES = 1024 * 1024          # one object, as compact JSON
 PART_BYTES = 4 * 1024 * 1024            # one stored bundle file (below the STIX file cap)
 STATE_KEY = "x_winnie_taxii"
 
@@ -175,6 +176,7 @@ def fetch(feed, settings, *, transport, resolver, previous=(), now: datetime.dat
     watermark = None if full else added_last
     started = clock()
     spent = 0
+    inflated = 0
     token: Optional[str] = None
     while True:
         if out.pages >= max_pages:
@@ -202,9 +204,14 @@ def fetch(feed, settings, *, transport, resolver, previous=(), now: datetime.dat
             raise feeds.FeedFetchError(f"the download is larger than {max_bytes} bytes")
         encoding = got.get("content-encoding", "").strip().lower()
         if encoding in ("gzip", "x-gzip"):
-            body = feeds.gunzip(body, max_bytes)
+            # The decompressed bound covers every page of the fetch together.
+            body = feeds.gunzip(body, max_bytes - inflated)
         elif encoding not in ("", "identity"):
             raise feeds.FeedFetchError("the answer uses an encoding other than gzip")
+        inflated += len(body)
+        if inflated > max_bytes:
+            raise feeds.FeedFetchError(
+                f"the download is larger than {max_bytes} bytes once decompressed")
         media = got.get("content-type", "").split(";", 1)[0].strip().lower()
         if media != "application/taxii+json":
             raise feeds.FeedFetchError("the answer is not application/taxii+json")
@@ -224,6 +231,10 @@ def fetch(feed, settings, *, transport, resolver, previous=(), now: datetime.dat
                     and _OBJECT_ID_RE.fullmatch(obj["id"])):
                 out.dropped += 1
                 continue
+            if len(json.dumps(obj, separators=(",", ":"))) > MAX_OBJECT_BYTES:
+                raise feeds.FeedFetchError(f"an object of the collection is larger than "
+                                           f"{MAX_OBJECT_BYTES} bytes; the last good copy "
+                                           "is kept")
             out.added += 1
             had = got_objects.get(obj["id"])
             if had is None or _newer(obj, had):

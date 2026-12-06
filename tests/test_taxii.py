@@ -206,6 +206,37 @@ def test_pages_objects_and_bytes_are_bounded(tmp_path):
     assert t.calls[1]["max_bytes"] < t.calls[0]["max_bytes"]
 
 
+def _gzipped(objects, **kw):
+    import gzip
+
+    status, hdrs, body = page(objects, **kw)
+    return status, {**hdrs, "Content-Encoding": "gzip"}, gzip.compress(body)
+
+
+def test_the_decompressed_size_is_bounded_over_the_whole_fetch(tmp_path):
+    s = settings(tmp_path, max_bytes=4096)
+    fetch(s, FakeTransport(page([ind(1)])))
+    before = rulestore.source_info(s.rules_root, "rules-src", NOW).digest
+    padded = [dict(ind(i), description="x" * 2500) for i in (2, 3)]
+    # Each page is small sent and under the cap once decompressed; together they are over.
+    t = FakeTransport(_gzipped(padded[:1], more=True, nxt="n"), _gzipped(padded[1:]))
+    later = NOW + datetime.timedelta(hours=1)
+    r = fetch(s, t, now=later, force=True)["feeds"]["rules-src"]
+    assert r["status"] == "error" and "once decompressed" in r["error"], r
+    assert rulestore.source_info(s.rules_root, "rules-src", later).digest == before
+
+
+def test_one_object_is_bounded(tmp_path):
+    s = settings(tmp_path)
+    fetch(s, FakeTransport(page([ind(1)])))
+    before = rulestore.source_info(s.rules_root, "rules-src", NOW).digest
+    huge = dict(ind(2), description="x" * (taxii.MAX_OBJECT_BYTES + 1))
+    later = NOW + datetime.timedelta(hours=1)
+    r = fetch(s, FakeTransport(page([huge])), now=later, force=True)["feeds"]["rules-src"]
+    assert r["status"] == "error" and "an object of the collection is larger" in r["error"], r
+    assert rulestore.source_info(s.rules_root, "rules-src", later).digest == before
+
+
 def test_objects_without_a_type_or_id_are_dropped(tmp_path):
     s = settings(tmp_path)
     t = FakeTransport(page([ind(1), {"type": "indicator"}, {"id": "x"}, None, 5,
