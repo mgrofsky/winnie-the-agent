@@ -90,11 +90,12 @@ On top of that SSH honeypot this project adds:
 > Winnie is used in a live production environment. Review the [deployment guidance](#deployment)
 > before setting up your own instance.
 
+<!-- field-stats:start -->
 ## What one sensor sees
 
-One sensor on the public internet, running the PBX scenario, logged this between
-16 November and 6 December 2026 (just under three weeks). The operator's own test traffic and
-duplicate export lines are left out.
+One sensor on the public internet logged this between 16 November 2026 and 6 December 2026 (2.7
+weeks). The operator's own test traffic and duplicate export lines are left out. The figures
+are refreshed weekly.
 
 | | |
 |---|---|
@@ -102,7 +103,7 @@ duplicate export lines are left out.
 | Connections | 258,969 |
 | Source addresses | 4,250, from 950 networks in 124 countries |
 | First hostile action | 16 minutes after the first event |
-| Login attempts | 60,341, with 6,274 distinct usernames and 19,197 distinct passwords |
+| Login attempts | 60,341, with 6,263 distinct usernames and 19,197 distinct passwords |
 | SSH and Telnet sessions that ran commands | 4,849; 667 of them tried to download a file |
 
 | Protocol | Events | Connections | Source addresses |
@@ -120,7 +121,7 @@ What the visitors did, each address counted once under the most serious thing it
 | Activity | Source addresses | Share |
 |---|---|---|
 | Inventory and reconnaissance only | 2,963 | 69.7% |
-| Hands-on activity (shell commands, SQL statements) | 601 | 14.1% |
+| Hands-on activity (shell commands, SQL statements, uploads) | 601 | 14.1% |
 | Credential guessing | 445 | 10.5% |
 | Toll fraud (SIP calls to dialed numbers) | 98 | 2.3% |
 | Exploit attempts aimed at other software | 77 | 1.8% |
@@ -129,17 +130,15 @@ What the visitors did, each address counted once under the most serious thing it
 
 - A few sources make most of the traffic: the busiest 1% of addresses (43) sent 87.7% of
   events, and 86.9% of addresses appeared on one day only.
-- Toll fraud is the largest single activity: 305,997 call attempts, 40% of all events, from
-  98 addresses.
-- The PBX admin login page drew 17,541 form logins from 6 addresses.
-- MySQL visitors ran a scripted extortion: drop the PBX databases, create a
-  `RECOVER_YOUR_DATA` database and leave a note in it, 154 times.
+- The largest single activity by volume is toll fraud: 305,997 events, 40.3% of all events,
+  from 98 addresses.
 - Of the 196 sources that guessed credentials at volume, 33 (16.8%) did so at a near-constant
   interval.
 - One SSH client string, `SSH-2.0-libssh-0.2`, made 3,780 of the 8,016 SSH connections.
 
-The figures come from the sensor's exported event lines. Counts by address treat each
-address as one source.
+The figures come from the sensor's exported event lines. Counts by address treat each address
+as one source.
+<!-- field-stats:end -->
 
 ## How it fits together
 
