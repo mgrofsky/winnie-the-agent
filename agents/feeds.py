@@ -199,7 +199,7 @@ class FeedDef:
 _FEED_FIELDS = tuple(f.name for f in fields(FeedDef))
 _FORMAT_KEYS = {"lines": (), "csv": ("column", "has_header"),
                 "json": ("list_path", "value_path"), "jsonl": ("value_path",),
-                "file": (), "archive": (), "folder": ()}
+                "file": (), "archive": (), "folder": (), "taxii": ()}
 _ALL_FORMAT_KEYS = ("column", "has_header", "list_path", "value_path")
 
 
@@ -305,6 +305,17 @@ def _feed_def(raw: object, where: str, *, custom: bool, error=CatalogError,
             check_url(url, allow_query)
         except FeedFetchError as exc:
             raise error(f"{where}: url: {exc}") from None
+    if fmt == "taxii":
+        from agents import taxii
+
+        if kind != "stix":
+            raise error(f"{where}: format taxii is for kind stix")
+        try:
+            taxii.check_collection_url(url)
+        except ValueError as exc:
+            raise error(f"{where}: url: {exc}") from None
+        if raw.get("redirect_hosts") is not None:
+            raise error(f"{where}: redirect_hosts is not used by format taxii")
     redirect_hosts = raw.get("redirect_hosts")
     if redirect_hosts is not None:
         if custom:
@@ -724,6 +735,9 @@ class FeedsSettings:
     rules_dir: Optional[Path] = None
     # The rule store; None: ``rules`` beside the feed store.
     rules: Optional[Path] = None
+    # The pages and objects one TAXII fetch reads at most (agents/taxii.py).
+    taxii_max_pages: int = 100
+    taxii_max_objects: int = 50_000
 
     @property
     def state_file(self) -> Path:
@@ -792,7 +806,9 @@ class FeedsSettings:
                    max_entries=num("max_entries", DEFAULT_MAX_ENTRIES, 1, MAX_MAX_ENTRIES),
                    max_feeds=num("max_feeds", DEFAULT_MAX_FEEDS, 1, feedstore.MAX_FEEDS),
                    timeout_seconds=num("timeout_seconds", DEFAULT_TIMEOUT, 1.0, MAX_TIMEOUT,
-                                       float))
+                                       float),
+                   taxii_max_pages=num("taxii_max_pages", 100, 1, 10_000),
+                   taxii_max_objects=num("taxii_max_objects", 50_000, 1, 1_000_000))
 
 
 # ---- matching for triage -------------------------------------------------------------------
@@ -1281,6 +1297,18 @@ def _fetch_rules(feed: ActiveFeed, settings: FeedsSettings,
                                     allow_empty=d.allow_empty)
             return {"status": "read", "files": len(tally.kept),
                     "left_out": sum(tally.left_out.values())}, new
+        if d.format == "taxii":
+            from agents import taxii
+
+            got_taxii = taxii.fetch(feed, settings, transport=transport, resolver=resolver,
+                                    previous=rulestore.rule_files(root.parent, d.id, now=now),
+                                    now=now)
+            tally = rulestore.build(root, d.id, d.kind, d.format, parts=got_taxii.parts,
+                                    fetched_at=now, expires_at=expires,
+                                    allow_empty=d.allow_empty)
+            return {"status": "fetched", "files": len(tally.kept),
+                    "left_out": sum(tally.left_out.values()), "pages": got_taxii.pages,
+                    "objects": got_taxii.objects, "full": got_taxii.full}, new
         got = download(feed, settings, transport=transport, resolver=resolver,
                        conditional=conditional)
         if got.status == "not modified":
@@ -1478,6 +1506,13 @@ def _try_rules(settings: FeedsSettings, feed: ActiveFeed, *, transport=None,
     try:
         if d.format == "folder":
             tally = rulestore.collect(d.kind, d.format, folder=d.path)
+        elif d.format == "taxii":
+            from agents import taxii
+
+            got_taxii = taxii.fetch(feed, settings, transport=transport, resolver=resolver,
+                                    now=datetime.datetime.now(UTC))
+            size = sum(len(p) for p in got_taxii.parts)
+            tally = rulestore.collect(d.kind, d.format, parts=got_taxii.parts)
         else:
             got = download(feed, settings, transport=transport, resolver=resolver)
             size = len(got.body)

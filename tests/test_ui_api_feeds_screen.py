@@ -146,10 +146,11 @@ def test_the_view_lists_the_catalog_all_off_with_terms_credit_and_key_need(tree)
     assert feeds_["lab-keyed"]["key_header"] == "X-Lab-Key"
     assert feeds_["lab-keyed"]["secret_env"] is None
     assert body["limits"]["max_custom"] == 100 and body["limits"]["custom"] == 0
-    assert body["formats"] == ["lines", "csv", "json", "jsonl", "file", "archive", "folder"]
+    assert body["formats"] == ["lines", "csv", "json", "jsonl", "file", "archive", "folder",
+                               "taxii"]
     assert body["list_formats"] == ["lines", "csv", "json", "jsonl"]
     assert body["rule_kinds"] == ["sigma", "yara", "stix"]
-    assert body["rule_formats"] == ["file", "archive", "folder"]
+    assert body["rule_formats"] == ["file", "archive", "folder", "taxii"]
     assert body["rule_folders"] is False
 
 

@@ -5634,9 +5634,10 @@
   const FEED_KIND_LABEL = { address: "Addresses", hash: "File hashes", domain: "Domains", url: "URLs",
     sigma: "Sigma rules", yara: "YARA rules", stix: "STIX indicators" };
   const FEED_FORMAT_LABEL = { lines: "One per line", csv: "CSV", json: "JSON", jsonl: "JSON lines",
-    file: "One rule file", archive: "Archive of rule files (zip or tar.gz)", folder: "Local folder of rule files" };
+    file: "One rule file", archive: "Archive of rule files (zip or tar.gz)", folder: "Local folder of rule files",
+    taxii: "TAXII 2.1 collection (STIX)" };
   const FEED_RULE_KINDS = ["sigma", "yara", "stix"];
-  const FEED_RULE_FORMATS = ["file", "archive", "folder"];
+  const FEED_RULE_FORMATS = ["file", "archive", "folder", "taxii"];
   const FEED_TEXT_FIELDS = ["name", "id", "url", "path", "column", "list_path", "value_path", "key_header",
     "key_prefix", "secret_env", "secret_file"];
 
@@ -6017,7 +6018,8 @@
       errors.url.parentElement.hidden = fmt === "folder";
       errors.path.parentElement.hidden = fmt !== "folder";
       for (const opt of inputs.kind.options) {
-        const fits = FEED_RULE_KINDS.includes(opt.value) === rule;
+        const fits = FEED_RULE_KINDS.includes(opt.value) === rule &&
+          (fmt !== "taxii" || opt.value === "stix");
         opt.hidden = !fits;
         opt.disabled = !fits;
       }
