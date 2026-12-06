@@ -155,6 +155,21 @@ def test_bad_rule_conditions_are_refused(when, why):
     assert why in str(exc.value)
 
 
+def test_rule_ids_take_a_stix_indicator_id():
+    sid = f"indicator--{uuid.UUID(int=7)}"
+    stix = RuleMatchInfo(source_id="ops-stix", rule_id=sid, format="stix", kind="event",
+                         title="Example indicator", level="high")
+    assert met({"rule_ids": [sid]}, stix)
+    assert not met({"rule_ids": [sid]}, info())
+    for bad in ("indicator--not-a-uuid", f"indicator--{uuid.UUID(int=7)}".upper(),
+                f"malware--{uuid.UUID(int=7)}", sid + "x"):
+        with pytest.raises(ValidationError, match="lower-case UUID"):
+            Conditions.model_validate({"rule_ids": [bad]})
+    with pytest.raises(ValidationError, match="rule_ids"):
+        Conditions.model_validate({"rule_ids": [f"indicator--{uuid.uuid4()}"
+                                                for _ in range(51)]})
+
+
 def test_an_enforce_step_needs_more_than_a_rule_match():
     with pytest.raises(ValidationError, match="add another condition"):
         Playbook.model_validate({"name": "bad_pb",

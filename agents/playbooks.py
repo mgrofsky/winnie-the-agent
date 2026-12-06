@@ -42,7 +42,7 @@ from pydantic import (
 
 from agents import REPO_ROOT
 from agents.indicators import CONFIDENCE_RANK, ID_PATTERN, Confidence
-from agents.sigmamatch import RULE_ID_RE, SOURCE_ID_RE, TECHNIQUE_RE
+from agents.sigmamatch import RULE_ID_RE, SOURCE_ID_RE, STIX_RULE_ID_RE, TECHNIQUE_RE
 from agents.source_state import MAX_TARPIT_MS, TAG_RE
 from agents.triage import (
     JUDGEMENT_RANK,
@@ -146,8 +146,9 @@ class Conditions(Strict):
     @classmethod
     def _rule_ids(cls, v: list[str]) -> list[str]:
         for r in v:
-            if not RULE_ID_RE.fullmatch(r):
-                raise ValueError(f"bad rule id {r[:60]!r}: a rule id is a lower-case UUID")
+            if not (RULE_ID_RE.fullmatch(r) or STIX_RULE_ID_RE.fullmatch(r)):
+                raise ValueError(f"bad rule id {r[:60]!r}: a rule id is a lower-case UUID "
+                                 "or a STIX indicator id (indicator--<uuid>)")
         return v
 
     @field_validator("rule_sources")
