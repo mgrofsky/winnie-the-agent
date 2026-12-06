@@ -1109,7 +1109,8 @@ def _fetch_one(feed: ActiveFeed, state: Optional[FetchState], settings: FeedsSet
 def _fetch_lock(settings: FeedsSettings):
     """One fetch at a time per store; yields False when another holds it."""
     settings.state_file.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(str(settings.state_file) + ".lock", os.O_RDWR | os.O_CREAT, 0o600)
+    fd = os.open(str(settings.state_file) + ".lock",
+                 os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "r+") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
