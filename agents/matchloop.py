@@ -601,6 +601,7 @@ class MatchLoop:
             if applied_now >= s.loop_max_actions_per_turn:
                 more = True
                 break
+            before = cp
             cp = {"seq": row["seq"]}
             if row.get("kind") not in ("event", "correlation"):
                 continue
@@ -618,6 +619,12 @@ class MatchLoop:
                 continue
             source = ip_key(str(row["src_ip"]))
             for pb in selected:
+                if applied_now >= s.loop_max_actions_per_turn:
+                    # The turn's allowance ends inside this match: the checkpoint stays
+                    # before it, and the next turn passes over the playbooks applied here
+                    # (their ledger entries) and goes on with the rest.
+                    cp, more = before, True
+                    break
                 why = self._limit(pb, source, ledger, engine, now)
                 if why is not None:
                     last["repeats" if why == "repeat" else "refused"] += 1

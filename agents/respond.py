@@ -1358,9 +1358,17 @@ def _respond_to_record(run: _Run, record: TriageRecord, playbooks: list[Playbook
 
 
 def _loop_counted(run: _Run, key: str, pb: Playbook) -> bool:
-    """The match loop already ran this playbook for this source today, and counted it."""
+    """The match loop ran this playbook for this source today and counted it, and no run
+    here has finished it since: the first run here uses that count up, and later ones are
+    counted and capped as usual."""
     at = run.loop_notes.get((key, pb.name))
-    return at is not None and at[:10] == run.now.date().isoformat()
+    if at is None or at[:10] != run.now.date().isoformat():
+        return False
+    done = run.st.cooldowns.get(f"{pb.name}|{key}")
+    try:
+        return done is None or _parse(done) < _parse(at)
+    except (TypeError, ValueError):
+        return False
 
 
 def _limit_reason(run: _Run, pb: Playbook, cooldown_key: str, key: str) -> Optional[str]:
@@ -1393,8 +1401,9 @@ def _run_playbook(run: _Run, pb: Playbook, record: TriageRecord, facts, key: str
         result["loop_applied_at"] = run.loop_notes[(key, pb.name)]
     run.runs.append(result)
     if not run.dry_run:
+        counted = _loop_counted(run, key, pb)
         run.st.cooldowns[ck] = _iso(now)
-        if not _loop_counted(run, key, pb):
+        if not counted:
             run.st.counts[pb.name] = run.st.counts.get(pb.name, 0) + 1
         _atomic_json(run.reports_dir / "response" /
                      f"{now.strftime('%Y%m%dT%H%M%SZ')}-{pb.name}-{secrets.token_hex(3)}.json",

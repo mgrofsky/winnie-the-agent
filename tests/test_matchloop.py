@@ -375,6 +375,41 @@ def test_a_match_that_meets_no_step_counts_no_run(env):
     assert matchloop.read_ledger(env.state, env.clock.now())["counts"] == {"later": 1}
 
 
+def test_the_action_bound_holds_inside_one_match(env):
+    _book(env, name="first")
+    _book(env, name="second")
+    loop = env.loop(LoopSettings(loop_max_actions_per_turn=1))
+    _append(env.log, _event())                       # one match selects both playbooks
+    loop.turn()
+    assert [n["playbook"] for n in matchloop.read_notes(env.state)] == ["first"]
+    assert loop.more
+    loop.turn()
+    assert sorted(n["playbook"] for n in matchloop.read_notes(env.state)) == ["first", "second"]
+    assert matchloop.read_ledger(env.state, env.clock.now())["counts"] == {"first": 1,
+                                                                           "second": 1}
+    loop.turn()
+    assert len(matchloop.read_notes(env.state)) == 2
+
+
+def test_the_hourly_run_uses_the_loop_count_once(env):
+    from agents import respond
+
+    now = env.clock.now()
+    at = (now - datetime.timedelta(hours=3)).isoformat()
+    pb = SimpleNamespace(name="capped", max_runs_per_day=1, cooldown_minutes=60)
+    run = SimpleNamespace(now=now, loop_notes={(IP, "capped"): at}, loop_runs={"capped": 1},
+                          st=SimpleNamespace(cooldowns={}, counts={}))
+    ck = f"capped|{IP}"
+    # The loop's run for this source finishes here once, inside the cap it already counted.
+    assert respond._limit_reason(run, pb, ck, IP) is None
+    # After that run (its cooldown over), a later record meets the cap.
+    run.st.cooldowns[ck] = (now - datetime.timedelta(hours=2)).isoformat()
+    assert respond._limit_reason(run, pb, ck, IP) == "daily cap"
+    # A run here from before the loop's does not use the count up.
+    run.st.cooldowns[ck] = (now - datetime.timedelta(hours=5)).isoformat()
+    assert respond._limit_reason(run, pb, ck, IP) is None
+
+
 def test_a_clock_step_backwards_skips_no_match(env):
     loop = env.loop()
     _append(env.log, _event())
