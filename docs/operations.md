@@ -265,9 +265,11 @@ modified time derive from the sensor seed, so they stay the same across restarts
 | litellm | `GET /health`, `/health/liveliness`, `/health/liveness`, `/health/readiness`, `/models`, `/model/info`, `/key/info`; `POST /chat/completions`, `/completions`, `/embeddings`, `/key/generate` |
 
 - Prompts: with `[listeners] llm = true` and budget left, the trap model answers in at
-  most 1,200 characters under a fixed system prompt that names only the decoy model. An
-  answer that names a model vendor or another model family, or holds a credential shape
-  or markup, is replaced by a canned one. Otherwise the answer is one of a few short
+  most 1,200 characters under a fixed system prompt. That prompt names the model only when
+  it is in the decoy list; a name a visitor created, pulled or copied never enters it. An
+  answer that names a model vendor or another model family (beyond the words of that decoy
+  name), repeats six words in a row of the system prompt, or holds a credential shape or
+  markup, is replaced by a canned one. Otherwise the answer is one of a few short
   canned replies or a "busy" or "model loading" error, so repeated probes get different
   bodies. Streaming (`application/x-ndjson` for Ollama, `text/event-stream` for the
   OpenAI routes) and single-object answers both work.
@@ -276,7 +278,8 @@ modified time derive from the sensor seed, so they stay the same across restarts
 - Create, pull, push, copy and delete answer as the real server does. A created, pulled or
   copied name is added to that source's own model list (16 names per source, in memory),
   so the visitor's next `/api/tags` shows it; other sources never see it. A blob upload is
-  stored in the quarantine under its usual caps. LiteLLM `/key/generate` returns a
+  stored in the quarantine under its usual caps; when the quarantine refuses it (a quota
+  spent), the body is not read and the connection closes after the answer. LiteLLM `/key/generate` returns a
   `sk-` key derived from the seed and the source.
 - Any other path gets the flavor's plain 404 (`404 page not found`, or `{"detail":"Not
   Found"}` for vLLM and LiteLLM) and is logged with its path, query and body size.
