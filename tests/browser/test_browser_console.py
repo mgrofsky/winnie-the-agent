@@ -29,6 +29,7 @@ SECTIONS = {
     "#/activity": "Activity",
     "#/map": "Map",
     "#/feeds": "Threat feeds",
+    "#/rules": "Shipped rules",
 }
 
 # True if any element carries an inline event handler attribute or a javascript: URL.
@@ -109,7 +110,7 @@ def test_each_section_loads_without_console_errors_or_failed_requests(signed_in,
 def test_keyboard_shortcuts_reach_every_section(signed_in, lab):
     page, seen = signed_in
     for number, title in enumerate(SECTIONS.values(), start=1):
-        page.keyboard.press(str(number))
+        page.keyboard.press(str(number % 10))          # the tenth section is on 0
         expect(page.get_by_role("heading", level=1).first).to_have_text(title)
     assert seen.problems() == []
 
