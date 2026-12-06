@@ -1975,12 +1975,61 @@ What is matched, and the bounds (`[rules]` in `config.ini`):
   YAML anchor or alias. At most `max_rules_per_source` (5,000) rules are read per source and
   `max_rules` (20,000) in all.
 - Collection actions (`action: global` and the like) and rules without a UUID `id` or a
-  title are left out, and so are correlation rules, counted as such.
+  title are left out, and so are correlation rules in a form not evaluated here (see
+  [Correlation rules](#correlation-rules)), counted as such.
 - Each call reads at most `max_lines_per_run` (20,000) lines and `max_bytes_per_run`
   (32 MiB) of the log; the rest waits for the next call, and the result says how far
   behind the log the stage is (`lag_bytes`).
 - The store keeps at most `max_stored` (100,000) matches and none older than
   `[agents] record_retention_days`.
+
+### Correlation rules
+
+A Sigma correlation rule counts the matches of the rules it refers to. Here it counts them
+per source address only: the events of one address, as this sensor saw them, never across
+addresses and never from any other log. A rule's `group-by` splits one address's matches
+further (by connection, say). Evaluated:
+
+- `event_count`, `value_count`, `temporal` and `temporal_ordered`, with the conditions
+  `gte`, `gt` and `eq`. `temporal` compares the number of its rules seen with its condition
+  (by default, all of them); `temporal_ordered` is evaluated only with its default
+  condition, every rule in turn. A correlation is met by the match that brings its count in its
+  `timespan` to the condition; it is not met again for that address and group until a
+  `timespan` has passed. `eq` is met when the count reaches the number.
+- Group-by and counted field names go through the field map of each rule the correlation
+  refers to; a name that is not mapped, that the rules map differently, or a referenced rule
+  that is not applicable makes the correlation not applicable.
+- `generate: false`, Sigma's default, means the referenced rules are not reported on their
+  own, only the correlation; `generate: true` reports both. A correlation that is left out
+  silences nothing.
+
+Left out, counted as `correlation form not supported`: `lt`, `lte` and `neq` (true before
+enough events arrive, so they can only be decided when a window closes), `value_sum`,
+`value_avg`, `value_median` and `value_percentile`, extended (boolean) conditions, aliases,
+a `temporal_ordered` rule with any other condition, a correlation of a correlation, and one
+referring to more than 32 rules. A correlation that
+needs more matches than `correlation_max_events` or spans more than
+`correlation_max_timespan` is counted as `correlation over a bound`.
+
+The state, per source address, is bounded and carried between runs in
+`<state-dir>/rulecorr_state.json` (owner only):
+
+- `correlation_max_sources` (1,000): addresses tracked; the one seen longest ago goes first.
+- `correlation_max_events` (100): rule matches kept for one address, across its rules and
+  groups; the oldest go first.
+- `correlation_max_timespan` (86,400 seconds): the longest `timespan` a correlation may have.
+
+Group values, counted values and log lines are kept as digests, never as text. A stop
+between storing the matches and saving the state or the cursor reads the lines again
+without counting them twice. A malformed or oversized state file starts empty, says so in
+the stage's result and the log, and is replaced on the next save; a state that would not fit
+under 64 MiB loses the addresses seen longest ago when it is saved. A link at the path is
+not followed: the stage reports an error and keeps its cursor until the link is removed.
+Events without a time or a source address are not counted.
+
+One address's `correlation_max_events` is shared by every correlation rule and group: if a
+single event matches as many correlated rules as that bound, older matches are evicted
+before any rule can reach its count (`events_evicted` in the stage's result shows it).
 
 ### Commands
 
@@ -1990,7 +2039,7 @@ python -m agents rules match --dry-run  # match, store nothing, leave the cursor
 python -m agents rules status           # per source: loaded, not applicable, left out, matches
 ```
 
-`rules status` lists, per rule source, the rules loaded, the rules not applicable, the rules
+`rules status` lists, per rule source, the rules and correlation rules loaded, the rules not applicable, the rules
 left out by reason, the matches of the last day and whether the source is stale, and the
 stage's lag behind the log in bytes. No rule text, pattern or matched value is printed,
 logged or stored.

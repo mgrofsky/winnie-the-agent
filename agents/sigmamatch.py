@@ -32,6 +32,7 @@ from __future__ import annotations
 import datetime
 import hashlib
 import ipaddress
+import json
 import logging
 import re
 import time
@@ -115,12 +116,21 @@ NO_ID = "no rule id"
 DUPLICATE_ID = "duplicate rule id"
 PIPELINE_ERROR = "field map error"
 UNSUPPORTED = "not supported by the matcher"
-CORRELATION = "correlation rule"
+CORRELATION = "correlation form not supported"
+OVER_BOUND = "correlation over a bound"
 OVER_SOURCE_CAP = "over the source's rule cap"
 OVER_TOTAL_CAP = "over the rule cap"
 REASONS = (FILE_TOO_LARGE, NOT_UTF8, NOT_YAML, YAML_ALIAS, YAML_DEPTH, YAML_NODES, NOT_A_RULE,
            COLLECTION_ACTION, INVALID_RULE, NO_ID, DUPLICATE_ID, PIPELINE_ERROR, UNSUPPORTED,
-           CORRELATION, OVER_SOURCE_CAP, OVER_TOTAL_CAP)
+           CORRELATION, OVER_BOUND, OVER_SOURCE_CAP, OVER_TOTAL_CAP)
+
+# Correlation rules evaluated here, and the conditions that can be decided as events arrive.
+# "lt", "lte" and "neq" are true before enough events have arrived, so they could only be
+# decided when a window closes; they, the value_sum/avg/median/percentile types, extended
+# (boolean) conditions, aliases and correlations of correlations are left out.
+CORRELATION_TYPES = ("event_count", "value_count", "temporal", "temporal_ordered")
+CORRELATION_OPS = ("gte", "gt", "eq")
+CORRELATION_REFS_MAX = 32
 
 # pySigma's own growth limits, tighter than its defaults.
 RE2_MAX_MEM = 2 * 1024 * 1024         # memory RE2 may use for one compiled pattern
@@ -138,6 +148,11 @@ class Limits:
     max_rules_per_source: int = 5_000
     max_rules: int = 20_000
     event_time_ms: int = 50
+    # Correlation state, per source address: addresses tracked, rule matches kept for one
+    # address (across its groups and rules), and the longest time span a rule may have.
+    correlation_max_sources: int = 1_000
+    correlation_max_events: int = 100
+    correlation_max_timespan: int = 86_400
 
 
 # ---- bounded YAML ----------------------------------------------------------------------------
@@ -208,8 +223,12 @@ class _Sigma:
 
     def __init__(self) -> None:
         import re2
-        from sigma.correlations import SigmaCorrelationRule
+        from sigma.correlations import (
+            SigmaCorrelationRule,
+            SigmaExtendedCorrelationCondition,
+        )
         from sigma.matching.compiler import MatchCompiler
+        from sigma.matching.correlation_matcher import reference_key, required_state_entries
         from sigma.matching.event import Event, EventLogSource
         from sigma.matching.rule_matcher import SigmaRuleMatcher
         from sigma.policy import SigmaPolicy
@@ -240,6 +259,8 @@ class _Sigma:
 
         self.Event, self.EventLogSource = Event, EventLogSource
         self.SigmaRule, self.SigmaCorrelationRule = SigmaRule, SigmaCorrelationRule
+        self.SigmaExtendedCorrelationCondition = SigmaExtendedCorrelationCondition
+        self.reference_key, self.required_state_entries = reference_key, required_state_entries
         self.SigmaDetection, self.SigmaFieldReference = SigmaDetection, SigmaFieldReference
         self.SigmaRuleMatcher = SigmaRuleMatcher
         self.policy = SigmaPolicy(regex_engine=QuietRE2(), **POLICY_LIMITS)
@@ -252,7 +273,13 @@ class _Sigma:
         # The routing items: the add_condition item of each log source the sensor fills,
         # and the protocols it limits that log source to (None: any protocol).
         self.routes: dict[str, Optional[frozenset]] = {}
+        # The field name items: Sigma name -> event field, for a correlation's group-by and
+        # field reference, which name the fields of the rules it refers to.
+        self.mappings: dict[str, dict[str, str]] = {}
         for t in items:
+            if t.get("type") == "field_name_mapping":
+                self.mappings[t["id"]] = {str(k): v for k, v in (t.get("mapping") or {}).items()
+                                          if isinstance(v, str)}
             if t.get("type") == "add_condition":
                 proto = (t.get("conditions") or {}).get("protocol")
                 self.routes[t["id"]] = None if proto is None else frozenset(
@@ -442,6 +469,31 @@ class _Compiled:
     meta: RuleMeta
     matcher: Any                      # sigma.matching.rule_matcher.SigmaRuleMatcher
     protocols: Optional[frozenset]    # None: events of every protocol
+    fieldmap: dict = field(default_factory=dict)   # Sigma name -> event field, as applied
+    # The correlation rules of the source that refer to this rule. Set when the source is
+    # compiled; which of them are in force is decided by ``SigmaRules``.
+    correlations: list = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class _Correlation:
+    """A correlation rule as evaluated here. ``refs`` are the ids of the rules it refers to,
+    in its order; ``group_by`` and ``fieldref`` are event fields. ``key`` names its state:
+    a digest of the source, the rule id and every part of the definition, so a changed rule
+    starts with no state."""
+    meta: RuleMeta
+    ctype: str
+    refs: tuple
+    group_by: tuple
+    fieldref: Optional[str]
+    op: str
+    count: int
+    span: float
+    key: str
+    generate: bool = False      # Sigma's default: the referenced rules are not reported
+
+    def ref_index(self, rule_id: str) -> int:
+        return self.refs.index(rule_id)
 
 
 @dataclass
@@ -450,10 +502,16 @@ class CompiledSource:
     source_id: str
     digest: str = ""
     rules: list = field(default_factory=list)              # _Compiled, in file order
+    correlations: list = field(default_factory=list)       # _Correlation, in file order
     left_out: Counter = field(default_factory=Counter)
     not_applicable: int = 0
     documents: int = 0
     key: tuple = ()
+    # While compiling: loaded rules by id and name, and the ids and names of rules that are
+    # not applicable or are correlations.
+    by_key: dict = field(default_factory=dict, repr=False)
+    na_keys: set = field(default_factory=set, repr=False)
+    corr_keys: set = field(default_factory=set, repr=False)
 
     @property
     def loaded(self) -> int:
@@ -493,18 +551,21 @@ def _route(sig: _Sigma, rule, applied: set) -> tuple[bool, Optional[frozenset]]:
     return True, protocols
 
 
+def _rule_keys(rule, rule_id: str) -> set:
+    """The keys a correlation may refer to a rule by: its id and its name."""
+    name = getattr(rule, "name", None)
+    return {rule_id} | ({name} if isinstance(name, str) and name else set())
+
+
 def compile_document(sig: _Sigma, source_id: str, doc: object,
                      out: CompiledSource, seen: set) -> None:
-    """Parse, map and compile one YAML document into ``out``; a document that is left out
-    or not applicable is counted there. Never raises."""
+    """Parse, map and compile one YAML document (not a correlation rule) into ``out``; a
+    document that is left out or not applicable is counted there. Never raises."""
     if not isinstance(doc, dict) or not doc:
         out.left_out[NOT_A_RULE] += 1
         return
     if "action" in doc:
         out.left_out[COLLECTION_ACTION] += 1
-        return
-    if "correlation" in doc:
-        out.left_out[CORRELATION] += 1
         return
     if "detection" not in doc or "logsource" not in doc:
         out.left_out[NOT_A_RULE] += 1
@@ -539,6 +600,7 @@ def compile_document(sig: _Sigma, source_id: str, doc: object,
         return
     if not routed or any(n is not None and n not in FIELDS for n in names):
         out.not_applicable += 1
+        out.na_keys.update(_rule_keys(rule, rule_id))
         return
     try:
         matcher = sig.SigmaRuleMatcher(rule, sig.compiler)
@@ -548,8 +610,143 @@ def compile_document(sig: _Sigma, source_id: str, doc: object,
     meta = RuleMeta(source_id=source_id, rule_id=rule_id, title=title,
                     author=clean_label(rule.author, AUTHOR_MAX), level=_level(rule),
                     techniques=_techniques(rule.tags))
+    fieldmap: dict = {}
+    for item_id in sorted(applied):
+        fieldmap.update(sig.mappings.get(item_id, {}))
     seen.add(rule_id)
-    out.rules.append(_Compiled(meta, matcher, protocols))
+    compiled = _Compiled(meta, matcher, protocols, fieldmap)
+    out.rules.append(compiled)
+    for key in _rule_keys(rule, rule_id):
+        out.by_key.setdefault(key, compiled)
+
+
+def _correlation_field(name: str, bases: list) -> Optional[str]:
+    """The event field a correlation's group-by or field reference names: through the field
+    map that applied to each rule it refers to, or an event field by its own name. None when
+    it is unknown or the rules disagree."""
+    targets = {b.fieldmap.get(name, name) for b in bases}
+    if len(targets) != 1:
+        return None
+    (target,) = targets
+    return target if target in FIELDS else None
+
+
+def compile_correlation(sig: _Sigma, source_id: str, doc: dict, out: CompiledSource,
+                        seen: set, limits: Limits) -> None:
+    """Parse one correlation rule and resolve it against the source's loaded rules. A rule
+    that refers to a rule that is not applicable, or groups or counts by a field the sensor
+    does not write, is not applicable; a form not evaluated here (``CORRELATION_TYPES``,
+    ``CORRELATION_OPS``) or one needing more state than the bounds is left out. Never
+    raises."""
+    try:
+        rule = sig.SigmaCorrelationRule.from_dict(doc, collect_errors=True, policy=sig.policy)
+    except Exception:  # noqa: BLE001 - a hostile document never stops the load
+        out.left_out[INVALID_RULE] += 1
+        return
+    if rule.errors:
+        out.left_out[INVALID_RULE] += 1
+        return
+    rule_id = str(rule.id) if isinstance(rule.id, uuid.UUID) else ""
+    title = clean_label(rule.title, TITLE_MAX)
+    if not RULE_ID_RE.fullmatch(rule_id) or not title:
+        out.left_out[NO_ID] += 1
+        return
+    if rule_id in seen:
+        out.left_out[DUPLICATE_ID] += 1
+        return
+    try:
+        ctype = str(rule.type.name).lower()
+        condition = rule.condition
+        extended = isinstance(condition, sig.SigmaExtendedCorrelationCondition)
+        op = str(getattr(getattr(condition, "op", None), "name", "")).lower()
+        count = getattr(condition, "count", 0)
+        fieldref = getattr(condition, "fieldref", None)
+        refs = [sig.reference_key(str(r.reference)) for r in (rule.rules or [])]
+        span = float(rule.timespan.seconds)
+        aliases = bool(getattr(rule.aliases, "aliases", None))
+        group_by = list(rule.group_by or [])
+        required = sig.required_state_entries(rule)
+    except Exception:  # noqa: BLE001
+        out.left_out[INVALID_RULE] += 1
+        return
+    # temporal counts the distinct rules seen; temporal_ordered is evaluated only with its
+    # default condition, every rule in turn.
+    ordered_default = ctype != "temporal_ordered" or (op == "gte" and count == len(refs))
+    if ctype not in CORRELATION_TYPES or extended or aliases or not refs \
+            or len(refs) > CORRELATION_REFS_MAX or isinstance(fieldref, list) \
+            or op not in CORRELATION_OPS or not isinstance(count, int) \
+            or isinstance(count, bool) or count < 1 or not ordered_default \
+            or any(r in out.corr_keys for r in refs):
+        out.left_out[CORRELATION] += 1
+        return
+    if any(r in out.na_keys for r in refs):
+        out.not_applicable += 1
+        return
+    if any(r not in out.by_key for r in refs):
+        out.left_out[INVALID_RULE] += 1           # refers to a rule the source does not hold
+        return
+    bases = list({id(out.by_key[r]): out.by_key[r] for r in refs}.values())
+    group = [_correlation_field(str(g), bases) for g in group_by]
+    ref_field = _correlation_field(str(fieldref), bases) if fieldref is not None else None
+    if any(g is None for g in group) or (fieldref is not None and ref_field is None) \
+            or (ctype == "value_count" and ref_field is None):
+        out.not_applicable += 1
+        return
+    if not 0 < span <= limits.correlation_max_timespan \
+            or required > limits.correlation_max_events:
+        out.left_out[OVER_BOUND] += 1
+        return
+    meta = RuleMeta(source_id=source_id, rule_id=rule_id, title=title,
+                    author=clean_label(rule.author, AUTHOR_MAX), level=_level(rule),
+                    techniques=_techniques(rule.tags))
+    ref_ids = tuple(b.meta.rule_id for b in bases)
+    definition = (source_id, rule_id, ctype, ref_ids, tuple(group), ref_field, op, count, span)
+    key = hashlib.sha256(repr(definition).encode()).hexdigest()[:24]
+    corr = _Correlation(meta=meta, ctype=ctype, refs=ref_ids, group_by=tuple(group),
+                        fieldref=ref_field, op=op, count=int(count), span=span, key=key,
+                        generate=bool(rule.generate))
+    for b in bases:
+        b.correlations.append(corr)
+    seen.add(rule_id)
+    out.correlations.append(corr)
+
+
+def _correlation_doc_keys(doc: object) -> set:
+    """The id and name of a correlation document, before it is parsed."""
+    if not isinstance(doc, dict) or "correlation" not in doc:
+        return set()
+    keys = set()
+    for name in ("id", "name"):
+        if isinstance(doc.get(name), (str, uuid.UUID)):
+            value = str(doc[name])
+            try:
+                value = str(uuid.UUID(value))
+            except ValueError:
+                pass
+            keys.add(value)
+    return keys
+
+
+def _compile_documents(sig: _Sigma, out: CompiledSource, docs: Iterable[object],
+                       limits: Limits) -> CompiledSource:
+    """Every document of one source: rules first, then the correlation rules, which refer
+    to them by id or name anywhere in the source."""
+    seen: set = set()
+    deferred: list = []
+    for doc in docs:
+        out.documents += 1
+        if out.documents > limits.max_rules_per_source:
+            out.left_out[OVER_SOURCE_CAP] += 1
+            continue
+        if isinstance(doc, dict) and "correlation" in doc:
+            deferred.append(doc)
+            out.corr_keys.update(_correlation_doc_keys(doc))
+            continue
+        compile_document(sig, out.source_id, doc, out, seen)
+    for doc in deferred:
+        compile_correlation(sig, out.source_id, doc, out, seen, limits)
+    out.by_key, out.na_keys, out.corr_keys = {}, set(), set()
+    return out
 
 
 def compile_source(source_id: str, files: Iterable[tuple[str, bytes]], limits: Limits,
@@ -557,36 +754,24 @@ def compile_source(source_id: str, files: Iterable[tuple[str, bytes]], limits: L
     """One source's files, each parsed on its own. Never raises."""
     sig = _Sigma.get()
     out = CompiledSource(source_id=source_id, digest=digest)
-    seen: set = set()
-    for _name, data in files:
-        try:
-            docs = yaml_documents(data, limits)
-        except _Refused as exc:
-            out.left_out[exc.reason] += 1
-            continue
-        for doc in docs:
-            out.documents += 1
-            if out.documents > limits.max_rules_per_source:
-                out.left_out[OVER_SOURCE_CAP] += 1
+
+    def documents() -> Iterator[object]:
+        for _name, data in files:
+            try:
+                docs = yaml_documents(data, limits)
+            except _Refused as exc:
+                out.left_out[exc.reason] += 1
                 continue
-            compile_document(sig, source_id, doc, out, seen)
-    return out
+            yield from docs
+
+    return _compile_documents(sig, out, documents(), limits)
 
 
 def compile_rules(source_id: str, docs: Iterable[object],
                   limits: Optional[Limits] = None) -> CompiledSource:
     """Already parsed documents (a drafted rule, a test's rules) as one source."""
     limits = limits or Limits()
-    sig = _Sigma.get()
-    out = CompiledSource(source_id=source_id)
-    seen: set = set()
-    for doc in docs:
-        out.documents += 1
-        if out.documents > limits.max_rules_per_source:
-            out.left_out[OVER_SOURCE_CAP] += 1
-            continue
-        compile_document(sig, source_id, doc, out, seen)
-    return out
+    return _compile_documents(_Sigma.get(), CompiledSource(source_id=source_id), docs, limits)
 
 
 # ---- the loaded set --------------------------------------------------------------------------
@@ -604,6 +789,10 @@ class SigmaRules:
         self.stats: Counter = Counter()
         self._by_protocol: dict[str, list[_Compiled]] = {}
         self._any: list[_Compiled] = []
+        # Correlation rules whose referenced rules were all kept, by source; and how many
+        # were dropped because a rule they refer to is over the overall cap.
+        self.correlations: dict[str, list[_Correlation]] = {}
+        self.correlations_cut: dict[str, int] = {}
         total = 0
         for src in sorted(sources, key=lambda s: s.source_id):
             room = max(0, self.limits.max_rules - total)
@@ -612,16 +801,39 @@ class SigmaRules:
                 self.cut[src.source_id] = len(src.rules) - room
             total += len(kept)
             self.sources.append(src)
+            kept_ids = {r.meta.rule_id for r in kept}
+            corrs = [c for c in src.correlations if all(i in kept_ids for i in c.refs)]
+            self.correlations[src.source_id] = corrs
+            if len(corrs) < len(src.correlations):
+                self.correlations_cut[src.source_id] = len(src.correlations) - len(corrs)
             for r in kept:
                 if r.protocols is None:
                     self._any.append(r)
                 else:
                     for p in r.protocols:
                         self._by_protocol.setdefault(p, []).append(r)
+        self._active = {c.key: c for cs in self.correlations.values() for c in cs}
+        # Rules not reported on their own: those a correlation in force refers to with
+        # ``generate: false`` (pySigma disables a referenced rule's output the same way).
+        # A correlation that is left out or dropped silences nothing.
+        self._silenced = {(c.meta.source_id, ref) for c in self._active.values()
+                          if not c.generate for ref in c.refs}
 
     @property
     def rule_count(self) -> int:
         return sum(s.loaded for s in self.sources) - sum(self.cut.values())
+
+    @property
+    def correlation_count(self) -> int:
+        return len(self._active)
+
+    @property
+    def has_correlations(self) -> bool:
+        return bool(self._active)
+
+    def active_correlations(self) -> dict[str, "_Correlation"]:
+        """The loaded correlation rules, by state key."""
+        return dict(self._active)
 
     def candidates(self, protocol: str) -> Iterator[_Compiled]:
         yield from self._by_protocol.get(protocol, ())
@@ -629,7 +841,17 @@ class SigmaRules:
 
     def match_event(self, normalized_event: object) -> list[RuleMatch]:
         """The rules this one normalized event (``agents.normevent.normalize``) matches,
-        at most ``MAX_MATCHES_PER_EVENT``. Stops at the time bound. Never raises."""
+        at most ``MAX_MATCHES_PER_EVENT``. Stops at the time bound. Never raises. No
+        correlation state: see ``match``."""
+        return self.match(normalized_event)
+
+    def match(self, normalized_event: object, state: Optional["CorrelationState"] = None,
+              line: str = "") -> list[RuleMatch]:
+        """As ``match_event``; with ``state``, each rule match is also observed for the
+        correlation rules that refer to the rule, and a correlation that is met is a match of
+        kind ``correlation``. ``line`` names the log line the event came from (a digest), so
+        a line read again is not counted twice. A rule whose correlation says ``generate:
+        false`` is not reported on its own. Never raises."""
         data = event_data(normalized_event)
         if not data or (not self._any and not self._by_protocol):
             return []
@@ -641,6 +863,8 @@ class SigmaRules:
         budget = self.limits.event_time_ms / 1000.0
         start = time.monotonic()
         out: list[RuleMatch] = []
+        correlate = state is not None and bool(self._active) and \
+            correlation_point(data) is not None
         for r in self.candidates(data["protocol"]):
             if time.monotonic() - start > budget:
                 self.stats["events_cut_short"] += 1
@@ -652,24 +876,234 @@ class SigmaRules:
                 continue
             if hit is None:
                 continue
-            m = _match(r.meta, data)
-            if m is not None:
-                out.append(m)
-                if len(out) >= MAX_MATCHES_PER_EVENT:
-                    break
+            found: list[RuleMatch] = []
+            if (r.meta.source_id, r.meta.rule_id) not in self._silenced:
+                m = _match(r.meta, data)
+                if m is not None:
+                    found.append(m)
+            if correlate:
+                for corr in r.correlations:
+                    if corr.key not in self._active:
+                        continue
+                    try:
+                        met = state.observe(corr, r.meta.rule_id, data, line)
+                    except Exception:  # noqa: BLE001 - never stops the other rules
+                        self.stats["rule_errors"] += 1
+                        continue
+                    if met:
+                        m = _match(corr.meta, data, kind="correlation")
+                        if m is not None:
+                            found.append(m)
+                            self.stats["correlations_met"] += 1
+            for m in found:
+                if len(out) < MAX_MATCHES_PER_EVENT:
+                    out.append(m)
         return out
 
     def source_status(self) -> list[dict]:
-        """Per source: rules loaded, left out by reason, not applicable."""
+        """Per source: rules and correlation rules loaded, left out by reason, not
+        applicable."""
         out = []
         for src in self.sources:
             left = dict(src.left_out)
-            if self.cut.get(src.source_id):
-                left[OVER_TOTAL_CAP] = self.cut[src.source_id]
+            cut = self.cut.get(src.source_id, 0) + self.correlations_cut.get(src.source_id, 0)
+            if cut:
+                left[OVER_TOTAL_CAP] = cut
             out.append({"source_id": src.source_id, "rules": src.loaded - self.cut.get(
-                src.source_id, 0), "left_out": {k: left[k] for k in REASONS if left.get(k)},
+                src.source_id, 0),
+                "correlations": len(self.correlations.get(src.source_id, ())),
+                "left_out": {k: left[k] for k in REASONS if left.get(k)},
                 "not_applicable": src.not_applicable})
         return out
+
+
+# ---- correlation state -----------------------------------------------------------------------
+
+STATE_VERSION = 1
+STATE_DIGEST_LEN = 16
+_HEX_RE = re.compile(r"[0-9a-f]{1,64}")
+
+
+def _digest(value: object) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()
+                          ).hexdigest()[:STATE_DIGEST_LEN]
+
+
+def correlation_point(data: dict) -> Optional[tuple[str, float]]:
+    """The source address and time (seconds) a correlation counts an event at; None when
+    the event has no valid address or time."""
+    src = data.get("src_ip")
+    if not isinstance(src, str) or not _is_address(src) or "time" not in data:
+        return None
+    try:
+        return str(ipaddress.ip_address(src)), event_time(data).timestamp()
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+class CorrelationState:
+    """What the correlation rules have seen, per source address, held in memory within
+    ``Limits``: at most ``correlation_max_sources`` addresses (the one seen longest ago goes
+    first) and ``correlation_max_events`` rule matches per address (the oldest go first,
+    across its groups and rules); an entry older than its rule's time span goes as soon as a
+    newer one arrives. A rule's ``group-by`` splits an address's matches further. Group
+    values and counted values are kept as digests. Saved and read back with ``to_dict`` and
+    ``from_dict``."""
+
+    def __init__(self, limits: Limits, active: dict[str, _Correlation]) -> None:
+        self.limits = limits
+        self.active = active
+        # address -> {"e": [[corr key, group, ts, ref index, value, line]], "f": {corr
+        # key + "|" + group: time met}}, the address seen longest ago first.
+        self.sources: dict[str, dict] = {}
+        self.stats: Counter = Counter()
+        self.note = ""       # why the saved state was not used, when it was not
+
+    # ---- observing ----
+
+    def observe(self, corr: _Correlation, rule_id: str, data: dict, line: str = "") -> bool:
+        """Count one match of ``rule_id`` for ``corr``; True when the correlation is met by
+        it. Matches of the same line, correlation and rule are counted once."""
+        point = correlation_point(data)
+        if point is None:
+            return False
+        src, ts = point
+        group = _digest([data.get(g) for g in corr.group_by])
+        value = ""
+        if corr.ctype == "value_count":
+            raw = data.get(corr.fieldref) if corr.fieldref else None
+            if raw is None:
+                return False
+            value = _digest(raw)
+        ref = corr.ref_index(rule_id)
+        if not (isinstance(line, str) and _HEX_RE.fullmatch(line)):
+            line = ""
+        entry = self.sources.pop(src, None) or {"e": [], "f": {}}
+        self.sources[src] = entry                      # newest last
+        while len(self.sources) > self.limits.correlation_max_sources:
+            del self.sources[next(iter(self.sources))]
+            self.stats["sources_evicted"] += 1
+        entries = entry["e"]
+        if line and any(e[5] == line and e[0] == corr.key and e[3] == ref for e in entries):
+            self.stats["repeated"] += 1
+            return False
+        entries.append([corr.key, group, ts, ref, value, line])
+        newest = max(e[2] for e in entries if e[0] == corr.key and e[1] == group)
+        keep = [e for e in entries
+                if not (e[0] == corr.key and e[1] == group and e[2] < newest - corr.span)]
+        self.stats["expired"] += len(entries) - len(keep)
+        cap = self.limits.correlation_max_events
+        if len(keep) > cap:
+            keep.sort(key=lambda e: e[2])
+            self.stats["events_evicted"] += len(keep) - cap
+            keep = keep[len(keep) - cap:]
+        entry["e"] = keep
+        fkey = corr.key + "|" + group
+        fired = entry["f"].get(fkey)
+        if fired is not None and newest - fired < corr.span:
+            return False
+        if not _met(corr, [e for e in keep if e[0] == corr.key and e[1] == group]):
+            return False
+        entry["f"].pop(fkey, None)
+        entry["f"][fkey] = newest
+        while len(entry["f"]) > cap:                  # markers: no more than the entries
+            del entry["f"][next(iter(entry["f"]))]
+        return True
+
+    # ---- saving ----
+
+    def to_dict(self) -> dict:
+        """The state to save: entries and markers of loaded rules only, within the bounds."""
+        out: dict[str, dict] = {}
+        for src, entry in list(self.sources.items())[-self.limits.correlation_max_sources:]:
+            entries = [e for e in entry["e"] if e[0] in self.active]
+            entries = sorted(entries, key=lambda e: e[2])[-self.limits.correlation_max_events:]
+            fired = {k: v for k, v in entry["f"].items() if k.split("|", 1)[0] in self.active
+                     and self._fresh(k, v, entries)}
+            if entries or fired:
+                out[src] = {"e": entries, "f": fired}
+        return {"version": STATE_VERSION, "sources": out}
+
+    def _fresh(self, fkey: str, fired: float, entries: list) -> bool:
+        """A marker matters while the address's newest match is within its rule's span."""
+        corr = self.active.get(fkey.split("|", 1)[0])
+        if corr is None:
+            return False
+        newest = max((e[2] for e in entries), default=fired)
+        return newest - fired < corr.span
+
+    @classmethod
+    def from_dict(cls, raw: object, limits: Limits,
+                  active: dict[str, _Correlation]) -> "CorrelationState":
+        """State read back. Anything malformed starts empty with ``note`` saying so; entries
+        of rules no longer loaded, or changed, are dropped. Never raises."""
+        state = cls(limits, active)
+        if raw is None:
+            return state
+        try:
+            if not isinstance(raw, dict) or raw.get("version") != STATE_VERSION or \
+                    not isinstance(raw.get("sources"), dict):
+                raise ValueError
+            for src, entry in list(raw["sources"].items())[-limits.correlation_max_sources:]:
+                if not isinstance(src, str) or not _is_address(src) or \
+                        str(ipaddress.ip_address(src)) != src or not isinstance(entry, dict):
+                    raise ValueError
+                entries = [_valid_entry(e) for e in entry.get("e", [])]
+                fired = entry.get("f", {})
+                if not isinstance(entries, list) or not isinstance(fired, dict):
+                    raise ValueError
+                for k, v in fired.items():
+                    if not (isinstance(k, str) and len(k) <= 128 and isinstance(v, (int, float))
+                            and not isinstance(v, bool)):
+                        raise ValueError
+                entries = [e for e in entries if e[0] in active
+                           and e[3] < len(active[e[0]].refs)]
+                entries = sorted(entries, key=lambda e: e[2])[-limits.correlation_max_events:]
+                fired = {k: float(v) for k, v in fired.items() if k.split("|", 1)[0] in active}
+                if entries or fired:
+                    state.sources[src] = {"e": entries, "f": fired}
+        except (ValueError, TypeError, AttributeError, KeyError, IndexError, OverflowError):
+            state.sources = {}
+            state.note = "saved correlation state is malformed; starting empty"
+        return state
+
+
+def _valid_entry(e: object) -> list:
+    if not (isinstance(e, list) and len(e) == 6):
+        raise ValueError
+    ckey, group, ts, ref, value, line = e
+    if not (isinstance(ckey, str) and _HEX_RE.fullmatch(ckey)
+            and isinstance(group, str) and _HEX_RE.fullmatch(group)
+            and isinstance(ts, (int, float)) and not isinstance(ts, bool)
+            and abs(ts) < 1e11
+            and isinstance(ref, int) and not isinstance(ref, bool)
+            and 0 <= ref < CORRELATION_REFS_MAX
+            and isinstance(value, str) and (value == "" or _HEX_RE.fullmatch(value))
+            and isinstance(line, str) and (line == "" or _HEX_RE.fullmatch(line))):
+        raise ValueError
+    return [ckey, group, float(ts), ref, value, line]
+
+
+def _compare(op: str, n: int, count: int) -> bool:
+    return n >= count if op == "gte" else n > count if op == "gt" else n == count
+
+
+def _met(corr: _Correlation, entries: list) -> bool:
+    """Whether a group's entries, all within the rule's span of the newest, meet it."""
+    if corr.ctype == "event_count":
+        return _compare(corr.op, len(entries), corr.count)
+    if corr.ctype == "value_count":
+        return _compare(corr.op, len({e[4] for e in entries}), corr.count)
+    if corr.ctype == "temporal":
+        return _compare(corr.op, len({e[3] for e in entries}), corr.count)
+    # temporal_ordered: a match of each rule in turn, each no earlier than the one before.
+    want = 0
+    for e in sorted(entries, key=lambda e: (e[2], e[3])):
+        if e[3] == want:
+            want += 1
+            if want == len(corr.refs):
+                return True
+    return False
 
 
 # Compiled sources of this process, by source id, reused while the source's content digest,

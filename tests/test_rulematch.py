@@ -277,4 +277,4 @@ def test_status_reports_sources_and_lag(stage):
     (src,) = out["sources"]
     assert src["rules"] == 1 and src["matches_last_day"] == 3
     text = rulematch.status_text(out)
-    assert "test: 1 loaded, 0 not applicable, 0 left out, 3 matches in the last day" in text
+    assert "test: 1 loaded, 0 correlation rules, 0 not applicable, 0 left out, 3 matches in the last day" in text

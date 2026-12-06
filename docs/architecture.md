@@ -569,6 +569,22 @@ source address and time, capped at `[rules] max_stored` rows and expiring with
 the rule's labels and the event's time, protocol, connection and source address, never rule
 text or a matched value.
 
+Correlation rules (`event_count`, `value_count`, `temporal`, `temporal_ordered`) are
+evaluated by Winnie's own code over state per source address; pySigma only parses them. The
+state is held in memory within `[rules] correlation_max_sources` addresses and
+`correlation_max_events` rule matches per address, and carried between runs in
+`<state dir>/rulecorr_state.json` (mode 0600, written to a temporary file and renamed, a
+link at the path refused, read back only under 64 MiB). Each entry is the correlation's
+key (a digest of its definition), a digest of its group-by values, the event time, which
+referenced rule matched, a digest of the counted value and a digest of the log line;
+addresses are kept as written. The write order is store, state file, cursor: a stop between
+them reads the lines again, and the store and the state each count a line once. A
+malformed or oversized file starts empty and says so; a link at the path is not followed,
+and the stage reports an error and keeps its cursor until it is removed. A state that would
+not fit under 64 MiB loses the addresses seen longest ago at save. Entries of a correlation
+no longer loaded, or changed, are dropped. A correlation match is a row of kind `correlation`
+with the time, connection and address of the event that met it.
+
 Triage reads the store read-only: an SSH session's matches by its connection id; a
 campaign's by the connection ids it kept, and, when it counted connections it did not keep
 and its source is proven, by its source address (or IPv6 /64) and protocol within its

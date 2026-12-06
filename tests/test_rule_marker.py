@@ -27,9 +27,16 @@ def _rules() -> sigmamatch.SigmaRules:
     filter the events never meet), one has a pattern RE2 refuses (so it is left out)."""
     docs = [
         {"title": "Redis dump directory changed", "id": str(uuid.uuid4()),
-         "author": "Example Author", "logsource": {"product": "redis"},
+         "name": "redis-" + MARKER, "author": "Example Author",
+         "logsource": {"product": "redis"},
          "detection": {"keywords": ["CONFIG SET dir"], "filter": {"command|contains": MARKER},
                        "condition": "keywords and not filter"}},
+        # A correlation naming the rule by its marked name, counting the commands it saw.
+        {"title": "Redis dump directory changed twice", "id": str(uuid.uuid4()),
+         "name": "corr-" + MARKER, "level": "high",
+         "correlation": {"type": "value_count", "rules": ["redis-" + MARKER],
+                         "group-by": ["session"], "timespan": "1h", "generate": True,
+                         "condition": {"gte": 2, "field": "command"}}},
         {"title": "Refused", "id": str(uuid.uuid4()), "logsource": {"product": "winnie"},
          "detection": {"sel": {"command|re": f"({MARKER})\\1"}, "condition": "sel"}},
         {"title": "Not here", "id": str(uuid.uuid4()),
@@ -38,6 +45,7 @@ def _rules() -> sigmamatch.SigmaRules:
     ]
     src = sigmamatch.compile_rules("marker-test", docs)
     assert src.loaded == 1 and src.not_applicable == 1 and sum(src.left_out.values()) == 1
+    assert len(src.correlations) == 1
     rules = sigmamatch.SigmaRules([src])
     rules.status = [{"source_id": "marker-test", "stale": False, "fetched_at": None,
                      "last_error": False}]
@@ -65,6 +73,12 @@ def test_a_marker_in_a_rule_never_leaves_the_matcher(tmp_path, caplog, capfd):
     settings = RulesSettings(enabled=True)
     outputs = [rulematch.run(settings, state, log, rules=rules, now=LATER)]
     assert outputs[0]["stored"] == 1
+    # A second run, with the correlation state carried over, meets the correlation.
+    with open(log, "a", encoding="utf-8") as f:
+        f.write(json.dumps(trap_event("redis", "command", "198.51.100.34", "r1", minutes=0.2,
+                                      data={"input": "CONFIG SET dir /var/spool/cron"})) + "\n")
+    outputs.append(rulematch.run(settings, state, log, rules=rules, now=LATER))
+    assert outputs[-1]["stored"] == 2 and outputs[-1]["correlation_matches"] == 1
     status = rulematch.status(settings, state, log, rules=rules, now=LATER)
     outputs += [status, rulematch.status_text(status)]
     reader = MatchReader(rulematch.store_path(state))

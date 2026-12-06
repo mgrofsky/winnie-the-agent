@@ -640,6 +640,14 @@ stale_hours = 48
 #max_rules = 20000
 # Time one event may spend in the matcher, in milliseconds; the rest of its rules are skipped.
 #event_time_ms = 50
+# Correlation rules (event_count, value_count, temporal, temporal_ordered) are counted per
+# source address, in state kept in memory and in rulecorr_state.json (mode 0600) between
+# runs. Addresses tracked (the one seen longest ago goes first), rule matches kept for one
+# address across its rules and groups (the oldest go first), and the longest time span a
+# correlation rule may have in seconds (one over it is left out).
+#correlation_max_sources = 1000
+#correlation_max_events = 100
+#correlation_max_timespan = 86400
 
 # Where source addresses are: country, region, city and network owner (AS number), shown in
 # the console and the digest and stored on each triage record. Read from MaxMind-format

@@ -462,6 +462,13 @@ authentication only and are never rendered into a prompt.
     connection and source address, and counts. Rule text, patterns and matched values are
     never stored, printed or logged; errors carry the exception type only. Titles and
     authors are cut, cleaned of control characters and shown as text.
+  - *Correlation state.* Correlation rules are counted per source address in memory bounded
+    by address count, matches per address and the longest time span, and carried between
+    runs in `rulecorr_state.json` (mode 0600, atomic replace, a link refused, a size cap on
+    read). It holds addresses, times and digests (of the correlation's definition, its
+    group values, counted values and log lines), never a value an attacker sent. A
+    malformed or oversized file starts empty and says so; a link at the path is not
+    followed, and the stage reports an error and keeps its cursor until it is removed.
   - *Matches are display only*, like feed matches: they never change a judgement, a block,
     a playbook or an export.
   - *Detection drafts.* The detect agent checks each Sigma rule it drafts with the same

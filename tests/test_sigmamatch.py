@@ -237,13 +237,16 @@ def test_rules_without_an_id_or_with_a_repeated_id_are_left_out():
     assert src.left_out[sigmamatch.INVALID_RULE] + src.left_out[sigmamatch.NO_ID] == 2
 
 
-def test_a_correlation_rule_is_left_out_with_its_reason():
+def test_a_correlation_rule_is_loaded_and_an_unsupported_form_left_out_with_its_reason():
     base = rule(sel(command="id"), name="base")
     corr = {"title": "c", "id": str(uuid.uuid4()),
             "correlation": {"type": "event_count", "rules": ["base"], "group-by": ["src_ip"],
                             "timespan": "5m", "condition": {"gte": 3}}}
-    src = compile_rules("test", [base, corr])
-    assert src.loaded == 1 and src.left_out == {sigmamatch.CORRELATION: 1}
+    lte = {**corr, "id": str(uuid.uuid4()),
+           "correlation": {**corr["correlation"], "condition": {"lte": 3}}}
+    src = compile_rules("test", [base, corr, lte])
+    assert src.loaded == 1 and len(src.correlations) == 1
+    assert src.left_out == {sigmamatch.CORRELATION: 1}
 
 
 # ---- hostile rules -----------------------------------------------------------------------
@@ -440,8 +443,8 @@ def test_load_reads_the_sources_that_are_on_and_fresh(tmp_path):
     loaded = sigmamatch.load(s, now=NOW)
     assert loaded.rule_count == 2
     (status,) = loaded.source_status()
-    assert status == {"source_id": "rules-src", "rules": 2, "not_applicable": 0,
-                      "left_out": {}}
+    assert status == {"source_id": "rules-src", "rules": 2, "correlations": 0,
+                      "not_applicable": 0, "left_out": {}}
     assert {m.title for m in loaded.match_event(ev(command="wget x; id"))} == {"First rule"}
     # Compiled once while the source is unchanged.
     compiled = sigmamatch._CACHE["rules-src"]
