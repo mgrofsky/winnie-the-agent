@@ -1,9 +1,7 @@
 """One flat event vocabulary over every protocol the sensor logs, for rule matching.
 
 ``normalize`` turns one parsed log line (an SSH line from ``SSH/ssh_server.py`` or a
-listener ``ListenerEvent``) into a flat record with fixed field names. ``item_events``
-yields those records for one SSH session or one campaign (``agents.sessions``), in time
-order.
+listener ``ListenerEvent``) into a flat record with fixed field names.
 
 Fields (each present only when the line carries it):
 
@@ -41,13 +39,10 @@ from __future__ import annotations
 import base64
 import binascii
 import datetime
-import os
 import re
-from typing import Iterator, Optional, Union
+from typing import Optional, Union
 
-from agents.budget import ip_key
-from agents.sessions import (SQL_PROTOCOLS, SSH_PROTOCOL, TRAP_PROTOCOLS, Campaign, Session,
-                             captured_sha256, iter_records, valid_port)
+from agents.sessions import SQL_PROTOCOLS, SSH_PROTOCOL, Session, captured_sha256, valid_port
 
 Value = Union[str, int, bool]
 
@@ -55,7 +50,6 @@ MAX_TEXT = 512          # most string fields
 MAX_LONG = 4096         # command, statement, HTTP body and path, HL7 message
 MAX_SHORT = 64          # names, verbs, ids
 MAX_B64 = 8192          # SSH ``details`` characters decoded (a multiple of 4); the rest is cut
-MAX_ITEM_EVENTS = 10_000
 
 PROTOCOL_RE = re.compile(r"[a-z0-9]{1,16}")
 SHA256_RE = re.compile(r"[0-9a-f]{64}")
@@ -324,58 +318,3 @@ def normalize(rec) -> dict[str, Value]:
     else:
         _listener(out, rec, protocol)
     return out
-
-
-# ---- per session or campaign --------------------------------------------------------------
-
-def _belongs(item: Union[Session, Campaign], rec: dict, task: str, protocol: str,
-             dt: datetime.datetime) -> bool:
-    if isinstance(item, Session):
-        return protocol == SSH_PROTOCOL and task == item.session_id
-    if protocol != item.protocol:
-        return False
-    if protocol == SSH_PROTOCOL:
-        return task in item.connections          # login-only connections, folded in whole
-    if not item.window_start <= dt < item.window_end:
-        return False
-    ip = rec.get("src_ip")
-    if not isinstance(ip, str) or ip in ("-", ""):
-        return False                             # listener-wide lines belong to no campaign
-    return task in item.connections or ip_key(ip[:64]) == item.src_ip
-
-
-def item_events(log_path: os.PathLike | str, item: Union[Session, Campaign],
-                limit: int = MAX_ITEM_EVENTS) -> Iterator[dict[str, Value]]:
-    """The normalized records of one SSH session or campaign, oldest first (lines with the
-    same time keep log order). Reads only the item's byte range of the log, keeps the lines
-    ``agents.sessions.parse_log`` would have given it, and yields at most ``limit``."""
-    start = item.first_offset
-    end = item.last_offset
-    if start < 0 or end <= start:
-        return
-    found: list[tuple[datetime.datetime, int, dict]] = []
-    try:
-        for offset, _, rec in iter_records(log_path, start):
-            if offset >= end:
-                break
-            if not rec:
-                continue
-            dt = _time(rec.get("timestamp"))
-            task = rec.get("task_name")
-            protocol = rec.get("sensor_protocol")
-            if dt is None or not isinstance(task, str) or task in ("", "-") \
-                    or not isinstance(protocol, str):
-                continue
-            protocol = protocol[:16].lower()
-            if protocol not in TRAP_PROTOCOLS and protocol != SSH_PROTOCOL:
-                continue
-            if not _belongs(item, rec, task[:128], protocol, dt):
-                continue
-            found.append((dt, offset, normalize(rec)))
-            if len(found) >= limit:
-                break
-    except OSError:
-        return
-    found.sort(key=lambda entry: (entry[0], entry[1]))
-    for _, _, record in found:
-        yield record

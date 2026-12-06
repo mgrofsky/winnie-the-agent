@@ -6,7 +6,7 @@ import pytest
 from agent_fakes import T0, b64, ssh_session, trap_event, ts, write_log
 
 from agents import normevent
-from agents.normevent import MAX_LONG, MAX_TEXT, decode_command, item_events, normalize, unescape
+from agents.normevent import MAX_LONG, MAX_TEXT, decode_command, normalize, unescape
 from agents.playbooks import derive_facts
 from agents.sessions import parse_log
 from agents.triage import IocType, deterministic_campaign, extract_iocs
@@ -360,66 +360,6 @@ def test_fuzzed_values_never_raise():
                 rec.pop("event")
             check_bounded(normalize(rec))
             check_bounded(normalize({**rec, "data": value}))
-
-
-# ---- per session and campaign ---------------------------------------------------------------
-
-def test_session_events_in_time_order(tmp_path):
-    recs = ssh_session("session-a", "203.0.113.7", ["uname -a", "id"])
-    recs.insert(3, trap_event("telnet", "command", "203.0.113.7", "telnet-9", minutes=0.15,
-                              data={"input": "ls"}))
-    recs += ssh_session("session-b", "203.0.113.8", ["whoami"], start=0.05)
-    # A line logged late by the other process sorts by its time.
-    late = recs.pop(1)
-    recs.append(late)
-    path = write_log(tmp_path / "log.jsonl", recs)
-    parsed = parse_log(path)
-    events = list(item_events(path, parsed.sessions["session-a"]))
-    assert {e["session"] for e in events} == {"session-a"}
-    assert [e["event"] for e in events] == ["connection", "auth_attempt", "command", "response",
-                                            "command", "response", "close"]
-    assert [e["command"] for e in events if e["event"] == "command"] == ["uname -a", "id"]
-    times = [e["time"] for e in events]
-    assert times == sorted(times)
-    assert len(list(item_events(path, parsed.sessions["session-a"], limit=2))) == 2
-
-
-def test_campaign_events(tmp_path):
-    recs = [trap_event("postgres", "auth_attempt", "192.0.2.50", "postgres-1", minutes=1,
-                       username="postgres", password="postgres", success=True),
-            trap_event("postgres", "command", "192.0.2.50", "postgres-1", minutes=2,
-                       message="SQL statement",
-                       data={"statement": "SELECT version()", "result": "rows:1"}),
-            trap_event("postgres", "command", "192.0.2.51", "postgres-2", minutes=2.5,
-                       message="SQL statement", data={"statement": "SELECT 2"}),
-            trap_event("mysql", "command", "192.0.2.50", "mysql-1", minutes=3,
-                       message="SQL statement", data={"statement": "SELECT 3"}),
-            trap_event("postgres", "limit", "-", "postgres-listener", minutes=3.5,
-                       data={"reason": "max_connections", "dropped": 3}),
-            trap_event("postgres", "command", "192.0.2.50", "postgres-3", minutes=4,
-                       message="SQL statement",
-                       data={"statement": "COPY t FROM PROGRAM 'id'"}),
-            trap_event("postgres", "command", "192.0.2.50", "postgres-4", minutes=61,
-                       message="SQL statement", data={"statement": "SELECT 'next hour'"})]
-    recs += ssh_session("session-login", "192.0.2.50", [], start=5)
-    path = write_log(tmp_path / "log.jsonl", recs)
-    parsed = parse_log(path)
-    camp = next(c for c in parsed.campaigns.values()
-                if c.protocol == "postgres" and c.src_ip == "192.0.2.50"
-                and c.window_start == T0)
-    events = list(item_events(path, camp))
-    assert [e.get("statement") for e in events] == [None, "SELECT version()",
-                                                    "COPY t FROM PROGRAM 'id'"]
-    assert events[0]["event"] == "auth_attempt"
-    ssh_camp = next(c for c in parsed.campaigns.values() if c.protocol == "ssh")
-    ssh_events = list(item_events(path, ssh_camp))
-    assert [e["event"] for e in ssh_events] == ["connection", "auth_attempt", "close"]
-
-
-def test_item_events_with_a_missing_log(tmp_path):
-    path = write_log(tmp_path / "log.jsonl", ssh_session("session-a", "203.0.113.7", ["id"]))
-    session = parse_log(path).sessions["session-a"]
-    assert list(item_events(tmp_path / "gone.jsonl", session)) == []
 
 
 # ---- SQL statements in campaigns ------------------------------------------------------------
