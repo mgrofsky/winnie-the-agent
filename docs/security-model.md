@@ -570,8 +570,8 @@ authentication only and are never rendered into a prompt.
   - *Suricata alerts.* With `[suricata]` on, the match stage reads the alert lines of the
     EVE file an optional Suricata container writes (the `suricata` compose profile, the
     upstream image; Winnie adds no Suricata code, rules or dependency). Suricata captures on
-    the host's interface with `NET_RAW`, `NET_ADMIN`, `SYS_NICE`, `SETUID`, `SETGID` and
-    `CHOWN` only, and shares nothing with the agents but its EVE volume, which they mount
+    the host's interface with `NET_RAW`, `NET_ADMIN`, `SYS_NICE`, `SETUID`, `SETGID`,
+    `SETPCAP`, `CHOWN` and `DAC_OVERRIDE` only, and shares nothing with the agents but its EVE volume, which they mount
     read-only and no trap container mounts. Its ruleset and any update key stay in its own
     volumes.
     - The file is untrusted: an alert's fields carry what an attacker sent (signature

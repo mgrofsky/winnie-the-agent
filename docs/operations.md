@@ -2230,8 +2230,9 @@ docker compose --profile suricata run --rm suricata suricata-update   # fetch th
 
 The container captures on the host's interface (`network_mode: host`). It drops every
 capability and adds back only the ones capture needs: `NET_RAW` and `NET_ADMIN` to open the
-interface, `SYS_NICE` for its worker threads, and `SETUID`, `SETGID` and `CHOWN` so the image's
-start-up can hand its directories to its own user. That user is 10001, the agents' uid, so
+interface, `SYS_NICE` for its worker threads, and `SETUID`, `SETGID`, `SETPCAP`, `CHOWN` and
+`DAC_OVERRIDE` so the image's start-up can set up its own user, hand it its directories and
+drop to it. That user is 10001, the agents' uid, so
 the agents can read `eve.json`. The image is pinned by tag; set `SURICATA_IMAGE` to choose
 another. The ruleset, its update sources and any update key live in Suricata's own volumes
 (`suricata-rules`, `suricata-etc`), never in Winnie's config. Suricata writes `eve.json` to

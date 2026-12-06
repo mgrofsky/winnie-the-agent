@@ -320,7 +320,7 @@ def test_the_suricata_sidecar_is_optional_and_shares_only_its_alert_file():
     assert s.get("network_mode") == "host" and "ports" not in s
     assert s["cap_drop"] == ["ALL"] and "no-new-privileges:true" in s["security_opt"]
     assert set(s["cap_add"]) == {"NET_RAW", "NET_ADMIN", "SYS_NICE", "SETUID", "SETGID",
-                                 "CHOWN"}
+                                 "SETPCAP", "CHOWN", "DAC_OVERRIDE"}
     assert not s.get("privileged")
     env = s.get("environment") or {}
     assert set(env) == {"PUID", "PGID"} and env["PUID"] == "10001"

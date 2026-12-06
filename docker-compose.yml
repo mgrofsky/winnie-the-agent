@@ -203,8 +203,9 @@ services:
   # The upstream image, pinned by tag (SURICATA_IMAGE overrides it); never built here. It
   # captures on the host's interface (network_mode: host) with the capabilities capture needs:
   # NET_RAW and NET_ADMIN to open the interface, SYS_NICE for its worker threads, and SETUID,
-  # SETGID and CHOWN for the image's start-up to hand its directories to its own suricata
-  # user (PUID/PGID 10001, the agents' uid, so they can read eve.json). The ruleset, its
+  # SETGID, SETPCAP, CHOWN and DAC_OVERRIDE for the image's start-up to set up its own
+  # suricata user (PUID/PGID 10001, the agents' uid, so they can read eve.json), hand it its
+  # directories and drop to it. The ruleset, its
   # update sources and any update key live in Suricata's own volumes, never in Winnie's
   # config. It writes eve.json to suricata-eve, which only agents and match-loop mount, read
   # only. Turn on [suricata] in config.ini (with [rules] enabled) to read the alerts.
@@ -213,7 +214,8 @@ services:
     profiles: ["suricata"]
     network_mode: host
     cap_drop: ["ALL"]
-    cap_add: ["NET_RAW", "NET_ADMIN", "SYS_NICE", "SETUID", "SETGID", "CHOWN"]
+    cap_add: ["NET_RAW", "NET_ADMIN", "SYS_NICE", "SETUID", "SETGID", "SETPCAP", "CHOWN",
+              "DAC_OVERRIDE"]
     security_opt: ["no-new-privileges:true"]
     restart: unless-stopped
     environment:
