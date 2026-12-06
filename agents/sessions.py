@@ -55,6 +55,7 @@ UTC = datetime.timezone.utc
 SSH_PROTOCOL = "ssh"
 TRAP_PROTOCOLS = {"sip", "ftp", "telnet", "postgres", "mysql", "mssql", "redis", "smtp",
                   "http", "mllp", "s3"}
+SQL_PROTOCOLS = {"postgres", "mysql", "mssql"}
 
 
 def _cap(value, limit: int = MAX_FIELD) -> str:
@@ -699,7 +700,10 @@ def parse_log(path: os.PathLike | str, window_minutes: int = 60,
                     and len(camp.post_login) < MAX_POST_LOGIN_KEPT:
                 camp.post_login.append(line)
         elif event == "command":
-            text = _cap(data.get("input") or data.get("command") or data.get("path")
+            # A SQL front-end's statement is the command; its message is only "SQL statement".
+            statement = data.get("statement") if protocol in SQL_PROTOCOLS else None
+            text = _cap((statement if isinstance(statement, str) and statement else None)
+                        or data.get("input") or data.get("command") or data.get("path")
                         or rec.get("message"), MAX_COMMAND)
             if len(camp.commands) < MAX_COMMANDS_KEPT:
                 camp.commands.append(text)
