@@ -93,48 +93,47 @@ On top of that SSH honeypot this project adds:
 <!-- field-stats:start -->
 ## What one sensor sees
 
-One sensor on the public internet logged this between 16 November 2026 and 6 December 2026 (2.7
-weeks). The operator's own test traffic and duplicate export lines are left out. The figures
-are refreshed weekly.
+One sensor on the public internet logged this over 2.7 weeks. The operator's own test traffic
+and duplicate export lines are left out.
 
 | | |
 |---|---|
-| Events | 760,273 |
-| Connections | 258,969 |
-| Source addresses | 4,250, from 950 networks in 124 countries |
+| Events | 760,710 |
+| Connections | 259,106 |
+| Source addresses | 4,255, from 950 networks in 124 countries |
 | First hostile action | 16 minutes after the first event |
-| Login attempts | 60,341, with 6,263 distinct usernames and 19,197 distinct passwords |
-| SSH and Telnet sessions that ran commands | 4,849; 667 of them tried to download a file |
+| Login attempts | 60,355, with 6,263 distinct usernames and 19,197 distinct passwords |
+| SSH and Telnet sessions that ran commands | 4,858; 668 of them tried to download a file |
 
 | Protocol | Events | Connections | Source addresses |
 |---|---|---|---|
-| SIP | 533,070 | 215,735 | 600 |
-| Telnet | 92,950 | 13,013 | 1,515 |
-| HTTP | 83,921 | 13,475 | 1,177 |
-| MySQL | 25,538 | 7,747 | 287 |
-| SSH | 21,498 | 8,016 | 815 |
-| S3 | 1,810 | 608 | 272 |
-| FTP | 1,486 | 375 | 213 |
+| SIP | 533,146 | 215,806 | 601 |
+| Telnet | 93,159 | 13,027 | 1,517 |
+| HTTP | 84,010 | 13,505 | 1,179 |
+| MySQL | 25,543 | 7,748 | 287 |
+| SSH | 21,546 | 8,034 | 817 |
+| S3 | 1,816 | 610 | 272 |
+| FTP | 1,490 | 376 | 214 |
 
 What the visitors did, each address counted once under the most serious thing it did:
 
 | Activity | Source addresses | Share |
 |---|---|---|
-| Inventory and reconnaissance only | 2,963 | 69.7% |
-| Hands-on activity (shell commands, SQL statements, uploads) | 601 | 14.1% |
+| Inventory and reconnaissance only | 2,966 | 69.7% |
+| Hands-on activity (shell commands, SQL statements, uploads) | 602 | 14.1% |
 | Credential guessing | 445 | 10.5% |
 | Toll fraud (SIP calls to dialed numbers) | 98 | 2.3% |
 | Exploit attempts aimed at other software | 77 | 1.8% |
-| Hunting for secrets and configuration files | 55 | 1.3% |
+| Hunting for secrets and configuration files | 56 | 1.3% |
 | Other flagged events | 11 | 0.3% |
 
 - A few sources make most of the traffic: the busiest 1% of addresses (43) sent 87.7% of
   events, and 86.9% of addresses appeared on one day only.
-- The largest single activity by volume is toll fraud: 305,997 events, 40.3% of all events,
+- The largest single activity by volume is toll fraud: 306,064 events, 40.3% of all events,
   from 98 addresses.
 - Of the 196 sources that guessed credentials at volume, 33 (16.8%) did so at a near-constant
   interval.
-- One SSH client string, `SSH-2.0-libssh-0.2`, made 3,780 of the 8,016 SSH connections.
+- One SSH client string, `SSH-2.0-libssh-0.2`, made 3,792 of the 8,034 SSH connections.
 
 The figures come from the sensor's exported event lines. Counts by address treat each address
 as one source.
