@@ -166,8 +166,10 @@ Each `[[feed]]` table has:
   `allow_query = true`.
 - `format`: `lines`, `csv` (with `column`, a number from 0 or a header name with
   `has_header = true`), `json` (with `list_path` and `value_path`, dotted keys) or `jsonl`
-  (with `value_path`).
-- `kind`: `address`, `hash` (SHA-256), `domain` or `url`.
+  (with `value_path`); for a rule source, `file`, `archive` or `folder` (with `path` in
+  place of `url`).
+- `kind`: `address`, `hash` (SHA-256), `domain` or `url`; for a rule source, `sigma`,
+  `yara` or `stix`.
 - `interval_minutes`: from 5 to 10080. Use the provider's stated download interval.
 - `expires_hours`: from 1 to 2160, covering at least two intervals. A feed not refreshed
   within it stops matching and shows as stale.
@@ -176,7 +178,34 @@ Each `[[feed]]` table has:
   in `feeds.toml`, never here.
 - `terms_url`: the provider's terms page, required for a catalog entry.
 - Optional: `attribution` (a credit line the console shows), `allow_empty` (an empty list
-  is a valid answer), `max_bytes` and `max_entries` (below the `[feeds]` caps).
+  is a valid answer), `max_bytes` and `max_entries` (below the `[feeds]` caps; a rule
+  source takes `max_bytes` only), and `redirect_hosts` (catalog only: exact host names one
+  redirect may go to, for a provider whose downloads answer with a redirect).
+
+### Rule sources
+
+A rule source brings detection rules as data: Sigma, YARA or STIX files the operator fetches
+from a provider with their own key, or keeps in a local folder. The rules stay in
+`<state-dir>/rules/` on the sensor; this repository holds only the code that reads them and
+the shipped catalog entry, `sigmahq-core` (the public SigmaHQ core rule set, Detection Rule
+License 1.1). To add one, put a `[[custom]]` table in `feeds.toml` (or use the Feeds screen)
+with a rule kind and format, for example:
+
+```toml
+[[custom]]
+id = "own-yara"
+name = "Our YARA rules"
+format = "folder"
+path = "/srv/winnie-rules/yara"
+kind = "yara"
+interval_minutes = 60
+needs_key = false
+expires_hours = 24
+```
+
+Then `python -m agents feeds test own-yara` shows how many files would be kept and why the
+rest are left out, without saving anything. The checks on each file are in
+[operations.md](../docs/operations.md#rule-sources).
 
 To add an entry, check the provider's current URL, format, key requirement, terms and
 download interval, append a `[[feed]]` table, then run `uv run pytest -q tests/test_feeds.py`

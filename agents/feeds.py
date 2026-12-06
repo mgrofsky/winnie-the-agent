@@ -40,7 +40,8 @@ Feed fields (catalog and custom): ``id``, ``name``, ``url``, ``format`` (``lines
 ``max_entries``. Unknown fields and wrong types refuse the whole file.
 
 The fetch, for each enabled feed that is due: an HTTPS GET to port 443 of a host whose every
-address is public, connected to the address that was checked, no redirects, one deadline,
+address is public, connected to the address that was checked, no redirects (one for a
+catalog entry with ``redirect_hosts``, below), one deadline,
 ``Accept-Encoding: gzip`` and the saved ``ETag`` / ``Last-Modified`` validators. The body is
 capped (compressed and decompressed), parsed with ``agents.feedparse`` and stored with
 ``agents.feedstore.replace_feed``. A failure records the error and keeps the last good copy;
@@ -50,6 +51,15 @@ read when the request is built and is sent only in the feed's key header.
 Triage looks up each record's source in the store with ``FeedMatcher`` and keeps the
 matches on the record (``TriageRecord.feed_matches``), and each captured upload's SHA-256
 against the hash feeds (``FileEntry.feed_matches``), shown only.
+
+Rule sources are feeds of kind ``sigma``, ``yara`` or ``stix`` (``agents.rulestore``). Their
+formats are ``file`` (one rule file), ``archive`` (a zip or tar.gz of rule files) and
+``folder`` (no fetch: ``path`` names a local folder of rule files; ``url`` is left out). A
+rule kind takes only a rule format and a list kind only a list format. A rule source is
+fetched like a list feed, under ``[feeds] rule_max_bytes``, and stored under
+``<state-dir>/rules/<id>/``. A catalog entry may list ``redirect_hosts``: one redirect to an
+``https`` URL on port 443 of one of those hosts is followed, to a pinned public address,
+without the key header. A custom feed cannot set it.
 """
 
 from __future__ import annotations
@@ -72,7 +82,7 @@ from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import urlsplit
 
-from agents import feedparse, feedstore
+from agents import feedparse, feedstore, rulestore
 from agents.addresses import is_public
 from agents.connectors.base import DestinationError, pin_address
 from agents.connectors.http import (DeadlineExceeded, InvalidSecret, ResponseTooLarge,
@@ -116,6 +126,19 @@ MAX_MAX_ENTRIES = 5_000_000
 DEFAULT_MAX_FEEDS = 50
 DEFAULT_TIMEOUT = 60.0
 MAX_TIMEOUT = 600.0
+DEFAULT_RULE_MAX_BYTES = 32 * 1024 * 1024
+MAX_REDIRECT_HOSTS = 4
+MAX_REDIRECT_URL_LEN = 4096            # a signed release-download URL is long
+
+FORMATS = feedparse.FORMATS + rulestore.RULE_FORMATS
+KINDS = feedparse.KINDS + rulestore.RULE_KINDS
+_HOST_NAME = re.compile(r"(?=.{1,253}\Z)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+"
+                        r"[a-z]{2,63}")
+
+
+def is_rule(feed: "FeedDef") -> bool:
+    """Whether the feed is a rule source (a ``sigma``, ``yara`` or ``stix`` kind)."""
+    return rulestore.is_rule_kind(feed.kind)
 
 _HEADER_NAME = re.compile(r"[A-Za-z0-9-]{1,64}")
 # Headers the fetch sets itself or that change how the request is framed.
@@ -168,19 +191,22 @@ class FeedDef:
     has_header: bool = False
     list_path: Optional[str] = None
     value_path: Optional[str] = None
+    path: Optional[str] = None             # a folder source's folder
+    redirect_hosts: tuple = ()             # catalog only: hosts one redirect may go to
 
 
 _FEED_FIELDS = tuple(f.name for f in fields(FeedDef))
 _FORMAT_KEYS = {"lines": (), "csv": ("column", "has_header"),
-                "json": ("list_path", "value_path"), "jsonl": ("value_path",)}
+                "json": ("list_path", "value_path"), "jsonl": ("value_path",),
+                "file": (), "archive": (), "folder": ()}
 _ALL_FORMAT_KEYS = ("column", "has_header", "list_path", "value_path")
 
 
-def check_url(url: object, allow_query: bool = False) -> str:
+def check_url(url: object, allow_query: bool = False, max_len: int = MAX_URL_LEN) -> str:
     """The URL when it may be fetched: ``https``, port 443, no user information, no
     fragment, a query string only with ``allow_query``, a public address when the host is a
     literal. Raises ``FeedFetchError`` with fixed text."""
-    if not isinstance(url, str) or not 0 < len(url) <= MAX_URL_LEN or not url.isascii():
+    if not isinstance(url, str) or not 0 < len(url) <= max_len or not url.isascii():
         raise FeedFetchError("the URL must be an ASCII https URL")
     if any(ord(c) <= 0x20 or ord(c) == 0x7F for c in url) or "\\" in url:
         raise FeedFetchError("the URL holds spaces, control characters or backslashes")
@@ -251,17 +277,44 @@ def _feed_def(raw: object, where: str, *, custom: bool, error=CatalogError,
     allow_query = raw.get("allow_query", False)
     if not isinstance(allow_query, bool):
         raise error(f"{where}: allow_query must be true or false")
-    url = need("url")
-    try:
-        check_url(url, allow_query)
-    except FeedFetchError as exc:
-        raise error(f"{where}: url: {exc}") from None
     fmt = need("format")
-    if fmt not in feedparse.FORMATS:
-        raise error(f"{where}: format must be one of {', '.join(feedparse.FORMATS)}")
+    if fmt not in FORMATS:
+        raise error(f"{where}: format must be one of {', '.join(FORMATS)}")
     kind = need("kind")
-    if kind not in feedparse.KINDS:
-        raise error(f"{where}: kind must be one of {', '.join(feedparse.KINDS)}")
+    if kind not in KINDS:
+        raise error(f"{where}: kind must be one of {', '.join(KINDS)}")
+    rule = rulestore.is_rule_kind(kind)
+    if rule != (fmt in rulestore.RULE_FORMATS):
+        wanted = rulestore.RULE_FORMATS if rule else feedparse.FORMATS
+        raise error(f"{where}: format must be one of {', '.join(wanted)} for kind {kind}")
+    url, path = raw.get("url"), raw.get("path")
+    if fmt == "folder":
+        if url is not None:
+            raise error(f"{where}: url is not used by format folder; set path")
+        try:
+            rulestore.check_folder_path(need("path"))
+        except ValueError as exc:
+            raise error(f"{where}: {exc}") from None
+        url = ""
+    else:
+        if path is not None:
+            raise error(f"{where}: path is used by format folder only")
+        url = need("url")
+        try:
+            check_url(url, allow_query)
+        except FeedFetchError as exc:
+            raise error(f"{where}: url: {exc}") from None
+    redirect_hosts = raw.get("redirect_hosts")
+    if redirect_hosts is not None:
+        if custom:
+            raise error(f"{where}: redirect_hosts is for catalog feeds only")
+        if fmt == "folder" or not isinstance(redirect_hosts, list) \
+                or not 0 < len(redirect_hosts) <= MAX_REDIRECT_HOSTS \
+                or not all(isinstance(h, str) and _HOST_NAME.fullmatch(h)
+                           for h in redirect_hosts):
+            raise error(f"{where}: redirect_hosts must list 1 to {MAX_REDIRECT_HOSTS} "
+                        "lower-case host names")
+    redirect_hosts = tuple(redirect_hosts or ())
     interval = need("interval_minutes")
     low = MIN_INTERVAL_MINUTES if custom else MIN_CATALOG_INTERVAL_MINUTES
     if not _is_int(interval) or not low <= interval <= MAX_INTERVAL_MINUTES:
@@ -277,6 +330,8 @@ def _feed_def(raw: object, where: str, *, custom: bool, error=CatalogError,
     if not isinstance(needs_key, bool):
         raise error(f"{where}: needs_key must be true or false")
     key_header, key_prefix = raw.get("key_header"), raw.get("key_prefix")
+    if needs_key and fmt == "folder":
+        raise error(f"{where}: needs_key is for fetched feeds; a folder needs no key")
     if needs_key:
         if not isinstance(key_header, str) or not _HEADER_NAME.fullmatch(key_header):
             raise error(f"{where}: a keyed feed needs key_header, a plain header name")
@@ -314,6 +369,11 @@ def _feed_def(raw: object, where: str, *, custom: bool, error=CatalogError,
                                     or not 1 <= max_entries <= MAX_MAX_ENTRIES):
         raise error(f"{where}: max_entries must be a whole number from 1 to "
                     f"{MAX_MAX_ENTRIES}")
+    if rule and max_entries is not None:
+        raise error(f"{where}: max_entries is for list feeds; a rule source is capped by "
+                    "max_bytes")
+    if fmt == "folder" and max_bytes is not None:
+        raise error(f"{where}: max_bytes is for fetched feeds")
 
     allowed = _FORMAT_KEYS[fmt]
     for key in _ALL_FORMAT_KEYS:
@@ -349,7 +409,8 @@ def _feed_def(raw: object, where: str, *, custom: bool, error=CatalogError,
                    key_prefix=key_prefix if needs_key else None, attribution=attribution,
                    allow_empty=allow_empty, allow_query=allow_query, max_bytes=max_bytes,
                    max_entries=max_entries, column=column, has_header=has_header,
-                   list_path=list_path, value_path=value_path)
+                   list_path=list_path, value_path=value_path,
+                   path=path if fmt == "folder" else None, redirect_hosts=redirect_hosts)
 
 
 def _read_toml(path: Path, cap: int, error, what: str) -> dict:
@@ -562,6 +623,8 @@ def operator_text(op: OperatorFeeds) -> str:
         lines += ["", "[[custom]]"]
         for name in _FEED_FIELDS:
             value = getattr(item.feed, name)
+            if name == "url" and item.feed.format == "folder":
+                continue
             if name in ("id", "name", "url", "format", "kind", "interval_minutes",
                         "needs_key", "expires_hours") or value != getattr(defaults, name):
                 lines.append(f"{name} = {_toml_value(value)}")
@@ -654,11 +717,22 @@ class FeedsSettings:
     # Whether this process fetches. Off in a process without egress that only matches
     # against a store another process fills.
     fetch: bool = True
+    # The byte cap of one rule source's download.
+    rule_max_bytes: int = DEFAULT_RULE_MAX_BYTES
+    # The only directory the console may name a rule folder in; None: none.
+    rules_dir: Optional[Path] = None
+    # The rule store; None: ``rules`` beside the feed store.
+    rules: Optional[Path] = None
 
     @property
     def state_file(self) -> Path:
         """Fetch state (validators, next run, failures), beside the store."""
         return self.store.with_name(self.store.stem + "_fetch_state.json")
+
+    @property
+    def rules_root(self) -> Path:
+        """``<state dir>/rules``, where rule sources are stored."""
+        return self.rules if self.rules is not None else self.store.parent / rulestore.RULES_DIR
 
     @classmethod
     def from_config(cls, config, state_dir, detections_dir) -> "FeedsSettings":
@@ -698,13 +772,18 @@ class FeedsSettings:
                 return True
             raise ConfigError(f"[feeds] {name} must be true or false")
 
-        secret_dir_raw = (local.get("secret_dir", "") or "").strip()
-        if secret_dir_raw and (not os.path.isabs(secret_dir_raw)
-                               or len(secret_dir_raw) > MAX_SECRET_PATH_LEN
-                               or not secret_dir_raw.isprintable()):
-            raise ConfigError("[feeds] secret_dir must be an absolute path")
+        def folder(name: str) -> Optional[Path]:
+            raw = (local.get(name, "") or "").strip()
+            if raw and (not os.path.isabs(raw) or len(raw) > MAX_SECRET_PATH_LEN
+                        or not raw.isprintable()):
+                raise ConfigError(f"[feeds] {name} must be an absolute path")
+            return Path(raw) if raw else None
+
         return cls(enabled=flag("enabled", False), fetch=flag("fetch", True),
-                   secret_dir=Path(secret_dir_raw) if secret_dir_raw else None,
+                   secret_dir=folder("secret_dir"), rules_dir=folder("rules_dir"),
+                   rules=state_dir / rulestore.RULES_DIR,
+                   rule_max_bytes=num("rule_max_bytes", DEFAULT_RULE_MAX_BYTES, MIN_MAX_BYTES,
+                                      MAX_MAX_BYTES),
                    catalog=path("catalog", Path(detections_dir) / CATALOG_IN_DETECTIONS),
                    store=path("store", state_dir / DEFAULT_STORE),
                    operator_file=path("operator_file", state_dir / DEFAULT_OPERATOR_FILE),
@@ -774,8 +853,35 @@ def matcher(settings: FeedsSettings, exclude=()) -> Optional[FeedMatcher]:
                        only=[f.feed.id for f in active if f.enabled])
 
 
+def rule_sources_on(settings: FeedsSettings) -> frozenset:
+    """The ids of the rule sources that are on; none when ``[feeds] enabled`` is off.
+    Raises ``CatalogError`` or ``OperatorError`` when the files cannot be read."""
+    if not settings.enabled:
+        return frozenset()
+    active, _unknown = load_feeds(settings)
+    return frozenset(f.feed.id for f in active if f.enabled and is_rule(f.feed))
+
+
+def rule_sources(settings: FeedsSettings, kind: Optional[str] = None, *,
+                 now: Optional[datetime.datetime] = None) -> list:
+    """``rulestore.SourceInfo`` for each stored rule source of ``kind`` that is on."""
+    return rulestore.sources(settings.rules_root.parent, kind,
+                             only=rule_sources_on(settings), now=now)
+
+
+def rule_files(settings: FeedsSettings, source_id: str, *,
+               now: Optional[datetime.datetime] = None):
+    """``(name, bytes)`` for each file of a rule source that is on, fetched and not stale."""
+    return rulestore.rule_files(settings.rules_root.parent, source_id,
+                                only=rule_sources_on(settings), now=now)
+
+
 def _caps(feed: FeedDef, settings: FeedsSettings) -> tuple[int, int]:
-    """The feed's byte and entry caps: its own when set, never above the global ones."""
+    """The feed's byte and entry caps: its own when set, never above the global ones. A rule
+    source's byte cap is ``rule_max_bytes``."""
+    if is_rule(feed):
+        cap = settings.rule_max_bytes
+        return min(feed.max_bytes or cap, cap), 0
     return (min(feed.max_bytes or settings.max_bytes, settings.max_bytes),
             min(feed.max_entries or settings.max_entries, settings.max_entries))
 
@@ -888,6 +994,8 @@ def fingerprint(feed: FeedDef) -> str:
     """What the saved validators depend on: a changed URL or parse setting refetches."""
     parts = [feed.url, feed.format, feed.kind, feed.column, feed.has_header, feed.list_path,
              feed.value_path]
+    if is_rule(feed):
+        parts += [feed.path, list(feed.redirect_hosts)]
     return hashlib.sha256(json.dumps(parts).encode("utf-8")).hexdigest()
 
 
@@ -956,6 +1064,55 @@ def _key_header(feed: ActiveFeed) -> dict[str, str]:
     return {feed.feed.key_header: (feed.feed.key_prefix or "") + value}
 
 
+def _get(url: str, headers: dict, settings: FeedsSettings, max_bytes: int, transport,
+         resolver) -> tuple[int, dict, bytes]:
+    """One GET to the host's checked, pinned address. Raises ``FeedFetchError`` with fixed
+    text; nothing from the headers or the URL reaches a message."""
+    host = urlsplit(url).hostname or ""
+    failure: Optional[str] = None
+    address = ""
+    try:
+        address = pin_address(host, 443) if resolver is None else \
+            pin_address(host, 443, resolver=resolver)
+    except DestinationError as exc:
+        failure = str(exc)[:120]
+    if failure:
+        raise FeedFetchError(failure)
+    status, got, body = 0, {}, b""
+    try:
+        status, got, body = transport.fetch("GET", url, headers, None,
+                                            settings.timeout_seconds, address,
+                                            max_bytes=max_bytes)
+        status = int(status)
+    except ResponseTooLarge:
+        failure = f"the download is larger than {max_bytes} bytes"
+    except DeadlineExceeded:
+        failure = f"the download took longer than {settings.timeout_seconds:g} seconds"
+    except Exception as exc:  # noqa: BLE001 - the type only: a message can carry a header
+        failure = f"the request failed ({type(exc).__name__})"
+    if failure:
+        raise FeedFetchError(failure)
+    return status, {str(k).lower(): str(v) for k, v in (got or {}).items()}, body
+
+
+def _redirect_target(location: Optional[str], hosts: tuple) -> str:
+    """The redirect's URL when it may be followed: absolute, ``https``, port 443, not cut
+    short by the header cap, and on one of ``hosts`` exactly. The URL itself (which may
+    carry a signed query string) never reaches a message."""
+    if not location:
+        raise FeedFetchError("a redirect without a location is refused")
+    if len(location) >= UrlTransport.MAX_LOCATION_VALUE:
+        raise FeedFetchError("a redirect location that is too long is refused")
+    try:
+        target = check_url(location, allow_query=True, max_len=MAX_REDIRECT_URL_LEN)
+    except FeedFetchError as exc:
+        raise FeedFetchError(f"the redirect is refused: {exc}") from None
+    host = (urlsplit(target).hostname or "").lower()
+    if host not in hosts:
+        raise FeedFetchError("a redirect to a host the feed does not list is refused")
+    return target
+
+
 @dataclass(frozen=True)
 class Download:
     status: str                         # "ok" or "not modified"
@@ -976,36 +1133,27 @@ def download(feed: ActiveFeed, settings: FeedsSettings, *, transport=None, resol
             headers["If-None-Match"] = conditional.etag
         if conditional.last_modified:
             headers["If-Modified-Since"] = conditional.last_modified
+    plain_headers = dict(headers)
     headers.update(_key_header(feed))
-    host = urlsplit(url).hostname or ""
-    failure: Optional[str] = None
-    try:
-        address = pin_address(host, 443) if resolver is None else \
-            pin_address(host, 443, resolver=resolver)
-    except DestinationError as exc:
-        failure = str(exc)[:120]
-    if failure:
-        raise FeedFetchError(failure)
     transport = transport if transport is not None else UrlTransport()
-    status, got, body = 0, {}, b""
-    try:
-        status, got, body = transport.fetch("GET", url, headers, None,
-                                            settings.timeout_seconds, address,
-                                            max_bytes=max_bytes)
-        status = int(status)
-    except ResponseTooLarge:
-        failure = f"the download is larger than {max_bytes} bytes"
-    except DeadlineExceeded:
-        failure = f"the download took longer than {settings.timeout_seconds:g} seconds"
-    except Exception as exc:  # noqa: BLE001 - the type only: a message can carry a header
-        failure = f"the request failed ({type(exc).__name__})"
-    if failure:
-        raise FeedFetchError(failure)
-    got = {str(k).lower(): str(v) for k, v in (got or {}).items()}
+    status, got, body = _get(url, headers, settings, max_bytes, transport, resolver)
     if status == 304:
         if conditional is None:
             raise FeedFetchError("a not-modified answer to a request that asked for the body")
         return Download("not modified")
+    if 300 <= status < 400 and feed.feed.redirect_hosts and \
+            status in (301, 302, 303, 307, 308):
+        target = _redirect_target(got.get("location"), feed.feed.redirect_hosts)
+        # A fresh set of headers: the key header is never sent to the redirect's host.
+        status, got, body = _get(target, dict(plain_headers), settings, max_bytes,
+                                 transport, resolver)
+        if status == 304:
+            if conditional is None:
+                raise FeedFetchError("a not-modified answer to a request that asked for "
+                                     "the body")
+            return Download("not modified")
+        if 300 <= status < 400:
+            raise FeedFetchError(f"a second redirect is refused (HTTP {status})")
     if 300 <= status < 400:
         raise FeedFetchError(f"redirect refused (HTTP {status})")
     if status != 200:
@@ -1058,9 +1206,16 @@ def _fetch_one(feed: ActiveFeed, state: Optional[FetchState], settings: FeedsSet
     stale_validators = False
     new = FetchState(fingerprint=fp, attempted_at=now)
     try:
-        got = download(feed, settings, transport=transport, resolver=resolver,
-                       conditional=conditional)
-        if got.status == "not modified":
+        if is_rule(feed.feed):
+            result, new = _fetch_rules(feed, settings, conditional, new, now, expires,
+                                       transport=transport, resolver=resolver)
+            got = None
+        else:
+            got = download(feed, settings, transport=transport, resolver=resolver,
+                           conditional=conditional)
+        if got is None:
+            pass
+        elif got.status == "not modified":
             try:
                 feedstore.touch_feed(settings.store, feed.feed.id, fetched_at=now,
                                      expires_at=expires)
@@ -1103,6 +1258,49 @@ def _fetch_one(feed: ActiveFeed, state: Optional[FetchState], settings: FeedsSet
             and stored.fetched_at is not None and not stale_validators:
         new = replace(new, etag=state.etag, last_modified=state.last_modified)
     return {"status": "error", "error": error, "next_try": _iso(now + wait)}, new
+
+
+def _fetch_rules(feed: ActiveFeed, settings: FeedsSettings,
+                 conditional: Optional[FetchState], new: FetchState, now: datetime.datetime,
+                 expires: datetime.datetime, *, transport, resolver) -> tuple[dict, FetchState]:
+    """One rule source: download (or read its folder) and swap a new copy into the rule
+    store. Raises ``FeedFetchError`` with fixed text."""
+    d = feed.feed
+    root = settings.rules_root
+    try:
+        if d.format == "folder":
+            tally = rulestore.build(root, d.id, d.kind, d.format, folder=d.path,
+                                    fetched_at=now, expires_at=expires,
+                                    allow_empty=d.allow_empty)
+            return {"status": "read", "files": len(tally.kept),
+                    "left_out": sum(tally.left_out.values())}, new
+        got = download(feed, settings, transport=transport, resolver=resolver,
+                       conditional=conditional)
+        if got.status == "not modified":
+            rulestore.touch(root, d.id, fetched_at=now, expires_at=expires)
+            return {"status": "not modified"}, replace(
+                new, etag=conditional.etag if conditional else None,
+                last_modified=conditional.last_modified if conditional else None)
+        tally = rulestore.build(root, d.id, d.kind, d.format, body=got.body, fetched_at=now,
+                                expires_at=expires, allow_empty=d.allow_empty)
+    except rulestore.RuleSourceError as exc:
+        raise FeedFetchError(f"the rule source is refused: {str(exc)[:200]}") from None
+    except OSError as exc:
+        raise FeedFetchError(f"the rule store cannot be written ({type(exc).__name__})") \
+            from None
+    return {"status": "fetched", "files": len(tally.kept),
+            "left_out": sum(tally.left_out.values())}, \
+        replace(new, etag=got.etag, last_modified=got.last_modified)
+
+
+def _stored_rules(settings: FeedsSettings) -> dict:
+    root = settings.rules_root
+    out = {}
+    for sid in rulestore.stored_ids(root):
+        info = rulestore.source_info(root, sid)
+        if info is not None:
+            out[sid] = info
+    return out
 
 
 @contextlib.contextmanager
@@ -1167,16 +1365,27 @@ def run_fetch(settings: FeedsSettings, state_dir, *, only: Optional[str] = None,
             return {"status": "busy", "error": "another feed fetch is running"}
         stored = _stored(settings)
         on_ids = {f.feed.id for f in feeds if f.enabled}
+        # Each store keeps only the ids of its own kind that are on, so an id that moved
+        # between a list kind and a rule kind leaves nothing behind.
+        on_rules = {f.feed.id for f in feeds if f.enabled and is_rule(f.feed)}
         removed = []
-        for fid in sorted(set(stored) - on_ids):
+        for fid in sorted(set(stored) - (on_ids - on_rules)):
             try:
                 feedstore.remove_feed(settings.store, fid)
                 removed.append(fid)
             except feedstore.FeedStoreError:
                 log.warning("feeds: a turned-off feed could not be removed from the store")
+        for fid in rulestore.stored_ids(settings.rules_root):
+            if fid not in on_rules:
+                try:
+                    rulestore.remove_source(settings.rules_root, fid)
+                    removed.append(fid)
+                except OSError:
+                    log.warning("feeds: a turned-off rule source could not be removed")
         if removed:
-            summary["removed"] = removed
+            summary["removed"] = sorted(set(removed))
             stored = _stored(settings)
+        stored.update(_stored_rules(settings))
         states = load_state(settings.state_file)
         failed = 0
         for f in enabled:
@@ -1192,9 +1401,13 @@ def run_fetch(settings: FeedsSettings, state_dir, *, only: Optional[str] = None,
                 failed += 1
                 log.warning("feed %s: %s", fid, result["error"])
                 try:
-                    feedstore.record_error(settings.store, fid, result["error"],
-                                           name=f.feed.name, kind=f.feed.kind)
-                except feedstore.FeedStoreError:
+                    if is_rule(f.feed):
+                        rulestore.record_error(settings.rules_root, fid, f.feed.kind,
+                                               f.feed.format, result["error"], now)
+                    else:
+                        feedstore.record_error(settings.store, fid, result["error"],
+                                               name=f.feed.name, kind=f.feed.kind)
+                except (feedstore.FeedStoreError, rulestore.RuleSourceError):
                     log.warning("feed %s: the error could not be recorded in the store", fid)
                 _event(state_dir, now, fid, result["error"])
         try:
@@ -1230,6 +1443,8 @@ def try_active(settings: FeedsSettings, feed: ActiveFeed, *, transport=None,
     feed_id = feed.feed.id
     if feed.feed.needs_key and not (feed.secret_env or feed.secret_file):
         return {"feed": feed_id, "error": "no key is named for the feed in the feed file"}
+    if is_rule(feed.feed):
+        return _try_rules(settings, feed, transport=transport, resolver=resolver)
     try:
         got = download(feed, settings, transport=transport, resolver=resolver)
         parsed = parse(feed.feed, got.body, settings)
@@ -1243,6 +1458,31 @@ def try_active(settings: FeedsSettings, feed: ActiveFeed, *, transport=None,
     return {"feed": feed_id, "status": "ok", "bytes": len(got.body),
             "entries": len(parsed.entries), "dropped": parsed.dropped,
             "reasons": list(parsed.reasons), "samples": samples}
+
+
+def _try_rules(settings: FeedsSettings, feed: ActiveFeed, *, transport=None,
+               resolver=None) -> dict:
+    """``try_active`` for a rule source: the files kept, the files left out by reason and
+    up to five kept files by Winnie's name and size. No rule text."""
+    d = feed.feed
+    size = 0
+    try:
+        if d.format == "folder":
+            tally = rulestore.collect(d.kind, d.format, folder=d.path)
+        else:
+            got = download(feed, settings, transport=transport, resolver=resolver)
+            size = len(got.body)
+            tally = rulestore.collect(d.kind, d.format, body=got.body)
+    except FeedFetchError as exc:
+        return {"feed": d.id, "error": str(exc)[:300]}
+    except rulestore.RuleSourceError as exc:
+        return {"feed": d.id, "error": f"the rule source is refused: {str(exc)[:200]}"}
+    except Exception as exc:  # noqa: BLE001 - the type only
+        return {"feed": d.id, "error": f"the test failed ({type(exc).__name__})"}
+    kept = [{"name": n, "bytes": s} for n, s in list(tally.kept.items())[:MAX_SAMPLES]]
+    return {"feed": d.id, "status": "ok", "rule": True, "kind": d.kind, "bytes": size,
+            "files": len(tally.kept), "total_bytes": tally.total_bytes,
+            "left_out": dict(sorted(tally.left_out.items())), "kept": kept}
 
 
 def status(settings: FeedsSettings, now: Optional[datetime.datetime] = None) -> dict:
@@ -1260,8 +1500,26 @@ def status(settings: FeedsSettings, now: Optional[datetime.datetime] = None) -> 
         out["unknown_catalog_ids"] = unknown[:20]
     states = load_state(settings.state_file)
     stored = _stored(settings)
+    rules = {sid: rulestore.source_info(settings.rules_root, sid, now)
+             for sid in rulestore.stored_ids(settings.rules_root)}
     for f in feeds:
         st, sv = states.get(f.feed.id), stored.get(f.feed.id)
+        if is_rule(f.feed):
+            info = rules.get(f.feed.id)
+            out["feeds"].append({
+                "id": f.feed.id, "name": f.feed.name, "kind": f.feed.kind, "rule": True,
+                "format": f.feed.format, "source": "custom" if f.custom else "catalog",
+                "on": f.enabled, "interval_minutes": f.interval_minutes,
+                "terms_url": f.feed.terms_url,
+                "next_run": _iso(st.next_run) if st else None,
+                "failures": st.failures if st else 0,
+                "files": info.file_count if info else 0,
+                "left_out": info.left_out if info else {},
+                "fetched_at": info.fetched_at if info else None,
+                "expires_at": info.expires_at if info else None,
+                "stale": info.stale if info else False,
+                "last_error": info.last_error if info else None})
+            continue
         out["feeds"].append({
             "id": f.feed.id, "name": f.feed.name, "kind": f.feed.kind,
             "source": "custom" if f.custom else "catalog", "on": f.enabled,
@@ -1293,6 +1551,10 @@ def _status_text(report: dict) -> str:
             extra.append(f"next {f['next_run']}")
         if f["last_error"]:
             extra.append(f"last error: {f['last_error']}")
+        if f.get("rule"):
+            lines.append(f"{state} {f['id']:<24} {f['files']:>9} files    "
+                         + "; ".join([f"{f['kind']} rules", *extra]))
+            continue
         lines.append(f"{state} {f['id']:<24} {f['entries']:>9} entries  "
                      + "; ".join(extra))
     return "\n".join(lines)
@@ -1301,6 +1563,13 @@ def _status_text(report: dict) -> str:
 def _test_text(report: dict) -> str:
     if "error" in report:
         return f"{report.get('feed', '')}: {report['error']}".strip(": ")
+    if report.get("rule"):
+        left = report["left_out"]
+        lines = [f"{report['feed']}: {report['files']} {report['kind']} rule files kept "
+                 f"({report['total_bytes']} bytes), {sum(left.values())} left out"]
+        lines += [f"  left out: {reason}: {n}" for reason, n in left.items()]
+        lines += [f"  kept: {k['name']} ({k['bytes']} bytes)" for k in report["kept"]]
+        return "\n".join(lines)
     lines = [f"{report['feed']}: {report['entries']} entries, {report['dropped']} dropped, "
              f"{report['bytes']} bytes"]
     lines += [f"  dropped: {r}" for r in report["reasons"]]
@@ -1312,7 +1581,9 @@ def _fetch_text(report: dict) -> str:
     lines = [f"feeds fetch: {report.get('status')}"]
     for fid, r in report.get("feeds", {}).items():
         detail = r.get("error") or (f"{r['entries']} entries, {r['dropped']} dropped"
-                                    if "entries" in r else r.get("next_run") or "")
+                                    if "entries" in r else
+                                    f"{r['files']} files, {r['left_out']} left out"
+                                    if "files" in r else r.get("next_run") or "")
         lines.append(f"  {fid}: {r['status']}" + (f" ({detail})" if detail else ""))
     if report.get("error"):
         lines.append(f"error: {report['error']}")

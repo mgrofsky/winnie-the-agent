@@ -45,7 +45,7 @@ from pathlib import Path
 from typing import Callable, Optional
 from urllib.parse import urlsplit
 
-from agents import feedparse, feeds, feedstore
+from agents import feedparse, feeds, feedstore, rulestore
 from agents.connectors.base import DestinationError, pin_address
 
 log = logging.getLogger(__name__)
@@ -66,15 +66,15 @@ TEST_FIELDS = frozenset({"id", "feed"})
 FEED_FIELDS = frozenset({
     "id", "name", "url", "format", "kind", "column", "has_header", "list_path", "value_path",
     "key_header", "key_prefix", "secret_env", "secret_file", "interval_minutes",
-    "expires_hours", "enabled"})
+    "expires_hours", "enabled", "path"})
 TEXT_FIELDS = frozenset({"id", "name", "url", "format", "kind", "list_path", "value_path",
-                         "key_header", "key_prefix", "secret_env", "secret_file"})
+                         "key_header", "key_prefix", "secret_env", "secret_file", "path"})
 BOOL_FIELDS = frozenset({"has_header", "enabled", "on"})
 NUMBER_FIELDS = frozenset({"interval_minutes", "expires_hours"})
 # Field names a validator message may start with, for the screen's inline messages.
 _MESSAGE_FIELDS = ("interval_minutes", "expires_hours", "has_header", "list_path",
                    "value_path", "key_header", "key_prefix", "secret_env", "secret_file",
-                   "name", "url", "format", "kind", "column", "id")
+                   "needs_key", "name", "url", "format", "kind", "column", "path", "id")
 # What ``agents.feeds`` puts before a message: the table it names. Dropped, because the id
 # in it came from the request.
 _WHERE = re.compile(r"^(?:custom feed(?: \d+)?(?: \(?[a-z0-9][a-z0-9_-]{0,47}\)?)?"
@@ -201,6 +201,31 @@ def console_secret_rule(settings: feeds.FeedsSettings, secret_env: Optional[str]
         raise Refused(OUTSIDE_SECRET_DIR, "secret_file")
 
 
+NO_RULES_DIR = ("a rule folder can be named here only when [feeds] rules_dir is set; name it "
+                "in feeds.toml by hand")
+OUTSIDE_RULES_DIR = "a rule folder set here must be inside [feeds] rules_dir"
+
+
+def console_folder_rule(settings: feeds.FeedsSettings, path: Optional[str]) -> None:
+    """The console's rule for a folder source's path: inside ``[feeds] rules_dir`` once
+    symlinks are followed, with no ``..`` in the path given (the same handling as a key
+    file in ``secret_dir``). Raises ``Refused``."""
+    if path is None:
+        return
+    if settings.rules_dir is None:
+        raise Refused(NO_RULES_DIR, "path")
+    if ".." in Path(path).parts:
+        raise Refused(OUTSIDE_RULES_DIR, "path")
+    try:
+        base = os.path.realpath(settings.rules_dir)
+        target = os.path.realpath(path)
+        inside = target != base and os.path.commonpath([base, target]) == base
+    except (OSError, ValueError):
+        inside = False
+    if not inside:
+        raise Refused(OUTSIDE_RULES_DIR, "path")
+
+
 def _write_json(path: Path, payload: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
@@ -244,8 +269,12 @@ class FeedsScreen:
     def view(self) -> dict:
         s = self.settings
         out: dict = {"enabled": bool(s and s.enabled), "available": s is not None,
-                     "writable": False, "feeds": [], "formats": list(feedparse.FORMATS),
-                     "kinds": list(feedparse.KINDS),
+                     "writable": False, "feeds": [], "formats": list(feeds.FORMATS),
+                     "kinds": list(feeds.KINDS),
+                     "list_formats": list(feedparse.FORMATS),
+                     "rule_kinds": list(rulestore.RULE_KINDS),
+                     "rule_formats": list(rulestore.RULE_FORMATS),
+                     "rule_folders": bool(s and s.rules_dir is not None),
                      "limits": {"max_custom": feeds.MAX_CUSTOM_FEEDS,
                                 "max_on": s.max_feeds if s else 0,
                                 "min_interval_minutes": feeds.MIN_INTERVAL_MINUTES,
@@ -280,6 +309,10 @@ class FeedsScreen:
         finally:
             reader.close()
         for f in active:
+            if feeds.is_rule(f.feed):
+                info = rulestore.source_info(s.rules_root, f.feed.id, self.now())
+                out["feeds"].append(self._rule_view(f, states.get(f.feed.id), info))
+                continue
             out["feeds"].append(self._feed_view(f, states.get(f.feed.id),
                                                 stored.get(f.feed.id)))
         out["limits"]["custom"] = sum(1 for f in active if f.custom)
@@ -304,10 +337,36 @@ class FeedsScreen:
                 "failures": st.failures if st and f.enabled else 0}
         if d.needs_key:
             item["key_header"] = d.key_header
+        item["rule"] = False
         if d.format == "csv":
             item.update(column=d.column, has_header=d.has_header)
         elif d.format in ("json", "jsonl"):
             item.update(list_path=d.list_path, value_path=d.value_path)
+        return item
+
+    @staticmethod
+    def _rule_view(f: feeds.ActiveFeed, st: Optional[feeds.FetchState],
+                   info: Optional[rulestore.SourceInfo]) -> dict:
+        """A rule source's row: the store's file count and left-out counts, never a rule
+        or a file name from the source."""
+        d = f.feed
+        item = {"id": d.id, "name": d.name, "kind": d.kind, "format": d.format,
+                "rule": True, "on": f.enabled, "custom": f.custom, "needs_key": d.needs_key,
+                "url": d.url or None, "path": d.path, "terms_url": d.terms_url,
+                "attribution": d.attribution, "interval_minutes": f.interval_minutes,
+                "expires_hours": d.expires_hours, "secret_env": f.secret_env,
+                "secret_file": f.secret_file,
+                "last_fetch": info.fetched_at if info else None,
+                "entries": info.file_count if info else 0,
+                "files": info.file_count if info else 0,
+                "left_out": info.left_out if info else {},
+                "expires_at": info.expires_at if info else None,
+                "stale": bool(info.stale) if info else False,
+                "last_error": info.last_error if info else None,
+                "next_run": _iso(st.next_run) if st and f.enabled else None,
+                "failures": st.failures if st and f.enabled else 0}
+        if d.needs_key:
+            item["key_header"] = d.key_header
         return item
 
     # ---- changes -------------------------------------------------------------------------
@@ -447,13 +506,16 @@ class FeedsScreen:
         for key in ("key_header", "key_prefix"):
             if key in fields:
                 raw[key] = fields[key]
-        for key in ("name", "url", "format", "kind", "interval_minutes", "expires_hours"):
+        where = "path" if raw.get("format") == "folder" else "url"
+        for key in ("name", where, "format", "kind", "interval_minutes", "expires_hours"):
             if key not in raw:
                 raise Refused(f"{key} is required", key)
         try:
             item = feeds.custom_feed(raw)
         except feeds.OperatorError as exc:
             raise Refused(*_fixed(str(exc))) from None
+        if item.feed.format == "folder":
+            return item
         if saving:
             # A test resolves and checks the name itself, inside its limits.
             self._check_host(item.feed.url)
@@ -482,6 +544,7 @@ class FeedsScreen:
             settings = self._ready()
             item = self._definition(fields, saving=True)
             console_secret_rule(settings, item.secret_env, item.secret_file)
+            console_folder_rule(settings, item.feed.path)
             fid = item.feed.id
             with self._locked(settings):
                 catalog, op = self._load(settings)
@@ -495,8 +558,11 @@ class FeedsScreen:
                 new = replace(op, custom=op.custom + (item,))
                 self._accept(settings, catalog, new)
                 audit = {"action": "add", "id": fid, "custom": True, "on": item.enabled,
-                         "url": item.feed.url, "format": item.feed.format,
-                         "kind": item.feed.kind}
+                         "format": item.feed.format, "kind": item.feed.kind}
+                if item.feed.format == "folder":
+                    audit["path"] = item.feed.path
+                else:
+                    audit["url"] = item.feed.url
                 if item.secret_env or item.secret_file:
                     audit.update(secret_env=item.secret_env, secret_file=item.secret_file)
                 self._commit(settings, new, audit)
@@ -558,6 +624,7 @@ class FeedsScreen:
                     raise Refused("feed must be an object of feed fields", "feed")
                 item = self._definition(_check_fields(raw, FEED_FIELDS), saving=False)
                 console_secret_rule(settings, item.secret_env, item.secret_file)
+                console_folder_rule(settings, item.feed.path)
                 feed = feeds.ActiveFeed(item.feed, True, True, item.secret_env,
                                         item.secret_file)
         except Refused as exc:
@@ -574,6 +641,13 @@ class FeedsScreen:
         if "error" in result:
             text, _ = _fixed(str(result["error"]))
             return 200, {"ok": False, "error": text}
+        if result.get("rule"):
+            left = {str(r): int(n) for r, n in result.get("left_out", {}).items()
+                    if r in rulestore.REASONS}
+            kept = [{"name": str(k["name"]), "bytes": int(k["bytes"])}
+                    for k in result.get("kept", [])[:feeds.MAX_SAMPLES]]
+            return 200, {"ok": True, "rule": True, "files": int(result.get("files", 0)),
+                         "left_out": left, "kept": kept}
         samples = [str(s)[:SAMPLE_CAP] for s in result.get("samples", [])[:feeds.MAX_SAMPLES]]
         return 200, {"ok": True, "entries": int(result.get("entries", 0)),
                      "dropped": int(result.get("dropped", 0)), "samples": samples}

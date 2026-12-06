@@ -5,6 +5,7 @@ the read-only screen when actions or feeds are off."""
 
 from __future__ import annotations
 
+import datetime
 import re
 import time
 
@@ -15,10 +16,10 @@ pytest.importorskip("playwright")
 from playwright.sync_api import expect  # noqa: E402
 
 from browser_support import watch  # noqa: E402
-from console_lab import start  # noqa: E402
+from console_lab import lab_sigma_zip, start  # noqa: E402
 from test_browser_console import assert_nothing_injected, open_section  # noqa: E402
 
-from agents import feeds  # noqa: E402
+from agents import feeds, rulestore  # noqa: E402
 
 pytestmark = pytest.mark.browser
 
@@ -44,7 +45,7 @@ def wait_for_file(path, predicate, timeout=5.0):
 def test_the_screen_renders_the_catalog_with_terms_and_credit(signed_in, lab):
     page, seen = signed_in
     open_section(page, lab.base_url, "#/feeds")
-    expect(catalog_rows(page)).to_have_count(2)
+    expect(catalog_rows(page)).to_have_count(3)
     first = catalog_rows(page).first
     expect(first).to_contain_text("Lab drop list")
     expect(first).to_contain_text("Example Lab Feeds, synthetic data")
@@ -166,6 +167,45 @@ def test_test_shows_the_counts_and_samples(signed_in, lab):
     assert seen.problems() == []
 
 
+def test_a_rule_source_row_shows_its_kind_files_and_test_counts(signed_in, lab):
+    page, seen = signed_in
+    root = lab.feeds.rules_root
+    now = datetime.datetime.now(datetime.timezone.utc)
+    rulestore.build(root, "lab-sigma", "sigma", "archive", body=lab_sigma_zip(),
+                    fetched_at=now, expires_at=now + datetime.timedelta(hours=72))
+    open_section(page, lab.base_url, "#/feeds")
+    row = catalog_rows(page).filter(has_text="Lab Sigma rules")
+    expect(row).to_have_count(1)
+    expect(row).to_contain_text("Sigma rules")
+    expect(row).to_contain_text("Archive of rule files")
+    expect(row).to_contain_text("2 files")
+    expect(row).to_contain_text("left out: extension not kept: 1")
+    expect(row).to_contain_text("Example Lab Rules, synthetic data")
+    expect(page.get_by_role("switch", name="Lab Sigma rules")).not_to_be_checked()
+    page.get_by_role("button", name="Test Lab Sigma rules").click()
+    result = page.locator(".feed-test").first
+    expect(result).to_contain_text("Test of Lab Sigma rules: 2 rule files kept. Left out: "
+                                   "extension not kept: 1. Nothing was saved.")
+    kept = result.locator(".feed-samples li")
+    expect(kept).to_have_count(2)
+    expect(kept.first).to_have_text(re.compile(r"^[0-9a-f]{32}\.yml \(\d+ bytes\)$"))
+    # No rule text reaches the page.
+    assert "lab-synthetic-marker" not in page.content()
+    # The add form offers the rule kinds for a rule format, and a folder takes a path.
+    form = page.get_by_role("form", name="Add a custom feed")
+    form.get_by_label("Format").select_option("archive")
+    expect(form.get_by_label("Holds")).to_have_value("sigma")
+    form.get_by_label("Format").select_option("folder")
+    expect(form.get_by_label("Rule folder")).to_be_visible()
+    expect(form.get_by_label("Address", exact=True)).to_be_hidden()
+    expect(form).to_contain_text("Rule folders need [feeds] rules_dir")
+    form.get_by_label("Format").select_option("lines")
+    expect(form.get_by_label("Holds")).to_have_value("address")
+    expect(form.get_by_label("Rule folder")).to_be_hidden()
+    assert seen.problems() == []
+    assert_nothing_injected(page)
+
+
 @pytest.fixture
 def read_only_lab(tmp_path):
     console = start(tmp_path / "tree", actions=False)
@@ -189,7 +229,7 @@ def open_feeds(page, lab):
 
 
 def assert_read_only(page):
-    expect(catalog_rows(page)).to_have_count(2)
+    expect(catalog_rows(page)).to_have_count(3)
     for name in ("Lab drop list", "Lab keyed list"):
         expect(page.get_by_role("switch", name=name)).to_be_disabled()
         expect(page.get_by_role("button", name="Test " + name)).to_be_disabled()

@@ -87,7 +87,7 @@ def toml_of(tables: list[dict], array: str = "feed") -> str:
     for t in tables:
         out.append(f"[[{array}]]")
         for k, v in t.items():
-            out.append(f"{k} = {feeds._toml_value(v)}")
+            out.append(f"{k} = {json.dumps(v) if isinstance(v, list) else feeds._toml_value(v)}")
         out.append("")
     return "\n".join(out)
 
@@ -128,7 +128,7 @@ def test_shipped_catalog_loads_with_every_feed_off():
     catalog = feeds.load_catalog(ROOT / "detections" / "feeds" / "catalog.toml")
     ids = {f.id for f in catalog}
     assert ids == {"feodo-recommended", "spamhaus-drop-v4", "spamhaus-drop-v6",
-                   "et-compromised", "blocklist-de-all"}
+                   "et-compromised", "blocklist-de-all", "sigmahq-core"}
     resolved, unknown = feeds.resolve(catalog, feeds.OperatorFeeds())
     assert not any(f.enabled for f in resolved) and unknown == []
     by_id = {f.id: f for f in catalog}
@@ -147,7 +147,7 @@ def test_dockerfile_copies_the_catalog():
 def test_settings_default_catalog_is_the_shipped_one(tmp_path):
     s = feeds.FeedsSettings.from_config(configparser.ConfigParser(), tmp_path,
                                         ROOT / "detections")
-    assert len(feeds.load_catalog(s.catalog)) == 5
+    assert len(feeds.load_catalog(s.catalog)) == 6
 
 
 BAD_ENTRIES = [
@@ -976,3 +976,425 @@ def test_exchange_stage_runs_the_fetch_when_enabled(monkeypatch, tmp_path):
     out = cli._run(["ship", "--state-dir", str(tmp_path / "s"), "--config", str(cfg),
                     "--reports-dir", str(tmp_path / "r"), "--log", str(log), "--dry-run"])
     assert "feeds" not in out and calls == []
+
+
+# ---- rule sources --------------------------------------------------------------------------
+
+RULE_MARKER = "RULE-TEXT-MARKER-9b2d71"
+SIGMA_RULE = f"""\
+title: Synthetic rule
+id: 00000000-0000-4000-8000-0000000000b1
+logsource:
+  product: linux
+  category: process_creation
+detection:
+  selection:
+    CommandLine|contains: {RULE_MARKER}
+  condition: selection
+level: low
+"""
+YARA_RULE = f'rule synthetic {{ strings: $a = "{RULE_MARKER}" condition: $a }}\n'
+
+
+def rule_zip(*entries) -> bytes:
+    import io
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for name, data in entries or (("rules/a.yml", SIGMA_RULE),
+                                      ("rules/b.yml", SIGMA_RULE.replace("low", "high")),
+                                      (f"rules/{RULE_MARKER}.md", RULE_MARKER)):
+            zf.writestr(name, data)
+    return buf.getvalue()
+
+
+def rule_table(**over) -> dict:
+    base = {"id": "rules-src", "name": "Rule source", "url": "https://rules.example.com/r.zip",
+            "format": "archive", "kind": "sigma", "interval_minutes": 1440,
+            "needs_key": False, "terms_url": "https://rules.example.com/terms",
+            "expires_hours": 72}
+    base.update(over)
+    return {k: v for k, v in base.items() if v is not None}
+
+
+RULES_ON = '[catalog.rules-src]\nenabled = true\n'
+REDIRECT_HOSTS = ["downloads.example.net", "assets.example.net"]
+ASSET = "https://assets.example.net/r.zip?sig=SIGNEDQUERY123&exp=1"
+
+
+def rule_settings(tmp_path, catalog=None, operator=RULES_ON, **over):
+    return make_settings(tmp_path, catalog=catalog or [rule_table()], operator=operator, **over)
+
+
+def rules_root(settings):
+    return settings.rules_root
+
+
+@pytest.mark.parametrize("kind,fmt", [("sigma", "lines"), ("yara", "csv"), ("stix", "jsonl"),
+                                      ("address", "archive"), ("hash", "file"),
+                                      ("url", "folder")])
+def test_a_crossed_kind_and_format_is_refused_everywhere(tmp_path, kind, fmt):
+    table = rule_table(kind=kind, format=fmt)
+    if fmt == "folder":
+        table.pop("url")
+        table["path"] = "/srv/rules"
+    with pytest.raises(feeds.CatalogError, match="format must be one of"):
+        feeds.load_catalog(_write(tmp_path / "c.toml", toml_of([table])))
+    custom = {k: v for k, v in table.items() if k != "terms_url"}
+    with pytest.raises(feeds.OperatorError, match="format must be one of"):
+        feeds.parse_operator(toml_of([custom], "custom"))
+
+
+def _write(path, text):
+    path.write_text(text)
+    return path
+
+
+@pytest.mark.parametrize("kind,fmt", [("sigma", "file"), ("yara", "archive"),
+                                      ("stix", "file"), ("sigma", "archive")])
+def test_rule_kinds_take_the_rule_formats(tmp_path, kind, fmt):
+    feed = feeds.load_catalog(_write(tmp_path / "c.toml",
+                                     toml_of([rule_table(kind=kind, format=fmt)])))[0]
+    assert feeds.is_rule(feed) and feed.kind == kind and feed.format == fmt
+
+
+def test_a_folder_source_takes_a_path_and_no_url(tmp_path):
+    table = rule_table(format="folder", url=None, path="/srv/winnie-rules/mine")
+    feed = feeds.load_catalog(_write(tmp_path / "c.toml", toml_of([table])))[0]
+    assert feed.path == "/srv/winnie-rules/mine" and feed.url == ""
+    bad = [(rule_table(format="folder", path="/srv/r"), "url is not used by format folder"),
+           (rule_table(format="folder", url=None), "path is required"),
+           (rule_table(format="folder", url=None, path="relative"), "absolute"),
+           (rule_table(format="folder", url=None, path="/srv/../etc"), r"\.\."),
+           (rule_table(path="/srv/r"), "path is used by format folder only"),
+           (rule_table(format="folder", url=None, path="/srv/r", needs_key=True,
+                       key_header="X-K"), "a folder needs no key"),
+           (rule_table(max_entries=10), "max_entries is for list feeds")]
+    for t, why in bad:
+        with pytest.raises(feeds.CatalogError, match=why):
+            feeds.load_catalog(_write(tmp_path / "c.toml", toml_of([t])))
+    custom = {k: v for k, v in table.items() if k != "terms_url"}
+    op = feeds.parse_operator(toml_of([custom], "custom"))
+    text = feeds.operator_text(op)
+    assert "url =" not in text and 'path = "/srv/winnie-rules/mine"' in text
+    assert feeds.parse_operator(text) == op
+
+
+def test_redirect_hosts_are_for_catalog_entries_only(tmp_path):
+    feed = feeds.load_catalog(_write(tmp_path / "c.toml",
+                                     toml_of([rule_table(redirect_hosts=REDIRECT_HOSTS)])))[0]
+    assert feed.redirect_hosts == tuple(REDIRECT_HOSTS)
+    custom = {k: v for k, v in rule_table(redirect_hosts=REDIRECT_HOSTS).items()
+              if k != "terms_url"}
+    with pytest.raises(feeds.OperatorError, match="redirect_hosts is for catalog feeds only"):
+        feeds.parse_operator(toml_of([custom], "custom"))
+    for hosts in ([], ["UPPER.example.net"], ["a.example.net"] * 5, ["10.0.0.1"], "x.net",
+                  ["https://a.example.net"]):
+        text = toml_of([rule_table()]) + f"redirect_hosts = {json.dumps(hosts)}\n"
+        with pytest.raises(feeds.CatalogError, match="redirect_hosts"):
+            feeds.load_catalog(_write(tmp_path / "c.toml", text))
+
+
+def test_the_shipped_rule_source_is_off_and_names_its_redirect_hosts():
+    catalog = feeds.load_catalog(ROOT / "detections" / "feeds" / "catalog.toml")
+    sigma = {f.id: f for f in catalog}["sigmahq-core"]
+    assert sigma.kind == "sigma" and sigma.format == "archive" and not sigma.needs_key
+    assert sigma.url.startswith("https://github.com/SigmaHQ/sigma/releases/download/r")
+    assert sigma.url.endswith("/sigma_core.zip") and "/latest/" not in sigma.url
+    assert sigma.redirect_hosts and all(h.endswith(".githubusercontent.com")
+                                        for h in sigma.redirect_hosts)
+    assert sigma.interval_minutes == 1440 and sigma.terms_url and sigma.attribution
+
+
+def test_rule_settings_parse_and_bound(tmp_path):
+    cp = configparser.ConfigParser()
+    s = feeds.FeedsSettings.from_config(cp, tmp_path, ROOT / "detections")
+    assert s.rule_max_bytes == feeds.DEFAULT_RULE_MAX_BYTES and s.rules_dir is None
+    assert s.rules_root == tmp_path / "rules"
+    cp.read_string("[feeds]\nrule_max_bytes = 2048\nrules_dir = /srv/winnie-rules\n")
+    s = feeds.FeedsSettings.from_config(cp, tmp_path, ROOT / "detections")
+    assert s.rule_max_bytes == 2048 and s.rules_dir == Path("/srv/winnie-rules")
+    for bad in ("rule_max_bytes = 10", "rule_max_bytes = 9" + "9" * 11, "rules_dir = rel"):
+        cp = configparser.ConfigParser()
+        cp.read_string(f"[feeds]\n{bad}\n")
+        with pytest.raises(feeds.ConfigError):
+            feeds.FeedsSettings.from_config(cp, tmp_path, ROOT / "detections")
+
+
+def test_a_rule_source_is_fetched_into_the_rule_store(tmp_path):
+    s = rule_settings(tmp_path)
+    t = FakeTransport(ok(rule_zip(), etag='"r1"'))
+    out = run(s, t)
+    assert out["feeds"]["rules-src"] == {"status": "fetched", "files": 2, "left_out": 1}
+    assert t.calls[0]["max_bytes"] == feeds.DEFAULT_RULE_MAX_BYTES
+    info = feeds.rulestore.source_info(rules_root(s), "rules-src", NOW)
+    assert info.file_count == 2 and info.kind == "sigma" and not info.stale
+    files = list(feeds.rule_files(s, "rules-src", now=NOW))
+    assert len(files) == 2 and all(RULE_MARKER.encode() in d for _, d in files)
+    assert [i.source_id for i in feeds.rule_sources(s, "sigma", now=NOW)] == ["rules-src"]
+    # Nothing went to the list store.
+    assert "rules-src" not in stored(s)
+    # The next fetch is conditional; a 304 renews the copy.
+    later = NOW + datetime.timedelta(days=2)
+    t2 = FakeTransport((304, {}, b""))
+    assert run(s, t2, now=later)["feeds"]["rules-src"]["status"] == "not modified"
+    assert t2.calls[0]["headers"]["If-None-Match"] == '"r1"'
+    assert feeds.rulestore.source_info(rules_root(s), "rules-src", later).fetched_at == \
+        "2026-11-22T12:00:00Z"
+
+
+def test_a_failed_rule_fetch_keeps_the_last_good_copy(tmp_path):
+    s = rule_settings(tmp_path)
+    run(s, FakeTransport(ok(rule_zip())))
+    later = NOW + datetime.timedelta(days=2)
+    for answer in [(500, {}, b""), ok(b"not an archive"), ok(rule_zip(("x.md", "x")))]:
+        out = run(s, FakeTransport(answer), now=later, force=True)
+        assert out["feeds"]["rules-src"]["status"] == "error"
+        assert len(list(feeds.rule_files(s, "rules-src", now=later))) == 2
+    info = feeds.rulestore.source_info(rules_root(s), "rules-src", later)
+    assert info.last_error and "no rule file was kept" in info.last_error
+    report = feeds.status(s, later)
+    row = [f for f in report["feeds"] if f["id"] == "rules-src"][0]
+    assert row["rule"] and row["files"] == 2 and row["last_error"] == info.last_error
+
+
+def test_an_expired_rule_source_is_stale_and_yields_no_rules(tmp_path):
+    s = rule_settings(tmp_path)
+    run(s, FakeTransport(ok(rule_zip())))
+    after = NOW + datetime.timedelta(hours=73)
+    assert list(feeds.rule_files(s, "rules-src", now=after)) == []
+    row = [f for f in feeds.status(s, after)["feeds"] if f["id"] == "rules-src"][0]
+    assert row["stale"] is True
+    assert "stale" in feeds.command(s, "status", None, s.store.parent, now=after)["text"]
+
+
+def test_a_rule_source_that_is_off_yields_nothing_and_is_removed(tmp_path):
+    s = rule_settings(tmp_path)
+    run(s, FakeTransport(ok(rule_zip())))
+    s.operator_file.write_text("[catalog.rules-src]\nenabled = false\n")
+    assert list(feeds.rule_files(s, "rules-src", now=NOW)) == []
+    assert feeds.rule_sources(s, now=NOW) == []
+    out = run(s, FakeTransport(ok(BODY)))
+    assert out["removed"] == ["rules-src"]
+    assert feeds.rulestore.stored_ids(rules_root(s)) == []
+    off = feeds.FeedsSettings(**{**s.__dict__, "enabled": False})
+    assert feeds.rule_sources_on(off) == frozenset()
+
+
+def test_fetch_off_neither_fetches_nor_reads_rule_sources(tmp_path):
+    s = rule_settings(tmp_path, fetch=False)
+    t = FakeTransport(ok(rule_zip()))
+    assert run(s, t) == {"status": "fetch off"} and t.calls == []
+    assert feeds.rulestore.stored_ids(rules_root(s)) == []
+
+
+def test_a_process_with_fetch_off_reads_what_another_process_stored(tmp_path):
+    fetcher = rule_settings(tmp_path)
+    run(fetcher, FakeTransport(ok(rule_zip())))
+    reader = feeds.FeedsSettings(**{**fetcher.__dict__, "fetch": False})
+    assert len(list(feeds.rule_files(reader, "rules-src", now=NOW))) == 2
+    assert [i.source_id for i in feeds.rule_sources(reader, "sigma", now=NOW)] == ["rules-src"]
+
+
+def test_an_id_that_moves_between_a_list_kind_and_a_rule_kind_leaves_no_old_copy(tmp_path):
+    s = make_settings(tmp_path, operator=ON)
+    run(s, FakeTransport(ok(BODY)))
+    assert "test-list" in stored(s)
+    s = rule_settings(tmp_path, catalog=[rule_table(id="test-list")], operator=ON)
+    out = run(s, FakeTransport(ok(rule_zip())), force=True)
+    assert out["removed"] == ["test-list"] and "test-list" not in stored(s)
+    assert len(list(feeds.rule_files(s, "test-list", now=NOW))) == 2
+    s = make_settings(tmp_path, operator=ON)
+    out = run(s, FakeTransport(ok(BODY)), force=True)
+    assert out["removed"] == ["test-list"]
+    assert feeds.rulestore.stored_ids(rules_root(s)) == [] and "test-list" in stored(s)
+
+
+def test_a_folder_source_is_read_at_its_interval_without_a_request(tmp_path):
+    folder = tmp_path / "my-rules"
+    folder.mkdir()
+    (folder / "a.yar").write_text(YARA_RULE)
+    (folder / "b.txt").write_text("x")
+    table = rule_table(id="local-yara", kind="yara", format="folder", url=None,
+                       path=str(folder))
+    s = rule_settings(tmp_path, catalog=[table],
+                      operator="[catalog.local-yara]\nenabled = true\n")
+    t = FakeTransport(ok(b""))
+    out = run(s, t)
+    assert out["feeds"]["local-yara"] == {"status": "read", "files": 1, "left_out": 1}
+    assert t.calls == []
+    assert [d for _, d in feeds.rule_files(s, "local-yara", now=NOW)] == [YARA_RULE.encode()]
+    test = feeds.command(s, "test", "local-yara", s.store.parent, transport=t)
+    assert "1 yara rule files kept" in test["text"] and "extension not kept: 1" in test["text"]
+
+
+def test_the_rule_byte_cap_applies_to_rule_sources_only(tmp_path):
+    s = rule_settings(tmp_path, rule_max_bytes=4096)
+    t = FakeTransport(ResponseTooLarge())
+    out = run(s, t)
+    assert "larger than 4096 bytes" in out["feeds"]["rules-src"]["error"]
+    assert t.calls[0]["max_bytes"] == 4096
+    s = make_settings(tmp_path, operator=ON, rule_max_bytes=4096)
+    t = FakeTransport(ok(BODY))
+    run(s, t)
+    assert t.calls[0]["max_bytes"] == feeds.DEFAULT_MAX_BYTES
+
+
+def test_feeds_test_on_a_rule_source_reports_counts_and_names_only(tmp_path):
+    s = rule_settings(tmp_path)
+    out = feeds.command(s, "test", "rules-src", s.store.parent,
+                        transport=FakeTransport(ok(rule_zip())), resolver=PUBLIC)
+    assert out["files"] == 2 and out["left_out"] == {"extension not kept": 1}
+    assert len(out["kept"]) == 2 and all(len(k["name"]) == 36 for k in out["kept"])
+    text = out["text"]
+    assert "2 sigma rule files kept" in text and "left out: extension not kept: 1" in text
+    assert text.count("  kept: ") == 2
+    assert RULE_MARKER not in json.dumps(out)
+    assert feeds.rulestore.stored_ids(rules_root(s)) == []      # a test stores nothing
+
+
+def test_feeds_status_lists_rule_sources_with_files_and_stale(tmp_path):
+    s = rule_settings(tmp_path, catalog=[feed_table(), rule_table()],
+                      operator=ON + RULES_ON)
+    run(s, FakeTransport(ok(rule_zip())))
+    out = feeds.command(s, "status", None, s.store.parent, now=NOW)
+    line = [x for x in out["text"].splitlines() if "rules-src" in x][0]
+    assert "2 files" in line and "sigma rules" in line and "stale" not in line
+
+
+def _redirect_settings(tmp_path, **over):
+    table = rule_table(redirect_hosts=REDIRECT_HOSTS, needs_key=True, key_header="X-Rule-Key",
+                       **over)
+    return rule_settings(tmp_path, catalog=[table],
+                         operator=RULES_ON + 'secret_env = "WINNIE_TEST_RULE_KEY"\n')
+
+
+def test_a_listed_redirect_is_followed_once_without_the_key(tmp_path, monkeypatch, caplog):
+    monkeypatch.setenv("WINNIE_TEST_RULE_KEY", KEY)
+    caplog.set_level(logging.DEBUG)
+    s = _redirect_settings(tmp_path)
+    resolver = resolver_for(SERVER)
+    t = FakeTransport((302, {"location": ASSET}, b""), ok(rule_zip(), etag='"a1"'))
+    out = run(s, t, resolver=resolver)
+    assert out["feeds"]["rules-src"]["status"] == "fetched"
+    assert [c["url"] for c in t.calls] == ["https://rules.example.com/r.zip", ASSET]
+    assert t.calls[0]["headers"]["X-Rule-Key"] == KEY
+    assert all(KEY not in v for v in t.calls[1]["headers"].values())
+    assert "X-Rule-Key" not in t.calls[1]["headers"]
+    assert resolver.calls == ["rules.example.com", "assets.example.net"]
+    assert t.calls[1]["address"] == SERVER
+    texts = json.dumps(out) + caplog.text + json.dumps(feeds.status(s, NOW))
+    assert "SIGNEDQUERY123" not in texts
+    assert b"SIGNEDQUERY123" not in _all_bytes(tmp_path)
+
+
+@pytest.mark.parametrize("location,why", [
+    ("https://evil.example.org/r.zip", "does not list"),
+    ("https://assets.example.net.evil.example.org/r.zip", "does not list"),
+    ("http://assets.example.net/r.zip", "https"),
+    ("https://assets.example.net:8443/r.zip", "port 443"),
+    ("/relative/r.zip", "https"),
+    ("https://user@assets.example.net/r.zip", "credentials"),
+    ("https://198.51.100.200/r.zip", "does not list"),
+    ("https://10.0.0.5/r.zip", "not public"),
+    ("", "without a location"),
+    ("https://assets.example.net/" + "a" * 5000, "too long"),
+])
+def test_a_redirect_outside_the_rules_is_refused(tmp_path, monkeypatch, location, why):
+    monkeypatch.setenv("WINNIE_TEST_RULE_KEY", KEY)
+    s = _redirect_settings(tmp_path)
+    headers = {"location": location[:UrlTransport.MAX_LOCATION_VALUE]} if location else {}
+    t = FakeTransport((301, headers, b""), ok(rule_zip()))
+    out = run(s, t)
+    err = out["feeds"]["rules-src"]["error"]
+    assert why in err and len(t.calls) == 1
+    assert location[8:] not in err or not location
+
+
+def test_a_second_redirect_is_refused(tmp_path, monkeypatch):
+    monkeypatch.setenv("WINNIE_TEST_RULE_KEY", KEY)
+    s = _redirect_settings(tmp_path)
+    t = FakeTransport((302, {"location": ASSET}, b""),
+                      (302, {"location": "https://downloads.example.net/r.zip"}, b""),
+                      ok(rule_zip()))
+    out = run(s, t)
+    assert "second redirect" in out["feeds"]["rules-src"]["error"] and len(t.calls) == 2
+
+
+def test_a_redirect_to_a_host_resolving_private_is_refused(tmp_path, monkeypatch):
+    monkeypatch.setenv("WINNIE_TEST_RULE_KEY", KEY)
+    s = _redirect_settings(tmp_path)
+
+    def resolver(host, port, proto=0):
+        addr = "10.1.2.3" if host == "assets.example.net" else SERVER
+        return [(socket.AF_INET, socket.SOCK_STREAM, proto, "", (addr, port))]
+
+    t = FakeTransport((302, {"location": ASSET}, b""), ok(rule_zip()))
+    out = run(s, t, resolver=resolver)
+    assert out["feeds"]["rules-src"]["status"] == "error" and len(t.calls) == 1
+
+
+def test_a_feed_without_redirect_hosts_still_refuses_every_redirect(tmp_path):
+    s = rule_settings(tmp_path)
+    t = FakeTransport((302, {"location": ASSET}, b""), ok(rule_zip()))
+    out = run(s, t)
+    assert "redirect refused (HTTP 302)" in out["feeds"]["rules-src"]["error"]
+    assert len(t.calls) == 1
+
+
+def test_the_transport_keeps_a_long_location_whole():
+    class Resp:
+        status = 302
+
+        def getheaders(self):
+            return [("Location", "https://assets.example.net/" + "q" * 3000),
+                    ("X-Other", "v" * 3000)]
+
+        def read(self, n):
+            return b""
+
+    class Conn:
+        def __init__(self, *a, **kw):
+            pass
+
+        def request(self, *a, **kw):
+            pass
+
+        def getresponse(self):
+            return Resp()
+
+        def close(self):
+            pass
+
+    status, headers, _ = UrlTransport(connection_factory=Conn,
+                                      context_factory=lambda: None).fetch(
+        "GET", "https://rules.example.com/r.zip", {}, None, 5, SERVER)
+    assert status == 302 and len(headers["location"]) == 3027
+    assert len(headers["x-other"]) == UrlTransport.MAX_HEADER_VALUE
+
+
+def test_rule_text_never_reaches_status_test_events_logs_or_errors(tmp_path, caplog):
+    caplog.set_level(logging.DEBUG)
+    s = rule_settings(tmp_path)
+    texts = [json.dumps(run(s, FakeTransport(ok(rule_zip()))))]
+    later = NOW + datetime.timedelta(days=2)
+    hostile = [ok(rule_zip((f"../{RULE_MARKER}.yml", SIGMA_RULE))),
+               ok(RULE_MARKER.encode()), ok(b"PK\x03\x04" + RULE_MARKER.encode()),
+               ok(b"\x1f\x8b" + RULE_MARKER.encode()), (500, {}, RULE_MARKER.encode())]
+    for answer in hostile:
+        texts.append(json.dumps(run(s, FakeTransport(answer), now=later, force=True)))
+        texts.append(json.dumps(feeds.try_feed(s, "rules-src", transport=FakeTransport(answer),
+                                               resolver=PUBLIC)))
+    for action in ("status", "test", "fetch"):
+        texts.append(json.dumps(feeds.command(s, action, "rules-src" if action == "test"
+                                              else None, s.store.parent, force=True,
+                                              transport=FakeTransport(ok(rule_zip())),
+                                              resolver=PUBLIC, now=later)))
+    assert all(RULE_MARKER not in text for text in texts)
+    assert RULE_MARKER not in caplog.text
+    events = (s.store.parent / "ship_events.jsonl").read_text()
+    assert "feed_fetch_failed" in events and RULE_MARKER not in events
+    assert RULE_MARKER.encode() not in s.state_file.read_bytes()
+    manifest = (rules_root(s) / "rules-src" / "manifest.json").read_text()
+    assert RULE_MARKER not in manifest

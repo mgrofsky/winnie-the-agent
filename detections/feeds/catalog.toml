@@ -65,3 +65,18 @@ interval_minutes = 60
 needs_key = false
 terms_url = "https://www.blocklist.de/en/terms.html"
 expires_hours = 24
+
+# A rule source: the SigmaHQ core rule set, one release pinned by its tag. GitHub answers a
+# release download with one redirect to its download host.
+[[feed]]
+id = "sigmahq-core"
+name = "SigmaHQ core rules"
+url = "https://github.com/SigmaHQ/sigma/releases/download/r2024-12-19/sigma_core.zip"
+format = "archive"
+kind = "sigma"
+redirect_hosts = ["objects.githubusercontent.com", "release-assets.githubusercontent.com"]
+interval_minutes = 1440
+needs_key = false
+terms_url = "https://github.com/SigmaHQ/Detection-Rule-License"
+attribution = "Sigma rules by the SigmaHQ project and each rule's author, Detection Rule License 1.1"
+expires_hours = 168

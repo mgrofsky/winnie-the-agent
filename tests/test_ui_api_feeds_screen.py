@@ -133,7 +133,7 @@ def test_the_view_lists_the_catalog_all_off_with_terms_credit_and_key_need(tree)
     assert body["enabled"] is True and body["available"] is True and body["writable"] is True
     assert "error" not in body
     feeds_ = {f["id"]: f for f in body["feeds"]}
-    assert list(feeds_) == ["lab-drop", "lab-keyed"]
+    assert list(feeds_) == ["lab-drop", "lab-keyed", "lab-sigma"]
     drop = feeds_["lab-drop"]
     assert drop["on"] is False and drop["custom"] is False and drop["needs_key"] is False
     assert drop["terms_url"] == "https://feeds.example.com/terms"
@@ -146,8 +146,11 @@ def test_the_view_lists_the_catalog_all_off_with_terms_credit_and_key_need(tree)
     assert feeds_["lab-keyed"]["key_header"] == "X-Lab-Key"
     assert feeds_["lab-keyed"]["secret_env"] is None
     assert body["limits"]["max_custom"] == 100 and body["limits"]["custom"] == 0
-    assert body["formats"] == ["lines", "csv", "json", "jsonl"] or set(body["formats"]) == {
-        "lines", "csv", "json", "jsonl"}
+    assert body["formats"] == ["lines", "csv", "json", "jsonl", "file", "archive", "folder"]
+    assert body["list_formats"] == ["lines", "csv", "json", "jsonl"]
+    assert body["rule_kinds"] == ["sigma", "yara", "stix"]
+    assert body["rule_formats"] == ["file", "archive", "folder"]
+    assert body["rule_folders"] is False
 
 
 def test_the_view_shows_the_store_and_the_fetch_state(tree):
@@ -190,7 +193,7 @@ def test_a_refused_feed_file_shows_every_feed_off_and_refuses_changes(tree):
     op_file(api).write_text("[catalog.lab-drop]\nenabled = maybe\n")
     body = view(api)
     assert body["writable"] is False and body["error"].startswith("the feed file is refused")
-    assert [f["on"] for f in body["feeds"]] == [False, False]
+    assert [f["on"] for f in body["feeds"]] == [False, False, False]
     before = op_file(api).read_bytes()
     status, answer = api.post("/api/feeds/switch", {"id": "lab-drop", "on": True})
     assert (status, answer) == feedscreen.FILE_REFUSED
@@ -299,7 +302,7 @@ def test_changes_are_refused_while_feeds_are_off(tree):
     transport = FakeTransport()
     api = make_api(tree, enabled=False, transport=transport)
     body = view(api)
-    assert body["enabled"] is False and body["writable"] is False and len(body["feeds"]) == 2
+    assert body["enabled"] is False and body["writable"] is False and len(body["feeds"]) == 3
     for path, payload in (("/api/feeds/switch", {"id": "lab-drop", "on": True}),
                           ("/api/feeds/add", custom()),
                           ("/api/feeds/remove", {"id": "my-list"}),
@@ -874,3 +877,155 @@ def test_the_feeds_route_has_the_same_response_headers_as_the_others(tree, serve
     assert status == 200
     assert {k: v for k, v in post_headers.items() if k not in skip} == \
         {k: v for k, v in other_headers.items() if k not in skip}
+
+
+# ---- rule sources --------------------------------------------------------------------------
+
+RULE_MARKER = "RULE-TEXT-MARKER-3e8a50"
+RULE = f"""\
+title: Synthetic console rule
+id: 00000000-0000-4000-8000-0000000000c1
+logsource:
+  product: linux
+  category: process_creation
+detection:
+  selection:
+    CommandLine|contains: {RULE_MARKER}
+  condition: selection
+level: low
+"""
+
+
+def rule_zip() -> bytes:
+    import io
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("rules/a.yml", RULE)
+        zf.writestr(f"rules/{RULE_MARKER}.yml", RULE.replace("low", "high"))
+        zf.writestr(f"{RULE_MARKER}.txt", RULE_MARKER)
+        zf.writestr(f"../{RULE_MARKER}.yml", RULE)
+    return buf.getvalue()
+
+
+def rule_custom(**over) -> dict:
+    body = {"id": "my-rules", "name": "My rules", "url": "https://rules.example.com/r.zip",
+            "format": "archive", "kind": "sigma", "interval_minutes": 1440,
+            "expires_hours": 72}
+    body.update(over)
+    return {k: v for k, v in body.items() if v is not None}
+
+
+def test_the_view_lists_a_rule_source_with_its_kind_and_file_counts(tree):
+    api = make_api(tree)
+    item = by_id(api)["lab-sigma"]
+    assert item["rule"] is True and item["kind"] == "sigma" and item["format"] == "archive"
+    assert item["files"] == 0 and item["left_out"] == {} and item["last_fetch"] is None
+    assert by_id(api)["lab-drop"]["rule"] is False
+    s = api.feed_settings
+    feeds.rulestore.build(s.rules_root, "lab-sigma", "sigma", "archive", body=rule_zip(),
+                          fetched_at=NOW, expires_at=NOW + datetime.timedelta(hours=72))
+    item = by_id(api)["lab-sigma"]
+    assert item["files"] == 2 and item["entries"] == 2 and item["stale"] is False
+    assert item["left_out"] == {"extension not kept": 1, "unsafe path": 1}
+    assert item["last_fetch"] == "2026-11-20T12:00:00Z"
+    assert RULE_MARKER not in json.dumps(view(api))
+
+
+def test_testing_a_rule_source_shows_counts_and_winnie_names_only(tree):
+    transport = FakeTransport((200, {}, rule_zip()))
+    api = make_api(tree, transport=transport)
+    before = snapshot(tree.root)
+    status, body = api.post("/api/feeds/test", {"id": "lab-sigma"})
+    assert status == 200 and body["ok"] is True and body["rule"] is True
+    assert body["files"] == 2
+    assert body["left_out"] == {"extension not kept": 1, "unsafe path": 1}
+    assert len(body["kept"]) == 2
+    assert all(len(k["name"]) == 36 and k["name"].endswith(".yml") for k in body["kept"])
+    assert set(body) == {"ok", "rule", "files", "left_out", "kept"}
+    assert RULE_MARKER not in json.dumps(body)
+    assert snapshot(tree.root) == before
+
+
+def test_adding_a_rule_source_from_the_console(tree):
+    api = make_api(tree)
+    status, body = api.post("/api/feeds/add", rule_custom(enabled=True))
+    assert (status, body) == (200, {"ok": True, "id": "my-rules", "on": True})
+    item = by_id(api)["my-rules"]
+    assert item["rule"] is True and item["kind"] == "sigma" and item["format"] == "archive"
+    [c] = feeds.load_operator(op_file(api)).custom
+    assert c.feed.kind == "sigma" and c.feed.redirect_hosts == ()
+    assert audit(tree)[-1]["feed"]["kind"] == "sigma"
+
+
+@pytest.mark.parametrize("over, field", [
+    ({"kind": "sigma", "format": "lines"}, "format"), ({"kind": "address", "format": "archive"},
+                                                      "format"),
+    ({"kind": "yara", "format": "csv", "column": 1}, "format"),
+    ({"format": "folder", "url": None}, "path"),
+    ({"path": "/srv/rules"}, "path")])
+def test_a_crossed_or_incomplete_rule_source_is_refused_inline(tree, over, field):
+    api = make_api(tree)
+    status, body = api.post("/api/feeds/add", rule_custom(**over))
+    assert status == 400 and body.get("field") == field, body
+    assert not op_file(api).exists()
+
+
+def test_redirect_hosts_cannot_be_set_from_the_console(tree):
+    api = make_api(tree)
+    assert api.post("/api/feeds/add", rule_custom(redirect_hosts=["x.example.net"])) == \
+        feedscreen.UNKNOWN_FIELD
+    assert api.post("/api/feeds/test", {"feed": rule_custom(
+        redirect_hosts=["x.example.net"])}) == feedscreen.UNKNOWN_FIELD
+    assert not op_file(api).exists()
+
+
+def test_a_folder_source_needs_rules_dir_and_stays_inside_it(tree, tmp_path):
+    folder = lambda p: rule_custom(id="mine", format="folder", url=None, path=str(p))  # noqa: E731
+    base = tmp_path / "rules-dir"
+    (base / "mine").mkdir(parents=True)
+    (base / "mine" / "a.yml").write_text(RULE)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    os_link = base / "escape"
+    os_link.symlink_to(outside)
+    api = make_api(tree)
+    status, body = api.post("/api/feeds/add", folder(base / "mine"))
+    assert (status, body["field"]) == (400, "path") and "rules_dir" in body["error"]
+    api = make_api(tree, rules_dir=base)
+    assert view(api)["rule_folders"] is True
+    for bad in (outside, base / "escape", base / "mine" / ".." / "mine", base, "/etc"):
+        status, body = api.post("/api/feeds/add", folder(bad))
+        assert (status, body["field"]) == (400, "path"), bad
+        assert str(bad) not in json.dumps(body)
+        status, body = api.post("/api/feeds/test", {"feed": folder(bad)})
+        assert (status, body.get("field")) == (400, "path"), bad
+    assert not op_file(api).exists()
+    status, body = api.post("/api/feeds/add", folder(base / "mine"))
+    assert status == 200, body
+    assert by_id(api)["mine"]["path"] == str(base / "mine")
+    assert audit(tree)[-1]["feed"]["path"] == str(base / "mine")
+    status, body = api.post("/api/feeds/test", {"id": "mine"})
+    assert body["ok"] is True and body["files"] == 1
+
+
+def test_rule_text_never_reaches_a_console_answer_the_file_or_the_audit(tree, caplog):
+    caplog.set_level(logging.DEBUG)
+    answers = [(200, {}, rule_zip()), (200, {}, RULE_MARKER.encode()),
+               (200, {}, b"PK\x03\x04" + RULE_MARKER.encode()), (500, {}, RULE_MARKER.encode())]
+    texts = []
+    for answer in answers:
+        api = make_api(tree, transport=FakeTransport(answer))
+        texts.append(json.dumps(api.post("/api/feeds/test", {"id": "lab-sigma"})))
+        texts.append(json.dumps(api.post("/api/feeds/test", {"feed": rule_custom()})))
+    api = make_api(tree)
+    feeds.rulestore.build(api.feed_settings.rules_root, "lab-sigma", "sigma", "archive",
+                          body=rule_zip(), fetched_at=NOW,
+                          expires_at=NOW + datetime.timedelta(hours=72))
+    texts.append(json.dumps(view(api)))
+    texts.append(json.dumps(api.post("/api/feeds/switch", {"id": "lab-sigma", "on": True})))
+    assert all(RULE_MARKER not in t for t in texts)
+    assert RULE_MARKER not in caplog.text
+    assert all(RULE_MARKER not in json.dumps(a) for a in audit(tree))
+    assert RULE_MARKER not in op_file(api).read_text()

@@ -381,7 +381,9 @@ authentication only and are never rendered into a prompt.
   - *Outbound requests.* One GET per due feed to the URL in the catalog or `feeds.toml`:
     `https` only, port 443, no user information, no fragment, a query string only where the
     entry allows it, a host whose addresses are all public, connected to the address that
-    was checked, certificate verified, no redirects, no proxy, one deadline. The request
+    was checked, certificate verified, no redirects (one, to an `https` port 443 URL on a
+    host a catalog entry lists in `redirect_hosts`, checked and pinned the same way and sent
+    without the key header), no proxy, one deadline. The request
     carries a generic user agent, the cache validators and, for a keyed feed, the key
     header; nothing from the sensor's records. A feed host learns that the sensor fetches
     its list, and when.
