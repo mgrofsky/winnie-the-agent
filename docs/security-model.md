@@ -567,6 +567,32 @@ authentication only and are never rendered into a prompt.
       (validated and clipped), and the file's SHA-256. No rule text, matched string or file
       content is stored, printed or logged; yara-x's error messages quote rule text, so
       only a reason is counted.
+  - *Suricata alerts.* With `[suricata]` on, the match stage reads the alert lines of the
+    EVE file an optional Suricata container writes (the `suricata` compose profile, the
+    upstream image; Winnie adds no Suricata code, rules or dependency). Suricata captures on
+    the host's interface with `NET_RAW`, `NET_ADMIN`, `SYS_NICE`, `SETUID`, `SETGID` and
+    `CHOWN` only, and shares nothing with the agents but its EVE volume, which they mount
+    read-only and no trap container mounts. Its ruleset and any update key stay in its own
+    volumes.
+    - The file is untrusted: an alert's fields carry what an attacker sent (signature
+      context, payload, HTTP fields), and whoever writes the ruleset controls the signature
+      text. Only `event_type` alert lines are read. Each line is bounded in length and JSON
+      depth, each field is checked for type and range, and a line that fails is counted and
+      skipped. Each call is bounded in lines, bytes and time, and in new rows per source
+      and in all, and repeats are one row with a count.
+    - Kept: the rule id (`gid:sid`), the signature as a title (cut, cleaned of control
+      characters, labelled in the console and digest as what the rule source says, and
+      shown as text only), the level from the severity, ATT&CK ids from the rule's
+      metadata, the source address, protocol, time and count. Payload, category, HTTP
+      fields and other metadata are never stored, printed or logged.
+    - An alert belongs to the address that is not the sensor's own. An alert between two
+      other addresses is left out, so traffic the sensor did not take part in is never
+      recorded against anyone.
+    - A TCP alert is tied to its source's activity in the event log before the match loop
+      may act on it. A UDP or ICMP alert, whose source address can be spoofed, and a TCP
+      alert never tied to activity are kept by source address only: triage shows them, and
+      the match loop never acts on them. A playbook with a Suricata trigger follows the
+      same tier rules as any rule trigger.
 - **Notification content.** Built from structured fields; attacker-derived URLs, domains,
   addresses and `@` are defanged in chat, email and ticket outputs; the enrichment
   response is treated as untrusted and flattened to a few short scalar fields.

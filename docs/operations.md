@@ -2217,6 +2217,96 @@ Those lines are not held: they count as matched, the number is in the result
 scanned as text later. `yara_scan_events = false` turns event text off and leaves files on.
 Event text is scanned even when there is no quarantine.
 
+### Suricata alerts
+
+Suricata can run beside the sensor and watch the traffic to it with a ruleset you choose.
+Winnie adds no Suricata code, rules or dependency: the `suricata` compose profile runs the
+upstream image, and the match stage reads the alert lines of the EVE file Suricata writes.
+
+```sh
+SURICATA_INTERFACE=eth0 docker compose --profile suricata up -d suricata
+docker compose --profile suricata run --rm suricata suricata-update   # fetch the ruleset
+```
+
+The container captures on the host's interface (`network_mode: host`). It drops every
+capability and adds back only the ones capture needs: `NET_RAW` and `NET_ADMIN` to open the
+interface, `SYS_NICE` for its worker threads, and `SETUID`, `SETGID` and `CHOWN` so the image's
+start-up can hand its directories to its own user. That user is 10001, the agents' uid, so
+the agents can read `eve.json`. The image is pinned by tag; set `SURICATA_IMAGE` to choose
+another. The ruleset, its update sources and any update key live in Suricata's own volumes
+(`suricata-rules`, `suricata-etc`), never in Winnie's config. Suricata writes `eve.json` to
+the `suricata-eve` volume. Only `agents` and `match-loop` mount that volume, read-only, at
+`/suricata`; no trap container mounts it.
+
+To read the alerts, turn on `[rules] enabled` and `[suricata] enabled`, and name the sensor's
+own addresses:
+
+```ini
+[suricata]
+enabled = true
+eve_file = /suricata/eve.json
+# As Suricata sees them on the capture interface; behind NAT, the private address.
+sensor_addresses = 192.0.2.10, 2001:db8::10
+```
+
+`sensor_addresses` takes addresses or networks; `[listeners] ftp_pasv_address` counts too.
+With no sensor address every alert is left out, and `rules status` says so.
+
+What is read:
+
+- Only lines whose `event_type` is `alert`. Nothing else in the file is read, kept or
+  logged. Each field is checked for its type and bounded. A line that is not JSON, nests
+  deeper than `max_json_depth` (16), is longer than `max_line_bytes` (64 KiB), or has a field
+  of the wrong type is counted and skipped. A partial last line is read once it is finished.
+- Each call reads at most `max_lines_per_run` (20,000) lines, `max_bytes_per_run` (32 MiB) and
+  `max_run_seconds` (20 s); the rest waits for the next call. The reader keeps its place in a
+  cursor like the event log's, so a rotated, truncated or rewritten file is read again from
+  its start.
+- **Direction.** An alert belongs to the address that is not the sensor's. An alert between
+  two addresses that are not the sensor's ("neither address is the sensor's"), or between
+  two of the sensor's ("both addresses are the sensor's"), is counted and left out. So is an alert older than `max_age_hours` (24) or
+  ahead of the clock.
+
+What is kept: each alert becomes a rule match of format `suricata` with source id
+`suricata`, rule id `gid:sid`, the signature as its title, no author, and its level from
+the severity (1 high, 2 medium, 3 low, 4 informational, anything else none). ATT&CK
+technique ids come from the rule's metadata (`mitre_technique_id`). The category,
+payload, HTTP fields and other metadata are not kept. Repeats of one signature from one
+source and protocol within `repeat_window_s` (3,600 s) are one match with a count. A source
+gets at most `max_signatures_per_source` (50) new matches per call, and a call stores at
+most `max_rows_per_run` (2,000). An alert read twice is counted once.
+
+How an alert finds its record:
+
+- A TCP alert is tied to the source's activity in the event log (the same source address,
+  or IPv6 /64). It shows on the records of that source and protocol whose time span holds
+  it, within `slack_s` (120 s) either side. An alert whose source has no activity yet waits,
+  up to `record_wait_s` (300 s) and `max_pending` (2,000) alerts. After that it is kept by
+  source address only and shows on any record of that source whose span holds it.
+- Alerts over UDP, ICMP and other protocols are kept by source address only at once.
+- The match loop acts only on alerts tied to a protocol, and never on one kept by source
+  address only. Triage and the hourly run's playbooks see both.
+
+Where it shows: under "Rule matches" on the record page and in `rule_matches`, as a digest
+line `Suricata alert 1:2000001, rule source says: <signature>: high, 3 alerts`, and in the
+console as the signal `rule.suricata.<gid:sid>`. The console labels the signature as text
+from the rule source and shows it as plain text. A playbook triggers on these alerts with
+`rule_sources = ["suricata"]` or `rule_ids = ["1:2000001"]`. The feed id `suricata` is
+reserved.
+
+`rules status` has a `suricata (alerts)` line: on or off, the file and whether it is missing
+or stale (unchanged for `stale_hours`, 24), the lag in bytes, the alerts read and kept, the
+lines and alerts left out by reason, those waiting for their source's activity, and the
+matches of the last day. With `[rules] enabled` off the line says the file is not read.
+
+Known limits:
+
+- A record triage already wrote does not get an alert read after it. A later record of the
+  same source does.
+- Suricata's EVE output must include alerts (`types: - alert` under `eve-log`), and the
+  file must be readable by uid 10001.
+- Behind NAT, Suricata sees the private address: put that in `sensor_addresses`.
+
 ### Commands
 
 ```sh
