@@ -367,6 +367,53 @@ authentication only and are never rendered into a prompt.
   - *What a pulse reveals.* A public pulse tells anyone that the account's owner runs a
     honeypot and roughly when each listed source hit it. Private (`public = false`) is the
     default.
+- **Threat feeds.** Inbound third-party lists, off by default (`[feeds]`, see
+  [operations.md](operations.md#threat-feeds)). The fetch runs in the exchange stage of
+  `ship` and `run-all`, never in a honeypot container; triage reads the local store only.
+  - *Feed bodies are untrusted input.* Whoever runs a feed host controls the body. It is
+    capped in bytes before and after gzip (`max_bytes`, default 64 MB), read line by line
+    with a line cap, and JSON is checked for depth before it is parsed. A value that does
+    not normalize is dropped and counted; an address network that is not wholly public, or
+    wider than /8 (IPv4) or /19 (IPv6), is dropped. A feed over `max_entries` (default
+    500,000), over 50,000 ranges or 500,000 networks from ranges, or with no entries, is
+    refused whole, and a refused body never replaces the last good copy. Feed names and
+    errors are cut and cleaned before they are stored, and are shown as text.
+  - *Outbound requests.* One GET per due feed to the URL in the catalog or `feeds.toml`:
+    `https` only, port 443, no user information, no fragment, a query string only where the
+    entry allows it, a host whose addresses are all public, connected to the address that
+    was checked, certificate verified, no redirects, no proxy, one deadline. The request
+    carries a generic user agent, the cache validators and, for a keyed feed, the key
+    header; nothing from the sensor's records. A feed host learns that the sensor fetches
+    its list, and when.
+  - *Keys.* By reference only: `feeds.toml` holds an environment variable name or a file
+    path, never a key. The key is read when the request is built, sent only in the feed's
+    key header (never in a URL), and never reaches the store, the fetch state, events,
+    logs, the console or an error message; request errors carry fixed text or the
+    exception type. From the console a key name must be a `WINNIE_FEED_*` environment
+    variable or a file inside `[feeds] secret_dir`.
+  - *Console write and test actions.* Changing feeds needs actions on, the session cookie,
+    the CSRF header and a matching `Origin`, like every console action. Every field is
+    checked against a fixed list, type and length, and the result is checked as
+    `feeds.toml` would be before it is written atomically; a custom URL must also resolve
+    only to public addresses. Each change writes an audit record (`ui:<operator>`) first,
+    and nothing changes if that fails. A test fetches under the same URL rules, caps and
+    pinned address, saves nothing, returns counts and at most 5 short samples, and runs one
+    at a time, at most 5 a minute.
+  - *Matches are display only.* A feed match is shown on the record, in the digest and as
+    a console signal. It never changes a judgement, a block, a playbook or an export (the
+    blocklist, OTX, STIX), the same as an indicator match. Addresses in
+    `[respond] never_act_on` and the sensor's own address never match.
+  - *Residual risk.* An operator with console actions can add a custom feed on a host of
+    their choosing and name a `WINNIE_FEED_*` key for it, which sends that key to that host
+    on the next test or fetch. Put only feed keys in such variables, and give console
+    actions only to people trusted with them.
+  - *Per-hash lookups* (`[connector.malwarebazaar]`, see
+    [operations.md](operations.md#malwarebazaar-lookups)). One POST per captured upload's
+    SHA-256 to `mb-api.abuse.ch` (fixed in code), under the same transport rules, with the
+    key in the `Auth-Key` header. The hash comes from the quarantine's own metadata, never
+    from attacker text, and uploads from `never_act_on` networks or the sensor's address
+    are not looked up. Each answer field is checked against a strict pattern, and the
+    family is display only.
 - **Notification content.** Built from structured fields; attacker-derived URLs, domains,
   addresses and `@` are defanged in chat, email and ticket outputs; the enrichment
   response is treated as untrusted and flattened to a few short scalar fields.
@@ -392,8 +439,8 @@ it: almost everything it displays was typed by attackers.
 
 | Mode | Reads | Writes |
 |---|---|---|
-| Read-only (default) | event log, agent data (records, digests, queue, tuner and decoy state, detections, sightings file), overlay, playbooks | nothing (in Docker every mount is read-only) |
-| Actions on (`--actions` or `[ui] actions = true`, plus agent data mounted read-write) | the same | approval queue, blocklist store and file, `tracked.json`, `response/` audit records, approved detections: what `approve`, `reject`, `unblock` and `enforce` write |
+| Read-only (default) | event log, agent data (records, digests, queue, tuner and decoy state, detections, sightings file, feed catalog, `feeds.toml` and feed store), overlay, playbooks | nothing (in Docker every mount is read-only) |
+| Actions on (`--actions` or `[ui] actions = true`, plus agent data mounted read-write) | the same | approval queue, blocklist store and file, `tracked.json`, `response/` audit records, approved detections: what `approve`, `reject`, `unblock` and `enforce` write; and `feeds.toml` from the Feeds screen |
 
 With actions on it calls the same `approve`, `reject`, `unblock` and `enforce` functions as
 the CLI, so the same gates apply: the source is re-checked at approval and at
@@ -409,7 +456,9 @@ the operator reaches it through `ssh -L` or SSM port forwarding. The console is 
 network of its own, so the honeypot containers cannot connect to it. That network cannot
 be internal (Docker does not publish ports from internal networks), so what limits the
 container's egress is what it holds: no model key, no AWS settings, no connector secrets,
-read-only data.
+read-only data. With actions on, the Feeds screen adds its only outbound traffic: a feed
+test, and the name lookup of a custom feed's host when it is saved (see Threat feeds
+above).
 
 **Optional external name, behind a same-host proxy.** With `[ui] external_host` (or
 `--external-host`) set, the console also answers to that one HTTPS name, served by a
@@ -513,7 +562,8 @@ make one request or the index grow without limit. A source or session from the l
 pattern (an address, a session id), and only inside the console.
 
 **What it deliberately cannot do.** It never calls a model, so nothing it shows can steer
-one. It never displays configuration or secrets. It cannot roll back the tuner (use
+one. It never displays configuration or secrets; for a keyed feed it shows the key's
+name, never the key. It cannot roll back the tuner (use
 `python -m agents tune --rollback N`) or change playbooks, scenarios or the overlay.
 
 **Host access is the control.** Anyone who can reach the loopback port and read the

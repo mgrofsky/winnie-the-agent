@@ -555,6 +555,93 @@ def test_cli_triage_still_writes_records_when_the_matcher_cannot_start(tmp_path,
     assert [r.feed_matches for r in records] == [[]]
 
 
+def test_run_all_with_fetch_off_only_matches(tmp_path, monkeypatch):
+    """[feeds] fetch = false: run-all with feeds on sends nothing, records no error, leaves
+    the store and the fetch state as they were, exits clean and still writes matches."""
+    from agents import __main__ as cli
+
+    def no_request(*a, **k):
+        raise AssertionError("no request may be made with fetch off")
+
+    monkeypatch.setattr(feeds, "download", no_request)
+    monkeypatch.setattr(feeds, "run_fetch", no_request)
+    feeds_on(tmp_path / "detections" / "feeds" / "catalog.toml",
+             tmp_path / "state" / "feeds.toml", ("test-drop",))
+    store = tmp_path / "feeds.sqlite"
+    add_feed(store, nets=("198.51.100.0/24",))
+    settings = feeds.FeedsSettings(catalog=tmp_path / "c.toml", store=store,
+                                   operator_file=tmp_path / "f.toml")
+    state_file = settings.state_file
+    state_file.write_text('{"version": 1, "feeds": {}}')
+    before = (state_file.read_bytes(), state_file.stat().st_mtime_ns,
+              store.read_bytes(), store.stat().st_mtime_ns)
+    log = write_log(tmp_path / "events.jsonl", redis_takeover())
+    cfg = tmp_path / "config.ini"
+    cfg.write_text(f"[feeds]\nenabled = true\nfetch = false\nstore = {store}\n")
+    argv = ["run-all", "--config", str(cfg), "--reports-dir", str(tmp_path / "reports"),
+            "--state-dir", str(tmp_path / "state"), "--log", str(log),
+            "--data-dir", str(tmp_path / "data"),
+            "--detections-dir", str(tmp_path / "detections"), "--no-llm"]
+    assert cli.main(argv) == 0
+    assert (state_file.read_bytes(), state_file.stat().st_mtime_ns,
+            store.read_bytes(), store.stat().st_mtime_ns) == before
+    assert not (tmp_path / "state" / "ship_events.jsonl").exists()
+    assert [[m.feed_id for m in r.feed_matches]
+            for r in load_records(tmp_path / "reports")] == [["test-drop"]]
+    assert [s.last_error for s in feedstore.FeedReader(store).feeds_status()] == [None]
+
+
+def test_fetch_off_refuses_the_fetch_command_but_not_test_or_status(tmp_path, monkeypatch):
+    from agents import __main__ as cli
+
+    monkeypatch.setattr(feeds, "download", lambda *a, **k: feeds.Download("ok", b"x"))
+    monkeypatch.setattr(feeds, "parse", lambda *a, **k: feedparse_result())
+    feeds_on(tmp_path / "detections" / "feeds" / "catalog.toml",
+             tmp_path / "state" / "feeds.toml", ("test-drop",))
+    cfg = tmp_path / "config.ini"
+    cfg.write_text("[feeds]\nenabled = true\nfetch = false\n")
+    base = ["--config", str(cfg), "--state-dir", str(tmp_path / "state"),
+            "--detections-dir", str(tmp_path / "detections")]
+    out = cli._run(["feeds", "fetch", *base])["feeds"]
+    assert out["status"] == "fetch off" and "fetch is off" in out["error"]
+    assert cli.main(["feeds", "fetch", "--force", *base]) == 2
+    out = cli._run(["feeds", "test", "test-drop", *base])["feeds"]
+    assert "error" not in out and out["entries"] == 1
+    out = cli._run(["feeds", "status", *base])["feeds"]
+    assert "error" not in out and out["fetch"] is False
+    assert "fetching is off in this process" in out["text"]
+    assert feeds.run_fetch(feeds.FeedsSettings.from_config(
+        _config("[feeds]\nenabled = true\nfetch = false\n"), tmp_path / "state",
+        tmp_path / "detections"), tmp_path / "state") == {"status": "fetch off"}
+
+
+@pytest.mark.parametrize("text, fetch", [("", True), ("fetch = true\n", True),
+                                         ("fetch = false\n", False), ("fetch = off\n", False)])
+def test_fetch_setting_defaults_to_on(tmp_path, text, fetch):
+    settings = feeds.FeedsSettings.from_config(_config("[feeds]\nenabled = true\n" + text),
+                                               tmp_path, tmp_path)
+    assert settings.fetch is fetch
+
+
+def test_a_bad_fetch_setting_is_refused(tmp_path):
+    with pytest.raises(feeds.ConfigError):
+        feeds.FeedsSettings.from_config(_config("[feeds]\nfetch = maybe\n"), tmp_path, tmp_path)
+
+
+def _config(text: str):
+    from configparser import ConfigParser
+
+    cp = ConfigParser()
+    cp.read_string(text)
+    return cp
+
+
+def feedparse_result():
+    from agents import feedparse
+
+    return feedparse.ParseResult("address", (ipaddress.ip_network("198.51.100.0/24"),), 0)
+
+
 # ---- display only --------------------------------------------------------------------------
 
 def _outputs(tmp_path, name, matcher, events=None, bazaar=None):

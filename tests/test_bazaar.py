@@ -561,6 +561,72 @@ def test_the_exchange_stage_runs_the_lookup_only_when_enabled(tmp_path, monkeypa
     assert cli.run(base)["bazaar"] == {"status": "done"} and len(called) == 1
     path.write_text("[connector.malwarebazaar]\nenabled = true\n")      # no key named
     assert "error" in cli.run(base)["bazaar"] and len(called) == 1
+    path.write_text("[connector.malwarebazaar]\nenabled = true\nlookup = false\n")
+    assert "bazaar" not in cli.run(base) and len(called) == 1
+
+
+@pytest.mark.parametrize("text, lookup", [("", True), ("lookup = true\n", True),
+                                          ("lookup = false\n", False)])
+def test_lookup_setting_defaults_to_on_and_off_needs_no_key(text, lookup):
+    from configparser import ConfigParser
+
+    cp = ConfigParser()
+    key = "" if not lookup else f"secret_env = {KEY_ENV}\n"
+    cp.read_string("[connector.malwarebazaar]\nenabled = true\n" + key + text)
+    settings = bazaar.BazaarSettings.from_config(cp)
+    assert settings.enabled and settings.lookup is lookup
+    cp.read_string("[connector.malwarebazaar]\nlookup = maybe\n")
+    with pytest.raises(bazaar.ConfigError):
+        bazaar.BazaarSettings.from_config(cp)
+
+
+def test_lookup_off_refuses_the_lookup_command_but_not_status(tmp_path, monkeypatch):
+    monkeypatch.delenv(KEY_ENV, raising=False)
+    config = "[connector.malwarebazaar]\nenabled = true\nlookup = false\n"
+    out = _cli(tmp_path, "lookup", config=config)["bazaar"]
+    assert out["status"] == "lookup off" and "lookup is off" in out["error"]
+    out = _cli(tmp_path, "status", config=config)["bazaar"]
+    assert "error" not in out and out["lookup"] is False
+    assert "lookups are off in this process" in out["text"]
+    settings = bazaar.BazaarSettings(enabled=True, lookup=False)
+    assert bazaar.run(settings, tmp_path, None, 0, []) == {"status": "lookup off"}
+
+
+def test_run_all_with_lookup_off_only_reads_the_answers(tmp_path, key, monkeypatch):
+    """lookup = false: run-all sends nothing, needs no key, leaves bazaar.json as it was,
+    exits clean and still shows the family on the file."""
+    from agent_fakes import trap_event, write_log
+    from agents import __main__ as cli
+
+    state = tmp_path / "state"
+    lookup(state, [H[0]], FakeTransport(found(H[0])))
+    answers = state / bazaar.CACHE_FILE
+    before = (answers.read_bytes(), answers.stat().st_mtime_ns)
+    monkeypatch.delenv(KEY_ENV, raising=False)
+
+    def no_request(*a, **k):
+        raise AssertionError("no lookup may be made with lookup off")
+
+    monkeypatch.setattr(bazaar, "run_lookup", no_request)
+    monkeypatch.setattr(bazaar, "run", no_request)
+    sidecar(tmp_path / "data" / "quarantine", H[0], SRC)
+    events = [trap_event("ftp", "auth_attempt", SRC, "ftp-1", minutes=0,
+                         username="anonymous", password="x", success=True),
+              trap_event("ftp", "command", SRC, "ftp-1", 0.1, dst_port=21,
+                         data={"cmd": "STOR", "path": "/up/x.bin", "filename": "x.bin",
+                               "size": 40, "stored": True, "sha256": H[0],
+                               "high_signal": True, "signal": "ftp_upload"})]
+    log = write_log(tmp_path / "events.jsonl", events)
+    path = tmp_path / "config.ini"
+    path.write_text("[connector.malwarebazaar]\nenabled = true\nlookup = false\n")
+    code = cli.main(["run-all", "--config", str(path), "--reports-dir", str(tmp_path / "reports"),
+                     "--state-dir", str(state), "--log", str(log), "--data-dir",
+                     str(tmp_path / "data"), "--detections-dir", str(tmp_path / "detections"),
+                     "--no-llm"])
+    assert code == 0
+    assert (answers.read_bytes(), answers.stat().st_mtime_ns) == before
+    [record] = load_records(tmp_path / "reports")
+    assert record.files[0].family == "ExampleBot"
 
 
 # ---- on the record -------------------------------------------------------------------------

@@ -63,6 +63,10 @@ On top of that SSH honeypot this project adds:
     and known CVEs that Shodan's public InternetDB holds for interesting sources, looked up
     by the agents (never a honeypot container), or delivered through the object store by a
     lookup outside the sensor, checked as untrusted data. Free for non-commercial use.
+  - **Which threat feeds list it** (optional, off by default): address and SHA-256 feeds
+    you pick from a shipped catalog or add yourself, fetched into a local store and shown
+    on the record and as console signals, never acted on. See
+    [docs/operations.md](docs/operations.md#threat-feeds).
 - **Indicators to OTX** (optional, off by default, dry run until you turn sending on): the
   addresses of proven sources that did more than probe, and the SHA-256 of files they
   uploaded, added to one AlienVault OTX pulse per day. Never attacker-written text. A

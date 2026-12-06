@@ -1364,6 +1364,292 @@ writes the candidates and does nothing else. The process that sends needs tcp 44
 `otx.alienvault.com`. `addresses_file` limits it to the addresses listed there, as for the
 exporter's InternetDB lookups; on AWS the host firewall writes it.
 
+## Threat feeds
+
+Winnie can fetch published lists of bad addresses and file hashes, keep them in a local
+store, and show on each record which lists hold its source address or the SHA-256 of a file
+it uploaded. The operator picks feeds from a shipped catalog and can add custom ones, from a
+file or the console. It is off by default. A match is shown on the record, in the digest and
+in the console's Signals filter; nothing acts on it.
+
+### Turning it on
+
+```ini
+[feeds]
+enabled = true
+#fetch = true              ; false: this process only matches (see Running anywhere)
+#catalog = /app/detections/feeds/catalog.toml   ; default: feeds/catalog.toml in the detections directory
+#store = /agents/state/feeds.sqlite             ; default: feeds.sqlite in the state directory
+#operator_file = /agents/state/feeds.toml       ; default: feeds.toml in the state directory
+#max_bytes = 67108864      ; per download, compressed and decompressed (1024 to 536870912)
+#max_entries = 500000      ; per feed (1 to 5000000)
+#max_feeds = 50            ; feeds turned on at once (1 to 500)
+#timeout_seconds = 60      ; one download (1 to 600)
+#secret_dir = /run/secrets/winnie-feeds   ; key files the console may name; unset by default
+```
+
+Paths must be absolute. A feed's own `max_bytes` or `max_entries` can be lower than these,
+never higher. With `enabled` on and nothing turned on in `feeds.toml`, nothing is fetched.
+
+### The catalog
+
+`detections/feeds/catalog.toml` ships with these feeds, every one off. Its fields and how to
+add an entry are in [detections/README.md](../detections/README.md#threat-feeds). Read each
+provider's terms before you turn its feed on.
+
+| Id | Feed | Kind | Fetched every | Terms |
+|---|---|---|---|---|
+| `feodo-recommended` | abuse.ch Feodo Tracker botnet C2 (recommended) | address | hour | <https://abuse.ch/terms-of-use/> |
+| `spamhaus-drop-v4` | Spamhaus DROP (IPv4) | address | day | <https://www.spamhaus.org/drop/terms/> |
+| `spamhaus-drop-v6` | Spamhaus DROP (IPv6) | address | day | <https://www.spamhaus.org/drop/terms/> |
+| `et-compromised` | Emerging Threats compromised IPs | address | 12 hours | <https://rules.emergingthreats.net/OPEN_download_instructions.html> |
+| `blocklist-de-all` | blocklist.de all attackers (48 hours) | address | hour | <https://www.blocklist.de/en/terms.html> |
+
+None needs a key. The Spamhaus feeds carry the credit line "DROP data (c) The Spamhaus
+Project", which the console shows beside them. The Feodo Tracker list is often empty, and an
+empty list is a valid answer for it.
+
+### Choosing feeds: feeds.toml
+
+`<state-dir>/feeds.toml` says which catalog feeds are on, names the key of a keyed feed, and
+adds custom feeds. Edit it by hand or from the console's Feeds screen; both write the same
+shape. A missing file means no feed is on.
+
+```toml
+[catalog.spamhaus-drop-v4]
+enabled = true
+
+[catalog.blocklist-de-all]
+enabled = false
+
+# A custom hash feed that takes a key in a header
+[[custom]]
+id = "partner-hashes"
+name = "Partner malware hashes"
+url = "https://intel.example.com/feeds/sha256.txt"
+format = "lines"
+kind = "hash"
+interval_minutes = 360
+needs_key = true
+key_header = "Authorization"
+key_prefix = "Bearer "
+expires_hours = 48
+secret_env = "WINNIE_FEED_PARTNER_KEY"
+
+# A custom address feed from a CSV column, added but off
+[[custom]]
+id = "lab-scanners"
+name = "Lab scanner ranges"
+url = "https://lists.example.org/scanners.csv"
+format = "csv"
+column = "network"
+has_header = true
+kind = "address"
+interval_minutes = 120
+needs_key = false
+expires_hours = 48
+enabled = false
+```
+
+- `[catalog.<id>]` takes `enabled` and, for a keyed catalog feed, `secret_env` or
+  `secret_file`. Turning a feed off keeps its key name. A table for an id the catalog does
+  not have is skipped and listed by `feeds status`.
+- `[[custom]]` takes the same fields as a catalog entry, plus `enabled` (on unless set) and
+  the key name. `terms_url` is optional. A custom feed is fetched at most once an hour, and
+  its id must differ from every catalog id.
+- Formats: `lines` (one value per line; `#` and `;` start comments; `start - end` ranges
+  allowed), `csv` (`column` by number from 0, or by name with `has_header = true`), `json`
+  (`list_path` to the list and `value_path` to the value in each item, dotted keys) and
+  `jsonl` (`value_path` in each line's object). Kinds: `address` (addresses, CIDR networks
+  and ranges, IPv4 and IPv6), `hash` (SHA-256), `domain` and `url`.
+- The file is checked as a whole: an unknown field, a wrong type, both key names on one
+  feed, a keyed feed that is on without a key name, a key name on a feed that needs none,
+  or more feeds on than `max_feeds` refuses it, and then nothing is fetched and nothing is
+  removed until it is fixed. Limits: 256 KB, 100 custom feeds.
+
+### Keys
+
+A keyed feed names its key; the key itself is never in `feeds.toml`, `config.ini`, the
+store or the console.
+
+- `secret_env`: the name of an environment variable holding the key.
+- `secret_file`: the absolute path of a file holding the key on one line, such as a mounted
+  secret.
+
+The key is read when a request is built and sent only in the feed's `key_header`, with
+`key_prefix` in front of it when set. It must be printable ASCII without spaces, at most
+4096 characters. It never reaches the store, the fetch state, the events, the logs, the
+console or an error message.
+
+From the console, a key name must follow a stricter rule: an environment variable named
+`WINNIE_FEED_` followed by 1 to 64 capital letters, digits or underscores, or a file that
+resolves (symlinks followed) inside `[feeds] secret_dir`. With `secret_dir` unset the console
+accepts no key file. Names written in `feeds.toml` by hand keep the file's rules, and the
+console shows and keeps them.
+
+### Commands
+
+```text
+$ python -m agents feeds status
+feeds: on ([feeds] enabled)
+off feodo-recommended                0 entries
+on  spamhaus-drop-v4              1500 entries  fetched 2026-12-05T06:00:00Z; next 2026-12-06T06:00:00Z
+on  partner-hashes               20000 entries  fetched 2026-12-01T06:00:00Z; stale; next 2026-12-05T12:00:00Z; last error: HTTP 503
+off lab-scanners                     0 entries
+
+$ python -m agents feeds fetch
+feeds fetch: done
+  spamhaus-drop-v4: not due (2026-12-06T06:00:00Z)
+  partner-hashes: error (HTTP 503)
+error: 1 feed(s) failed
+
+$ python -m agents feeds test partner-hashes
+partner-hashes: 20000 entries, 1 dropped, 1300065 bytes
+  dropped: not a valid hash: 'example'
+  sample: 0000000000000000000000000000000000000000000000000000000000000001
+```
+
+A successful fetch line reads `partner-hashes: fetched (20000 entries, 3 dropped)`.
+
+- `feeds status` lists every catalog and custom feed: on or off, entry count, last fetch,
+  `stale`, next run and last error.
+- `feeds fetch` fetches the feeds that are on and due; `--force` fetches them even when not
+  due, and `feeds fetch <id>` only that one. With `[feeds] enabled` or `fetch` off it
+  fetches nothing and exits 2.
+- `feeds test <id>` fetches and parses one feed, on or off, and saves nothing. It prints the
+  entry and dropped counts, the first reasons for dropped lines and a few sample entries.
+- `ship` and `run-all` run the fetch in their exchange stage, after the event export,
+  sightings, InternetDB and OTX, unless `fetch = false`. `--dry-run` says which feeds are
+  due and fetches nothing.
+
+### How a feed is fetched and stored
+
+- One HTTPS GET per feed when it is due, to port 443 of a host whose addresses are all
+  public, connected to the address that was checked, with the certificate verified, no
+  redirects, no proxy, one deadline (`timeout_seconds`), gzip accepted and the last `ETag`
+  and `Last-Modified` sent back. A 304 answer keeps the stored copy and renews its expiry.
+- The body is capped at `max_bytes` before and after decompression and parsed line by line.
+  Values that do not parse are dropped and counted. An address network that is not wholly
+  public (private, loopback, link-local, CGNAT, multicast, reserved, documentation), wider
+  than /8 for IPv4 or /19 for IPv6, is dropped; IPv6 is kept at /64 or wider. A feed with
+  more than `max_entries` entries, more than 50,000 ranges, or no entries (unless the entry
+  allows it) is refused whole.
+- A good copy replaces that feed's entries in `<state-dir>/feeds.sqlite` in one step: the
+  store is rebuilt beside the old file and moved into place, so a reader sees the old copy
+  or the new one. Feeds turned off are removed from the store at the next fetch.
+- Fetch state (validators, next run, failures, no URL and no key) is in
+  `feeds_fetch_state.json` beside the store. One fetch runs at a time.
+
+### When a fetch fails
+
+- A failed download, a refused body or a refused store write keeps the last good copy. The
+  error goes to the log, to the feed's last error in the store (shown by `feeds status` and
+  the console) and as a `feed_fetch_failed` event in `<state-dir>/ship_events.jsonl`. The
+  run's result carries the error, so `ship` and `run-all` exit 2.
+- The next try waits 15 minutes, doubling up to a day, and never less than the feed's own
+  interval.
+- A feed not refreshed within its `expires_hours` stops matching and shows as `stale` until
+  a fetch succeeds.
+
+### Size and memory
+
+The store answers each address with one indexed query, so lookups stay fast with millions
+of entries. The cost is in the fetch: while it is parsed and stored, a feed of 500,000
+addresses (the default `max_entries`) needs about 0.5 GB of memory and up to 10 seconds, and
+500,000 hashes about 0.1 GB. Memory grows in step with `max_entries`: an address feed of
+2,000,000 entries needs about 2 GB. Raise it only for a feed that needs it, and size the
+process that fetches (and the console, which parses a feed to test it) to match.
+
+### What a match looks like
+
+- **Source addresses.** Triage looks up each record's source in the address feeds that are
+  on: the address, or a campaign's IPv6 /64. The record keeps up to 8 matches, most specific
+  first, in `feed_matches`: feed id, feed name, kind, the matched network and the feed's
+  fetch date. Unverified UDP sources, addresses in `[respond] never_act_on` and the
+  sensor's own address (`[listeners] ftp_pasv_address`) are never matched.
+- **Captured upload hashes.** An FTP or S3 upload kept whole in the quarantine carries its
+  SHA-256 on the record's file entry. Each distinct hash is looked up in the hash feeds that
+  are on, and up to 4 matches are kept on the file entry (`files[].feed_matches`). Hash
+  feeds are custom feeds of kind `hash`.
+- **On the record page** the address matches are listed under "Feed matches" with the feed's
+  name, the matched network and the feed's date, and the Files table names the hash feeds
+  beside each matched hash.
+- **In the digest** each address match is a line such as
+  `feed Spamhaus DROP (IPv4): 198.51.100.0/24, feed of 2026-12-05`.
+- **In the console** each feed is a signal, `feed.<id>`, under the Feeds heading of the
+  Records screen's Signals filter, listing the records it matched (on `/api/records`,
+  `signal=feed.spamhaus-drop-v4`).
+- A match never changes the judgement, the blocklist, playbooks, OTX, STIX or any export.
+  The record fields are in [architecture.md](architecture.md#triage).
+
+For the malware family of a captured upload, turn on the per-hash lookup in
+[MalwareBazaar lookups](#malwarebazaar-lookups).
+
+### The Feeds screen
+
+The console's Feeds screen (key `9`) shows the catalog and the custom feeds: an on and off
+switch, the terms link, the credit line, the key name, the last fetch, the entry count, a
+stale badge, the next run and the last error. With actions on it also:
+
+- turns a feed on or off, and names the key of a keyed feed (under the console's key rule
+  above);
+- adds a custom feed (name, URL, format, column or field paths, kind, interval, expiry,
+  key header and key name), off until switched on, and removes one;
+- tests a saved feed or the one being added.
+
+Every change is checked as `feeds.toml` is, and a custom URL must be https, port 443, with no
+credentials, query or fragment, and a host that resolves only to public addresses. The
+console writes `feeds.toml` atomically and first writes an audit record,
+`reports/response/<time>-feed-<random hex>.json`, with the action, the feed id, its URL for a
+custom feed, the key name and `ui:<operator>`; if
+the audit record cannot be written nothing changes. With `[feeds] enabled` off the screen is
+read-only.
+
+**Test** fetches and parses the feed from the console's own process, under the same URL
+rules, caps and pinned address as the fetch, and shows the entry count, the dropped count
+and up to 5 samples. It saves nothing. One test runs at a time and at most 5 a minute. The
+console needs outbound HTTPS to the feed's host for it, and for a keyed feed the key in its
+own environment or files; in `docker-compose.yml` the `ui` service has neither key variables
+nor secrets, so a keyed feed is tested with `python -m agents feeds test <id>` in the
+`agents` container.
+
+### Running anywhere
+
+Fetching needs the internet; matching reads only the store file. Whatever the platform, it
+must provide:
+
+- Outbound HTTPS, tcp 443, from the process that runs the exchange stage (`ship` or
+  `run-all`) to the hosts of the feeds that are on. For the catalog:
+  `feodotracker.abuse.ch`, `www.spamhaus.org`, `rules.emergingthreats.net` and
+  `lists.blocklist.de`; for a custom feed, its URL's host. With
+  `[connector.malwarebazaar]` on, also `mb-api.abuse.ch`.
+- Each key as an environment variable or a mounted file, named in `feeds.toml`. The secret
+  stores of AWS, GCP and Azure can inject either form.
+- One state directory shared by the process that fetches and the agents that triage, so
+  triage reads the `feeds.sqlite` the fetch writes (and `bazaar.json` for the per-hash
+  lookup).
+
+**On a single host** the `agents` service does it all: `run-all` fetches the feeds that are
+due and triage reads the store. Allow its egress to the hosts above.
+
+**With agents that have no egress**, the process that has egress runs `ship` with the
+defaults, and only it is allowed out to the hosts above. The agents set `fetch = false` in
+`[feeds]` (and `lookup = false` in `[connector.malwarebazaar]`, which then needs no key),
+so their `run-all` only reads the store and the answer file. Both processes use the same
+`[feeds]` settings and `feeds.toml` and share the state directory, read-write for the
+process that fetches.
+
+```ini
+# The agents' config.ini
+[feeds]
+enabled = true
+fetch = false
+
+[connector.malwarebazaar]
+enabled = true
+lookup = false
+```
+
 ## MalwareBazaar lookups
 
 With `[connector.malwarebazaar]` on, Winnie asks abuse.ch MalwareBazaar what it knows about
@@ -1400,6 +1686,7 @@ secret_env = WINNIE_MALWAREBAZAAR_KEY   ; or secret_file = /run/malwarebazaar-ke
 #max_per_run = 20
 #max_per_day = 200
 #recheck_days = 7
+#lookup = true      ; false: this process only reads bazaar.json and needs no key
 ```
 
 The key is read only when a lookup is about to be sent. It never reaches the answer file,
@@ -1540,7 +1827,8 @@ yet ended are not evaluated. On another stack, replace `lab` with your own
 - a live map of where attacks come from and which service each one reached;
 - daily digests;
 - how the decoy is being adjusted (Decoy);
-- playbooks and detections.
+- playbooks and detections;
+- the threat feeds and their state (Feeds, see [The Feeds screen](#the-feeds-screen)).
 
 It is read-only by default. It never calls a model and never shows configuration or
 secrets. The CLI commands keep working alongside it: the console only reads the files the
@@ -2023,7 +2311,8 @@ Times are relative, with the exact UTC time on hover, as on the other screens.
 
 ### Turning actions on
 
-With actions on, the console can approve, reject and unblock, and enforce a tracked entry.
+With actions on, the console can approve, reject and unblock, enforce a tracked entry, and
+change and test threat feeds ([The Feeds screen](#the-feeds-screen)).
 It calls the same functions as `python -m agents approve`, `reject`, `unblock` and
 `enforce`, so every gate those commands have
 still applies (source re-checks at approval time, the queue lock, expiry). Decisions are
@@ -2037,8 +2326,8 @@ python -m agents ui --actions --by alice ...      # or [ui] actions = true
 docker compose -f docker-compose.yml -f docker-compose.ui-actions.yml --profile ui up -d ui
 ```
 
-Actions need write access to the agent data (the approval queue, the blocklist and the
-`response/` audit records under `reports/`). The overlay and the event log stay
+Actions need write access to the agent data (the approval queue, the blocklist, the
+`response/` audit records under `reports/`, and `feeds.toml` in the state directory). The overlay and the event log stay
 read-only. In Docker the console holds no connector secrets, so approve `open_ticket` and
 `block_webhook` items with the CLI in the `agents` container, which has them. With track
 before enforce on, approving `block_webhook` only tracks the source and calls nothing, so
