@@ -442,7 +442,7 @@ class MatchLoop:
         last_turn: Optional[float] = None
         while not self.stop_requested and (max_turns is None or self.hb["turns"] < max_turns):
             t = self.clock()
-            sig = log_signature(self.log_path)
+            sig = (log_signature(self.log_path), self._eve_signature())
             since = None if last_turn is None else t - last_turn
             wait = self._wait_for()
             changed = sig != last_sig and not self.hb["consecutive_failures"]
@@ -455,6 +455,14 @@ class MatchLoop:
                 continue
             floor = s.follow_interval_s if changed else wait
             self.sleep(max(0.001, min(TICK, s.follow_interval_s, floor - since)))
+
+    def _eve_signature(self) -> Optional[tuple]:
+        """The Suricata EVE file's (inode, size) when ``[suricata]`` is on, so a new alert
+        wakes the loop as a new log line does."""
+        alerts = getattr(self.rules_settings, "suricata", None)
+        if alerts is None or not getattr(alerts, "enabled", False):
+            return None
+        return log_signature(alerts.eve_file)
 
     # ---- one turn ----
 
@@ -576,6 +584,10 @@ class MatchLoop:
 
         if match.get("protocol") in UDP_PROTOCOLS:
             return "protocol may arrive over UDP"
+        if match.get("format") == "suricata" and not match.get("protocol"):
+            # Kept by source address only (not over TCP, or no sensor activity of the
+            # source near it): the address may be forged.
+            return "alert not tied to a sensor connection"
         try:
             return source_refusal(ip_key(str(match.get("src_ip", ""))), self.networks)
         except ValueError:
