@@ -90,12 +90,80 @@ fields of a validated triage record, plus the facts above, which code computes f
 `behaviours_any` and `indicator_confidence_at_least` compare rule ids and confidence levels
 set by the operator's files, never attacker text.
 
-Behaviour and indicator matches are pattern and list matches, not proof. A playbook is
+Behaviour, indicator and rule matches are pattern and list matches, not proof. A playbook is
 refused when an enforce step's only conditions, in `[when]` and the step's `only_if`
-together, are `behaviours_any` and `indicator_confidence_at_least`; `kinds`, `protocols`
-and `scenarios` only scope a playbook and do not count. Add a condition such as
-`judgement_at_least` or `honeytoken` to such a step. [web-deception.md](web-deception.md)
-shows the matches these conditions read.
+together, are `behaviours_any`, `indicator_confidence_at_least` and the rule conditions
+below; `kinds`, `protocols` and `scenarios` only scope a playbook and do not count. Add a
+condition such as `judgement_at_least` or `honeytoken` to such a step.
+[web-deception.md](web-deception.md) shows the matches these conditions read.
+
+### Rule match triggers
+
+A playbook can ask for a match of a Sigma rule from the operator's rule sources (the
+record's `rule_matches`, see [operations.md](operations.md#rule-matching)):
+
+| Condition | Type | Met by a match whose |
+|---|---|---|
+| `rule_ids` | rule ids (lower-case UUIDs) | rule id is listed |
+| `rule_sources` | rule source ids | rule source is listed |
+| `rule_level_at_least` | `informational`, `low`, `medium`, `high`, `critical` | level is at least this (a rule with no level meets none) |
+| `rule_techniques` | ATT&CK technique ids | techniques include one listed; `T1059` is met by `T1059` and its sub-techniques such as `T1059.004`, `T1059.004` only by itself |
+| `rule_kinds` | `event`, `correlation` | kind is listed: one event, or a correlation over the source's events |
+
+One match must meet every rule condition given, so `rule_level_at_least = "high"` with
+`rule_techniques = ["T1110"]` asks for a high rule tagged T1110, not any high rule and any
+T1110 rule. The rule conditions combine with the others like any condition. A match whose
+matching did not finish (`incomplete`) meets no rule condition. List-feed matches
+(`feed_matches`) are shown on the record and never select a playbook.
+
+A rule match selects a playbook; it does not change what its steps may do. Local steps run
+on their own, and enforce steps wait in the approval queue. The queued request names the
+rules that met the trigger as its evidence: rule source, id, title, author, level,
+techniques, kind and count, and never the rule's text. The console shows them on the
+request, with the title and author marked "rule source says:" because they come from the
+rule file, as plain text.
+
+A rule's level is what its own file declares. A playbook that triggers on a level should
+also name the rule sources it trusts (`rule_sources`), so a rule from another source that
+matches everything and calls itself critical cannot select it for every visitor. The
+shipped `rule_match_high` ships off for this reason:
+
+```toml
+name = "rule_match_high"
+enabled = false                         # turn on after naming the trusted sources
+
+[when]
+rule_level_at_least = "high"
+rule_kinds = ["event", "correlation"]
+# rule_sources = ["my-rules"]
+
+[[steps]]
+action = "tarpit"
+delay_ms = 2000
+
+[[steps]]
+action = "tag_source"
+tag = "rule_match"
+
+[[steps]]
+action = "export_blocklist"
+[steps.only_if]                         # a rule match alone never asks for a block
+judgement_at_least = "MALICIOUS"
+```
+
+**Within seconds, with the match loop.** The match loop (`python -m agents match --follow`,
+see [operations.md](operations.md#the-match-loop)) applies a rule-triggered playbook's local
+steps as soon as the match is stored, before the hourly run writes the record. It runs a
+playbook only when its `[when]` uses rule conditions and otherwise only `protocols`, and
+only the local steps whose `only_if` uses the same conditions. In the example above the loop
+applies the tarpit and the tag; the block request waits for the hourly run, where triage's
+judgement decides it and a person approves it. The loop runs a playbook once for a source
+per `[rules] loop_action_ttl_hours` (24 by default) or `cooldown_minutes`, whichever is
+longer, however many rules the source trips, and not within `cooldown_minutes` of the
+hourly run's last run of it for that source. `max_runs_per_day` is one cap over the loop's
+and the hourly run's runs; a run the loop started is counted once, and the hourly run
+finishes it. One source gets at most a tenth of the cap from the loop. The loop leaves a
+note the hourly run shows as `loop_applied_at` on the playbook's run.
 
 ## Actions and tiers
 
@@ -393,6 +461,7 @@ changes are snapshotted under `<state dir>/source-state-snapshots/`.
 | `agentic_recon` | an HTTP campaign matched an agentic reconnaissance behaviour rule | tag, capture more, notify |
 | `toll_fraud` | SIP dialing to international or premium-rate numbers | tag, tarpit 2 s, notify, export blocklist |
 | `noisy_brute_force` | campaign with 50+ attempts and nothing novel | shallow for 48 h; export blocklist only above 5,000 attempts |
+| `rule_match_high` | a Sigma rule of level high or critical matched; ships off: name the trusted `rule_sources`, then turn it on | tarpit 2 s, tag `rule_match`; export blocklist only when judged malicious |
 
 Out of the box, only local steps have an effect: notify steps are inert until a connector is
 enabled, and enforce steps are inert until `queue_enforce = true`.
@@ -431,6 +500,8 @@ another fails; failures are reported in the JSON summary on stderr and in the ex
 writes (`triage`, `respond`, `digest`, `tune` including `--rollback`, `detect`, `ship` and
 `run-all`) holds an exclusive lock (`agents.lock` in the state directory)
 for the whole run; a second run started while one is in progress exits at once with a
-`run_lock` error and status 2. Dry runs write nothing and take no lock. The `approve`,
+`run_lock` error and status 2. Dry runs write nothing and take no lock. The match loop
+(`match --follow`) runs beside these without the run lock: it shares only the rule match
+stage's lock and the per-source state's lock with them. The `approve`,
 `reject`, `queue`, `unblock` and `enforce` commands must use the same `--state-dir` and
 `--reports-dir` as the runs that queued the items.

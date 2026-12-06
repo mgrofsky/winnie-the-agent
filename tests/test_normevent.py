@@ -296,6 +296,84 @@ def test_hl7():
            hl7_receiving_facility="HOSP", hl7_version="2.5")
 
 
+def test_llm():
+    rec = normalize(listener(
+        "llm", "command", "POST /api/pull", client="ollama/0.5.7", dst_port=11434, data={
+            "method": "POST", "path": "/api/pull", "route": "ollama_pull", "operation": "pull",
+            "status": 200, "flavor": "ollama", "command": "pull 10.0.0.9/x:latest",
+            "model": "10.0.0.9/x:latest", "signal": "llm_pull_internal",
+            "signals": "llm_pull_internal,llm_pull_bare_ip", "high_signal": True,
+            "host": "192.0.2.1:11434", "query": "insecure=true",
+            "content_type": "application/json", "x_forwarded_for": "198.51.100.4",
+            "origin": "http://example.org", "body_bytes": 40}))
+    subset(rec, protocol="llm", event="command", http_method="POST", http_path="/api/pull",
+           http_query="insecure=true", http_status=200, http_host="192.0.2.1:11434",
+           http_user_agent="ollama/0.5.7", client="ollama/0.5.7",
+           http_content_type="application/json", http_x_forwarded_for="198.51.100.4",
+           http_origin="http://example.org", llm_operation="pull", llm_route="ollama_pull",
+           llm_model="10.0.0.9/x:latest", signal="llm_pull_internal",
+           signals="llm_pull_internal,llm_pull_bare_ip")
+    assert "command" not in rec                    # the trap's summary is not a typed command
+    check_bounded(rec)
+    err = normalize(listener("llm", "error", "Malformed HTTP request",
+                             data={"reason": "bad_request_line", "status": 400}))
+    assert err["event"] == "error" and "http_method" not in err and "http_status" not in err
+
+
+def test_mcp():
+    rec = normalize(listener(
+        "mcp", "command", "MCP tools/call", client="example-client/1.0", data={
+            "method": "tools/call", "command": "tools/call read_file {\"path\": \"/etc/passwd\"}",
+            "transport": "streamable_http", "session": "s-9", "signal": "mcp_secret_read",
+            "signals": "mcp_secret_read,mcp_tool_call", "high_signal": True,
+            "tool": "read_file", "arguments": "{\"path\": \"/etc/passwd\"}", "rpc_id": 3,
+            "client_name": "example-client", "client_version": "1.0",
+            "protocol_version": "2025-06-18", "http_method": "POST", "path": "/mcp",
+            "status": 200, "host": "192.0.2.1:8000", "content_type": "application/json",
+            "user_agent": "node-fetch/1.0"}))
+    subset(rec, protocol="mcp", event="command", http_method="POST", http_path="/mcp",
+           http_status=200, http_host="192.0.2.1:8000", http_user_agent="node-fetch/1.0",
+           client="example-client/1.0", http_content_type="application/json",
+           mcp_method="tools/call", mcp_tool="read_file", signal="mcp_secret_read",
+           signals="mcp_secret_read,mcp_tool_call", session="mcp-1")
+    assert rec["transport"] == "tcp"               # the socket's, not the MCP transport
+    check_bounded(rec)
+    # Without an MCP client name the client is the User-Agent.
+    plain = normalize(listener("mcp", "command", "MCP resources/read", client="curl/8.0",
+                               data={"method": "resources/read", "resource": "file:///etc/hosts",
+                                     "http_method": "POST", "path": "/mcp", "status": 200}))
+    subset(plain, http_user_agent="curl/8.0", mcp_method="resources/read",
+           mcp_resource="file:///etc/hosts")
+    prompt = normalize(listener("mcp", "command", "MCP prompts/get",
+                                data={"method": "prompts/get", "prompt": "summarize"}))
+    subset(prompt, mcp_prompt="summarize")
+
+
+@pytest.mark.parametrize("protocol", ["llm", "mcp"])
+def test_trap_fields_are_validated_and_bounded(protocol):
+    method_key = "method" if protocol == "llm" else "http_method"
+    rec = normalize(listener(protocol, "command", "x", data={
+        method_key: "POST", "operation": "x" * 500, "route": "a\x01b", "model": "m" * 600,
+        "method_name": 1, "tool": "t\x07" * 100, "prompt": ["x"], "resource": {"a": 1},
+        "signals": "good_one,BAD,also ok," + ",".join(f"s{i}" for i in range(40)),
+        "status": -1}))
+    check_bounded(rec)
+    assert "http_status" not in rec
+    names = rec["signals"].split(",")
+    assert names[0] == "good_one" and "BAD" not in names and "also ok" not in names
+    assert len(names) <= normevent.MAX_SIGNALS
+    if protocol == "llm":
+        assert len(rec["llm_operation"]) == normevent.MAX_SHORT
+        assert "llm_route" not in rec                     # a control character
+        assert len(rec["llm_model"]) == normevent.MAX_NAME
+    else:
+        assert "mcp_tool" not in rec                       # control characters
+        assert len(rec.get("mcp_prompt", "")) <= normevent.MAX_NAME
+    junk = normalize({"sensor_protocol": protocol, "event": "command",
+                      "data": {"signals": 5, "model": 1, "tool": None, "method": ["GET"]}})
+    assert junk == {"protocol": protocol, "event": "command"}
+
+
 # ---- hostile input --------------------------------------------------------------------------
 
 @pytest.mark.parametrize("rec", [

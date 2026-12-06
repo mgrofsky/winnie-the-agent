@@ -50,6 +50,7 @@ HOSTILE = (SCRIPT, IMG, ANSI, RLO, TRAVERSAL_USER)
 HONEYTOKEN_NAME = "aws_backup_key"
 HONEYTOKEN_VALUE = "wnt-backup-canary-value-1"
 DETECTION_PENDING = "0a1b2c3d-ssh-download-execute.yml"
+RULE_EVIDENCE_ID = "5f0c2a1e-7b3d-4c8e-9a61-2d4f8b0e1c37"
 DETECTION_APPROVED = "4e5f6a7b-redis-config-set.yml"
 
 
@@ -514,8 +515,13 @@ def build_tree(root: Path | str, now: datetime.datetime | None = None) -> Tree:
                   {"action": "publish_detection"}]})
     export, ticket, publish = pb.steps
     with public_for_tests("198.51.100.0/24"):
-        _, pending = queue_enforce_action(tree.state, pb, rec_redis, export, now, 72, {},
-                                          summary=f"block {rec_redis.src_ip} {SCRIPT}")
+        _, pending = queue_enforce_action(
+            tree.state, pb, rec_redis, export, now, 72, {},
+            summary=f"block {rec_redis.src_ip} {SCRIPT}",
+            evidence=[{"source_id": "ops-sigma", "rule_id": RULE_EVIDENCE_ID,
+                       "title": f"Redis dump directory changed {SCRIPT}",
+                       "author": "Example Author", "level": "high", "techniques": ["T1505"],
+                       "kind": "event", "count": 2}])
         _, rejected = queue_enforce_action(tree.state, pb, rec_ftp, ticket, now, 72,
                                            {"priority": "low"}, summary="ticket for ftp")
         reject(rejected, tree.state, by="fixture", now=now, reports_dir=tree.reports)

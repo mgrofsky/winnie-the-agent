@@ -675,6 +675,25 @@ stale_hours = 48
 #correlation_max_sources = 1000
 #correlation_max_events = 100
 #correlation_max_timespan = 86400
+# Seconds run-all and rules match wait for the match stage while the match loop holds it
+# (keep it above max_run_seconds); past it run-all skips matching for that run, and triage
+# still waits at the stage's cursor unless the loop's heartbeat is stale or failing.
+#stage_lock_wait_s = 90
+# The match loop (python -m agents match --follow, or the match-loop compose profile)
+# matches new lines as they arrive and applies a rule-triggered playbook's local steps
+# right away. It checks the log every second and runs a turn when the log changed and at
+# least follow_interval_s has passed; with nothing new it waits longer each time, up to
+# follow_max_idle_s.
+#follow_interval_s = 5
+#follow_max_idle_s = 60
+# Work per turn: stored matches read and playbooks applied (the rest waits for the next
+# turn).
+#loop_max_matches_per_turn = 1000
+#loop_max_actions_per_turn = 100
+# Hours one (source, rule, playbook) is not applied again by the loop.
+#loop_action_ttl_hours = 24
+# Turns failed in a row before the heartbeat, rules status and the console flag the loop.
+#loop_failure_alarm = 5
 # YARA rules (rule sources of kind yara) scan the files the traps captured in the quarantine:
 # each upload a log line names before the line counts as matched, then any other file not
 # yet scanned with the current rule set, newest first. A file is read as bytes (never run or

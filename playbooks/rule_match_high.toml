@@ -1,0 +1,27 @@
+name = "rule_match_high"
+description = "A Sigma rule of level high or critical from one of the operator's rule sources matched this source. Slow it down and tag it while it is still connected; ask a person for a block only when triage also judges the record malicious. Off as shipped: the level is what each rule declares, so turn it on after naming the rule sources it trusts."
+enabled = false
+cooldown_minutes = 60
+max_runs_per_day = 200
+
+[when]
+rule_level_at_least = "high"
+rule_kinds = ["event", "correlation"]
+# A level is what the rule's own file declares. Name the rule sources whose levels you
+# trust, so a rule from another source that matches everything cannot select this playbook:
+# rule_sources = ["my-rules"]
+
+[[steps]]
+action = "tarpit"
+delay_ms = 2000
+hours = 24
+
+[[steps]]
+action = "tag_source"
+tag = "rule_match"
+hours = 168
+
+[[steps]]
+action = "export_blocklist"
+[steps.only_if]
+judgement_at_least = "MALICIOUS"

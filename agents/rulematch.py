@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime
+import fcntl
 import hashlib
 import ipaddress
 import json
@@ -98,6 +99,45 @@ class ConfigError(ValueError):
     pass
 
 
+# ---- the stage lock --------------------------------------------------------------------------
+
+STAGE_LOCK_FILE = "rulematch.lock"
+# Longer than one stage call may take (DEFAULT_MAX_RUN_SECONDS), so run-all normally gets
+# the stage once the loop's turn ends.
+DEFAULT_STAGE_LOCK_WAIT = 90.0
+
+
+class StageBusy(RuntimeError):
+    """Another process (the match loop, ``run-all`` or ``rules match``) is running the stage."""
+
+
+@contextlib.contextmanager
+def stage_lock(state_dir, wait_s: float = 0.0, *, clock=time.monotonic, sleep=time.sleep):
+    """Exclusive lock over the match stage (``<state dir>/rulematch.lock``, opened without
+    following a link), held by the match loop for each turn and by ``run-all`` and
+    ``rules match`` around their stage. Waits up to ``wait_s`` seconds, then raises
+    ``StageBusy``."""
+    state_dir = Path(state_dir)
+    state_dir.mkdir(parents=True, exist_ok=True)
+    fd = os.open(state_dir / STAGE_LOCK_FILE,
+                 os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        deadline = clock() + max(0.0, wait_s)
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                left = deadline - clock()
+                if left <= 0:
+                    raise StageBusy("the rule match stage is running in another process "
+                                    "(the match loop, run-all or rules match)") from None
+                sleep(min(0.25, left))
+        yield
+    finally:
+        os.close(fd)
+
+
 @dataclass(frozen=True)
 class RulesSettings:
     """``[rules]``. ``feeds`` is the ``[feeds]`` settings the rule sources come from."""
@@ -113,6 +153,8 @@ class RulesSettings:
     max_run_seconds: float = DEFAULT_MAX_RUN_SECONDS
     # Events cut short by the time bound, queued to be finished at the next call.
     max_pending: int = DEFAULT_MAX_PENDING
+    # How long run-all and rules match wait for the stage lock the match loop holds.
+    stage_lock_wait_s: float = DEFAULT_STAGE_LOCK_WAIT
     # YARA bounds (``[rules] yara_*``) and the quarantine its rules scan; no quarantine, no
     # file scans.
     yara: yaramatch.Limits = field(default_factory=yaramatch.Limits)
@@ -217,7 +259,9 @@ class RulesSettings:
                    retention_days=max(0.0, retention), limits=limits,
                    max_run_seconds=num("max_run_seconds", DEFAULT_MAX_RUN_SECONDS, 1, 86_400,
                                        float),
-                   max_pending=num("max_pending", DEFAULT_MAX_PENDING, 1, 100_000))
+                   max_pending=num("max_pending", DEFAULT_MAX_PENDING, 1, 100_000),
+                   stage_lock_wait_s=num("stage_lock_wait_s", DEFAULT_STAGE_LOCK_WAIT, 0, 600,
+                                         float))
 
 
 # ---- the store -----------------------------------------------------------------------------
@@ -229,8 +273,10 @@ CREATE TABLE IF NOT EXISTS matches (
     author TEXT NOT NULL, level TEXT NOT NULL, techniques TEXT NOT NULL,
     format TEXT NOT NULL, kind TEXT NOT NULL, time TEXT NOT NULL, ts REAL NOT NULL,
     protocol TEXT NOT NULL, session TEXT NOT NULL, src_ip TEXT NOT NULL,
-    src_net TEXT NOT NULL, added REAL NOT NULL, sha256 TEXT NOT NULL DEFAULT ''
+    src_net TEXT NOT NULL, added REAL NOT NULL, sha256 TEXT NOT NULL DEFAULT '',
+    seq INTEGER
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS meta (name TEXT PRIMARY KEY, value INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS matches_by_session ON matches (session);
 CREATE INDEX IF NOT EXISTS matches_by_source ON matches (src_ip, ts);
 CREATE INDEX IF NOT EXISTS matches_by_network ON matches (src_net, ts);
@@ -248,6 +294,11 @@ CREATE TABLE IF NOT EXISTS yara_sweep (
     set_digest TEXT PRIMARY KEY, after TEXT NOT NULL
 ) WITHOUT ROWID;
 """
+# The insertion order the match loop checkpoints on: a counter kept in ``meta`` that only
+# grows (pruning never lowers it), so a clock step cannot reorder or hide a row. Stores
+# made before it have the column added; their older rows have none and are never read by
+# the loop.
+_SEQ_INDEX = "CREATE INDEX IF NOT EXISTS matches_by_seq ON matches (seq)"
 # Files cut short by the file budget kept between runs at most (about one is added a run).
 MAX_PARTIAL_FILES = 1_000
 _KEEP = object()
@@ -348,25 +399,34 @@ class MatchStore:
         con = sqlite3.connect(str(self.path), timeout=BUSY_TIMEOUT, isolation_level=None)
         try:
             con.executescript(_SCHEMA)
-            if "sha256" not in {r[1] for r in con.execute("PRAGMA table_info(matches)")}:
+            columns = {r[1] for r in con.execute("PRAGMA table_info(matches)")}
+            if "sha256" not in columns:
                 con.execute("ALTER TABLE matches ADD COLUMN sha256 TEXT NOT NULL DEFAULT ''")
+            if "seq" not in columns:
+                con.execute("ALTER TABLE matches ADD COLUMN seq INTEGER")
             con.executescript(_SCHEMA_AFTER)
+            con.execute(_SEQ_INDEX)
             con.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             yield con
         finally:
             con.close()
 
     @staticmethod
-    def _insert(con, rows: list[tuple[str, sigmamatch.RuleMatch]], now: float) -> None:
+    def _insert(con, rows: list[tuple[str, sigmamatch.RuleMatch]], now: float,
+                seq: Optional[int] = None) -> None:
+        """Insert rows; with ``seq`` (the insertion counter before them) each gets the next
+        number, the order the match loop reads in. A captured file's rows get none."""
         con.executemany(
             "INSERT OR IGNORE INTO matches (key, source_id, rule_id, title, author, "
             "level, techniques, format, kind, time, ts, protocol, session, src_ip, "
-            "src_net, added, sha256) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "src_net, added, sha256, seq) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
+            "?, ?, ?)",
             [(key, m.source_id, m.rule_id, m.title, m.author, m.level,
               json.dumps(list(m.techniques)), m.format, m.kind, m.time,
               _ts(m.time, now), m.protocol, m.session, m.src_ip,
-              source_network(m.src_ip), now, m.sha256)
-             for key, m in rows])
+              source_network(m.src_ip), now, m.sha256,
+              None if seq is None else seq + i + 1)
+             for i, (key, m) in enumerate(rows)])
 
     def add(self, rows: list[tuple[str, sigmamatch.RuleMatch]], now: float) -> int:
         """Insert the rows not stored yet; returns how many were new."""
@@ -375,9 +435,13 @@ class MatchStore:
         with self._open() as con:
             con.execute("BEGIN IMMEDIATE")
             try:
+                found = con.execute("SELECT value FROM meta WHERE name = 'seq'").fetchone()
+                seq = int(found[0]) if found else 0
                 before = con.total_changes
-                self._insert(con, rows, now)
+                self._insert(con, rows, now, seq)
                 added = con.total_changes - before
+                con.execute("INSERT OR REPLACE INTO meta (name, value) VALUES ('seq', ?)",
+                            (seq + len(rows),))
                 con.execute("COMMIT")
             except BaseException:
                 con.execute("ROLLBACK")
@@ -527,6 +591,27 @@ class MatchReader:
             m = _match_from_row(row[:len(_COLUMNS)])
             if m is not None:
                 out.append(m)
+        return out
+
+    def last_seq(self) -> int:
+        """The insertion counter's current value (0 for a new or missing store)."""
+        rows = self._query("SELECT value FROM meta WHERE name = 'seq'", ())
+        return int(rows[0][0]) if rows and isinstance(rows[0][0], int) else 0
+
+    def after_seq(self, seq: int, limit: int) -> list[dict]:
+        """Matches stored after insertion number ``seq``, in the order they were stored, at
+        most ``limit``: each a match dict with its row ``key`` and ``seq``, for the match
+        loop's checkpoint. A row that does not validate comes back as kind ``invalid``."""
+        cols = ", ".join(_COLUMNS)
+        out = []
+        for row in self._query(
+                f"SELECT {cols}, key, seq FROM matches WHERE seq > ? "  # noqa: S608 - placeholders only
+                "ORDER BY seq LIMIT ?", (seq, limit)):
+            if not isinstance(row[-1], int) or not isinstance(row[-2], str):
+                continue
+            m = _match_from_row(row[:len(_COLUMNS)])
+            out.append({**m, "key": row[-2], "seq": row[-1]} if m is not None
+                       else {"key": row[-2], "seq": row[-1], "kind": "invalid"})
         return out
 
     def for_files(self, shas: Iterable[str]) -> dict[str, list[dict]]:
@@ -1065,6 +1150,8 @@ def status(settings: RulesSettings, state_dir, log_path, *, rules=None,
         log_end = _log_end(log_path)
         if log_end is not None:
             lag = max(0, log_end - cursor.start_offset(log_path))
+    from agents.matchloop import read_heartbeat
+
     return {"enabled": settings.enabled, "feeds_enabled": bool(
         getattr(settings.feeds, "enabled", False)), "sources": sources, "lag_bytes": lag,
         "rules": rules.rule_count, "correlations": rules.correlation_count,
@@ -1072,7 +1159,8 @@ def status(settings: RulesSettings, state_dir, log_path, *, rules=None,
         "yara_rules": yara_rules.rule_count,
         "quarantine": settings.quarantine_dir is not None,
         "files_scanned_last_day": reader.files_scanned_since(now.timestamp() - 86400),
-        "yara_last_run": load_yara_run(state_dir)}
+        "yara_last_run": load_yara_run(state_dir),
+        "loop": read_heartbeat(state_dir, now)}
 
 
 def status_text(out: dict) -> str:
@@ -1105,6 +1193,9 @@ def status_text(out: dict) -> str:
                if last.get("out_of_retries") else "")
             + f", {last.get('waiting_for_file', 0)} lines waiting for their file"
             + (f"; set aside after repeated timeouts: {', '.join(aside)}" if aside else ""))
+    from agents.matchloop import heartbeat_text
+
+    lines.append(heartbeat_text(out.get("loop")))
     for s in out.get("sources", []):
         left = Counter(s.get("left_out") or {})
         if s.get("format") == yaramatch.FORMAT:
@@ -1138,7 +1229,12 @@ def command(settings: RulesSettings, target: Optional[str], state_dir, log_path,
         if not settings.enabled:
             return {"status": "disabled", "note": "[rules] enabled is off"}
         try:
-            return run(settings, state_dir, log_path, dry_run=dry_run)
+            if dry_run:
+                return run(settings, state_dir, log_path, dry_run=True)
+            with stage_lock(state_dir, settings.stage_lock_wait_s):
+                return run(settings, state_dir, log_path)
+        except StageBusy as exc:
+            return {"error": str(exc)}
         except Exception as exc:  # noqa: BLE001 - the type only; messages may quote a rule
             return {"error": f"rule matching failed ({type(exc).__name__})"}
     if target == "status":

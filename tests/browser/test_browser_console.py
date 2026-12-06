@@ -151,6 +151,14 @@ def test_approving_a_pending_item_runs_it_and_closes_it(signed_in, lab):
     assert "198.51.100.21" not in blocklist.read_text().split()
     open_section(page, lab.base_url, "#/queue")
     card = page.locator("main").locator(".card", has_text=aid)
+    # The rule match evidence is shown as text: title, level, author, technique. Title and
+    # author come from a third-party rule file and are labelled as what it says.
+    expect(card).to_contain_text("Rule matches")
+    expect(card).to_contain_text("rule source says: Redis dump directory changed")
+    expect(card.locator(".rule-says")).to_have_count(1)
+    expect(card).to_contain_text("by Example Author")
+    expect(card).to_contain_text("T1505")
+    assert_nothing_injected(page)
     card.get_by_role("button", name="Approve", exact=True).click()
     confirm = page.get_by_role("group", name="Confirmation")
     expect(confirm).to_contain_text("Approve and run export_blocklist on 198.51.100.21?")

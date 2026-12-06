@@ -72,8 +72,10 @@ from agents.playbooks import (
     derive_facts,
     load_playbooks,
     matches,
+    rule_matches_meeting,
     tier_of,
 )
+from agents.sigmamatch import AUTHOR_MAX, TITLE_MAX as RULE_TITLE_MAX
 from agents.source_state import (
     SourceEntry,
     SourceState,
@@ -105,6 +107,8 @@ NOTICE_PLAYBOOK = "notify_suppressed"
 TRACKED_FILE = "tracked.json"
 TRACKED = "tracked"
 ENFORCED = "enforced"
+# Rule matches named as evidence on one approval request or response run, at most.
+EVIDENCE_MAX = 10
 
 
 def sanitize(value: object, cap: int) -> str:
@@ -285,6 +289,10 @@ class EngineState:
         self.suppressed = ints("suppressed")            # connector -> dropped, not yet reported
         raw_last = notify.get("last_notice") if isinstance(notify.get("last_notice"), dict) else {}
         self.last_notice: dict[str, str] = {str(k): str(v) for k, v in raw_last.items()}
+        # The last run's proxy finding; the match loop refuses per-source actions while it
+        # stands, as this run does.
+        proxy = data.get("proxy")
+        self.proxy: Optional[dict] = proxy if isinstance(proxy, dict) else None
 
     def roll(self, now: datetime.datetime) -> None:
         today = now.date().isoformat()
@@ -301,7 +309,8 @@ class EngineState:
                                  "day": self.day, "counts": self.counts,
                                  "notify": {"sent": self.sent, "by_playbook": self.by_playbook,
                                             "suppressed": self.suppressed,
-                                            "last_notice": self.last_notice}})
+                                            "last_notice": self.last_notice},
+                                 "proxy": self.proxy})
 
 
 def _connector_cap(connectors, name: str, settings: RespondSettings) -> int:
@@ -516,14 +525,35 @@ def _expire(path: Path, a: dict, idx: dict, now: datetime.datetime, hours: float
     _close_in_index(idx, a, now, "expired", hours)
 
 
+def rule_evidence(pb: Playbook, step, record: TriageRecord) -> list[dict]:
+    """The record's rule matches that met the playbook's rule trigger (its ``when`` and the
+    step's ``only_if``), as the evidence an approval request carries: source, rule id,
+    title, author (the Detection Rule License keeps the author with output based on a
+    match), level, techniques, kind and count. Never rule text. Empty when the playbook
+    sets no rule condition."""
+    conds = [pb.when] + ([step.only_if] if step.only_if is not None else [])
+    if not any(c.rule_trigger() for c in conds):
+        return []
+    found = list(record.rule_matches)
+    for c in conds:
+        found = rule_matches_meeting(c, found)
+    return [{"source_id": m.source_id, "rule_id": m.rule_id,
+             "title": sanitize(m.title, RULE_TITLE_MAX) or m.rule_id,
+             "author": sanitize(m.author, AUTHOR_MAX), "level": m.level,
+             "techniques": list(m.techniques), "kind": m.kind, "count": m.count}
+            for m in found[:EVIDENCE_MAX]]
+
+
 def queue_enforce_action(state_dir: Path, pb: Playbook, record: TriageRecord, step,
                          now: datetime.datetime, ttl_hours: float, params: dict,
                          summary: str = "",
-                         expired_suppress_hours: float = 24.0) -> tuple[str, Optional[str]]:
+                         expired_suppress_hours: float = 24.0,
+                         evidence: Optional[list[dict]] = None) -> tuple[str, Optional[str]]:
     """Queue one enforce action. Returns (status, approval id). An identical pending
     request (same action, subject and parameters) is not queued twice; a recently rejected
     or expired one for the same (playbook, source, action) is suppressed. Lookups use the
-    pending index, not a scan of every approval file."""
+    pending index, not a scan of every approval file. ``evidence`` (``rule_evidence``) is
+    kept on the request for the person deciding; it is not part of what is acted on."""
     subject = ip_key(record.src_ip)
     with _locked(state_dir):
         idx = _load_index(state_dir)
@@ -550,6 +580,8 @@ def queue_enforce_action(state_dir: Path, pb: Playbook, record: TriageRecord, st
             "unverified_source": record.unverified_source, "params": params,
             "created_at": _iso(now), "expires_at": expires, "summary": summary[:300],
         }
+        if evidence:
+            payload["evidence"] = {"rule_matches": evidence[:EVIDENCE_MAX]}
         _atomic_json(_approvals_dir(state_dir) / f"{aid}.json", payload)
         idx["pending"][dkey] = {"id": aid, "expires_at": expires}
         _save_index(state_dir, idx, now)
@@ -1143,9 +1175,31 @@ def bulk_text(verb: str, out: dict, dry_run: bool = False) -> str:
 
 # ---- per-source token registry ----------------------------------------------------------
 
+@contextlib.contextmanager
+def honeytokens_lock(reports_dir: Path):
+    """The lock every writer of ``honeytokens.json`` holds (the response run, the match loop
+    and the scenario's token list), so none loses another's tokens. Opened without
+    following a link."""
+    reports_dir = Path(reports_dir)
+    reports_dir.mkdir(parents=True, exist_ok=True)
+    fd = os.open(reports_dir / ".honeytokens.lock",
+                 os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
 def register_source_tokens(reports_dir: Path, state: SourceState, seed: str) -> None:
     """Add every planted per-source token to the honeytoken registry so triage attributes
-    reuse to the exact source it was given to."""
+    reuse to the exact source it was given to. The response run and the match loop both
+    call this, under ``honeytokens_lock``."""
+    with honeytokens_lock(reports_dir):
+        _register_source_tokens(reports_dir, state, seed)
+
+
+def _register_source_tokens(reports_dir: Path, state: SourceState, seed: str) -> None:
     path = reports_dir / "honeytokens.json"
     reg = _read_json(path, {})
     # Keep every token planted before (even if its entry expired): reuse later is still
@@ -1314,6 +1368,10 @@ class _Run:
     sensor: str = ""
     runs: list = dataclasses.field(default_factory=list)
     local_ops: list = dataclasses.field(default_factory=list)  # (step, record, playbook)
+    # (source key, playbook) -> when the match loop last applied its local steps.
+    loop_notes: dict = dataclasses.field(default_factory=dict)
+    # playbook -> the match loop's runs today, part of the same daily cap.
+    loop_runs: dict = dataclasses.field(default_factory=dict)
 
 
 def run_respond(reports_dir: os.PathLike | str, state_dir: os.PathLike | str,
@@ -1341,6 +1399,12 @@ def run_respond(reports_dir: os.PathLike | str, state_dir: os.PathLike | str,
 
     window = _records_in_window(run.reports_dir, run.now, settings.lookback_hours)
     run.proxy = _proxy_check(window, settings)
+    if not dry_run:
+        run.st.proxy = {"at": _iso(run.now), **run.proxy} if run.proxy is not None else None
+    run.loop_notes = _loop_notes(run.state_dir, run.now, settings.lookback_hours)
+    from agents.matchloop import loop_runs_today
+
+    run.loop_runs = loop_runs_today(run.state_dir, run.now)
     for record in window:
         if record.id not in run.st.processed:
             _respond_to_record(run, record, playbooks, networks)
@@ -1354,6 +1418,22 @@ def run_respond(reports_dir: os.PathLike | str, state_dir: os.PathLike | str,
             "proxy_suspected": run.proxy, "suppressed_notices": notices,
             "suppressed_pending": {k: v for k, v in run.st.suppressed.items() if v},
             "retention": retention, "size_alarm": alarm}
+
+
+def _loop_notes(state_dir: Path, now: datetime.datetime, lookback_hours: float) -> dict:
+    """What the match loop applied within the lookback, by (source key, playbook): the
+    response record of a playbook the loop already started says when. Never raises."""
+    from agents.matchloop import read_notes
+
+    since = now - datetime.timedelta(hours=lookback_hours)
+    out: dict = {}
+    for note in read_notes(state_dir):
+        try:
+            if _parse(note["at"]) >= since:
+                out[(note["source"], note["playbook"])] = note["at"]
+        except (KeyError, TypeError, ValueError):
+            continue
+    return out
 
 
 def _records_in_window(reports_dir: Path, now: datetime.datetime,
@@ -1400,12 +1480,29 @@ def _respond_to_record(run: _Run, record: TriageRecord, playbooks: list[Playbook
         run.st.processed[record.id] = _iso(run.now)
 
 
-def _limit_reason(run: _Run, pb: Playbook, cooldown_key: str) -> Optional[str]:
+def _loop_counted(run: _Run, key: str, pb: Playbook) -> bool:
+    """The match loop ran this playbook for this source today and counted it, and no run
+    here has finished it since: the first run here uses that count up, and later ones are
+    counted and capped as usual."""
+    at = run.loop_notes.get((key, pb.name))
+    if at is None or at[:10] != run.now.date().isoformat():
+        return False
+    done = run.st.cooldowns.get(f"{pb.name}|{key}")
+    try:
+        return done is None or _parse(done) < _parse(at)
+    except (TypeError, ValueError):
+        return False
+
+
+def _limit_reason(run: _Run, pb: Playbook, cooldown_key: str, key: str) -> Optional[str]:
     st = run.st
     if cooldown_key in st.cooldowns and run.now - _parse(st.cooldowns[cooldown_key]) < \
             datetime.timedelta(minutes=pb.cooldown_minutes):
         return "cooldown"
-    if st.counts.get(pb.name, 0) >= pb.max_runs_per_day:
+    # One daily cap over this run's and the match loop's runs. A run the loop started for
+    # this source today is already counted, so it finishes here (its enforce steps queue).
+    if not _loop_counted(run, key, pb) and \
+            st.counts.get(pb.name, 0) + run.loop_runs.get(pb.name, 0) >= pb.max_runs_per_day:
         return "daily cap"
     return None
 
@@ -1413,7 +1510,7 @@ def _limit_reason(run: _Run, pb: Playbook, cooldown_key: str) -> Optional[str]:
 def _run_playbook(run: _Run, pb: Playbook, record: TriageRecord, facts, key: str,
                   gate: Optional[str]) -> None:
     ck = f"{pb.name}|{key}"
-    skipped = _limit_reason(run, pb, ck)
+    skipped = _limit_reason(run, pb, ck, key)
     if skipped is not None:
         run.runs.append({"playbook": pb.name, "record_id": record.id, "skipped": skipped})
         return
@@ -1422,21 +1519,30 @@ def _run_playbook(run: _Run, pb: Playbook, record: TriageRecord, facts, key: str
                  for i, step in enumerate(pb.steps)]
     now = run.now
     result = {"timestamp": _iso(now), "playbook": pb.name, "dry_run": run.dry_run,
-              "trigger": _trigger(record, key), "summary": summary, "steps": steps_out}
+              "trigger": _trigger(record, key, pb), "summary": summary, "steps": steps_out}
+    if (key, pb.name) in run.loop_notes:
+        result["loop_applied_at"] = run.loop_notes[(key, pb.name)]
     run.runs.append(result)
     if not run.dry_run:
+        counted = _loop_counted(run, key, pb)
         run.st.cooldowns[ck] = _iso(now)
-        run.st.counts[pb.name] = run.st.counts.get(pb.name, 0) + 1
+        if not counted:
+            run.st.counts[pb.name] = run.st.counts.get(pb.name, 0) + 1
         _atomic_json(run.reports_dir / "response" /
                      f"{now.strftime('%Y%m%dT%H%M%SZ')}-{pb.name}-{secrets.token_hex(3)}.json",
                      result)
 
 
-def _trigger(record: TriageRecord, key: str) -> dict:
-    return {"record_id": record.id, "kind": record.kind, "protocol": record.protocol,
-            "source": key, "judgement": record.judgement.value, "stage": record.stage.value,
-            "signals": sorted(record.high_signal), "honeytoken": bool(record.honeytokens),
-            "source_verified": not record.unverified_source}
+def _trigger(record: TriageRecord, key: str, pb: Optional[Playbook] = None) -> dict:
+    out = {"record_id": record.id, "kind": record.kind, "protocol": record.protocol,
+           "source": key, "judgement": record.judgement.value, "stage": record.stage.value,
+           "signals": sorted(record.high_signal), "honeytoken": bool(record.honeytokens),
+           "source_verified": not record.unverified_source}
+    if pb is not None and pb.when.rule_trigger():
+        out["rule_matches"] = [
+            {"source_id": m.source_id, "rule_id": m.rule_id, "level": m.level, "kind": m.kind}
+            for m in rule_matches_meeting(pb.when, record.rule_matches)[:EVIDENCE_MAX]]
+    return out
 
 
 def _run_step(run: _Run, pb: Playbook, record: TriageRecord, facts, gate: Optional[str],
@@ -1497,7 +1603,8 @@ def _enforce_step(run: _Run, pb: Playbook, record: TriageRecord, step, summary,
         params["priority"] = step.priority
     status, aid = queue_enforce_action(
         run.state_dir, pb, record, step, run.now, settings.approval_ttl_hours,
-        params, summary, settings.expired_suppress_hours)
+        params, summary, settings.expired_suppress_hours,
+        evidence=rule_evidence(pb, step, record))
     out["status"] = status
     if aid:
         out["approval_id"] = aid

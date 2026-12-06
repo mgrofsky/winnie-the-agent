@@ -400,8 +400,8 @@ def feed_match_info(m: object) -> Optional[FeedMatchInfo]:
 # (``agents.rulematch``, read from the local match store). One entry per rule: its source,
 # id, title, author (the Detection Rule License asks that output based on a match keeps
 # it), level and ATT&CK technique ids, the first matching event's time and connection, and
-# how many events matched. Never the rule's text, pattern or the matched value. Recorded and
-# shown only; nothing acts on a rule match yet.
+# how many events matched. Never the rule's text, pattern or the matched value. A playbook
+# may ask for a rule match (``agents.playbooks`` rule conditions); nothing else acts on one.
 
 RULE_MATCHES_MAX = 50
 FILE_RULE_MATCHES_MAX = 20

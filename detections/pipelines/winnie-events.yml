@@ -27,8 +27,11 @@
 # converting a rule with this file never applies them.
 # - process_creation / linux: SSH and Telnet commands. CommandLine is the command,
 #   Image its first word as typed, User the login name.
-# - webserver and proxy: HTTP and S3 requests (cs-method, cs-uri-stem, cs-uri-query,
-#   cs-user-agent, c-useragent, cs-host, cs-referer, sc-status, c-ip, c-uri).
+# - webserver and proxy: HTTP and S3 requests, and the requests the model server trap
+#   (llm) and the MCP trap (mcp) receive (cs-method, cs-uri-stem, cs-uri-query,
+#   cs-user-agent, c-useragent, cs-host, cs-referer, sc-status, c-ip, c-uri). The traps'
+#   own fields (llm_operation, llm_model, mcp_method, mcp_tool, signals) are named as they
+#   are, in these log sources or in product winnie.
 # - database: PostgreSQL, MySQL and MSSQL statements.
 # - authentication: login attempts on every protocol (user, source address, outcome).
 # - redis and postfix: the products the detect agent's behaviour drafts name.
@@ -149,6 +152,8 @@ transformations:
       protocol:
         - http
         - s3
+        - llm
+        - mcp
       event: command
     rule_conditions:
       - type: processing_state
@@ -180,6 +185,8 @@ transformations:
       protocol:
         - http
         - s3
+        - llm
+        - mcp
       event: command
     rule_conditions:
       - type: processing_state

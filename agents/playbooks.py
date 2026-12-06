@@ -13,6 +13,14 @@ parameters). Each action's tier is fixed here in code and cannot be set by a pla
 Matching reads only validated, enum- or number-typed fields of a ``TriageRecord`` plus a
 few facts computed by code (``derive_facts``). Attacker strings are never compared against
 anything a playbook supplies, so they cannot change which actions run.
+
+Rule match triggers (``rule_ids``, ``rule_sources``, ``rule_level_at_least``,
+``rule_techniques``, ``rule_kinds``) read the record's ``rule_matches``: one complete match
+must meet every rule condition given. List-feed matches (``feed_matches``) are never read
+here. A rule trigger selects a playbook; it never changes an action's tier, so an enforce
+step still waits in the approval queue. ``scope_and_rules_met`` decides the protocol and
+rule part of a playbook from rule matches alone; ``loop_decidable`` says whether that is
+all a block of conditions sets.
 """
 
 from __future__ import annotations
@@ -34,6 +42,7 @@ from pydantic import (
 
 from agents import REPO_ROOT
 from agents.indicators import CONFIDENCE_RANK, ID_PATTERN, Confidence
+from agents.sigmamatch import RULE_ID_RE, SOURCE_ID_RE, TECHNIQUE_RE
 from agents.source_state import MAX_TARPIT_MS, TAG_RE
 from agents.triage import (
     JUDGEMENT_RANK,
@@ -46,6 +55,13 @@ from agents.triage import (
 
 PLAYBOOKS_DIR = REPO_ROOT / "playbooks"
 PLAYBOOK_NAME_RE = r"[a-z][a-z0-9_]{1,40}"
+
+RuleLevel = Literal["informational", "low", "medium", "high", "critical"]
+# A match with no level ranks below every level a trigger can ask for.
+RULE_LEVEL_RANK = {"": -1, "informational": 0, "low": 1, "medium": 2, "high": 3,
+                   "critical": 4}
+RULE_CONDITIONS = frozenset({"rule_ids", "rule_sources", "rule_level_at_least",
+                             "rule_techniques", "rule_kinds"})
 
 ActionTier = Literal["local", "notify", "enforce"]
 
@@ -115,6 +131,45 @@ class Conditions(Strict):
     # compare code- and operator-set ids and levels only, never attacker text.
     behaviours_any: list[str] = Field(default_factory=list, max_length=20)
     indicator_confidence_at_least: Optional[Confidence] = None
+    # Rule match triggers (``TriageRecord.rule_matches``, from the operator's rule sources).
+    # One match must meet every rule condition given; a match whose matching did not finish
+    # (kind ``incomplete``) meets none. They compare ids, levels and kinds the matcher
+    # validated, never rule text or attacker text.
+    rule_ids: list[str] = Field(default_factory=list, max_length=50)
+    rule_sources: list[str] = Field(default_factory=list, max_length=20)
+    rule_level_at_least: Optional[RuleLevel] = None
+    rule_techniques: list[str] = Field(default_factory=list, max_length=20)
+    rule_kinds: list[Literal["event", "correlation"]] = Field(default_factory=list,
+                                                              max_length=2)
+
+    @field_validator("rule_ids")
+    @classmethod
+    def _rule_ids(cls, v: list[str]) -> list[str]:
+        for r in v:
+            if not RULE_ID_RE.fullmatch(r):
+                raise ValueError(f"bad rule id {r[:60]!r}: a rule id is a lower-case UUID")
+        return v
+
+    @field_validator("rule_sources")
+    @classmethod
+    def _rule_sources(cls, v: list[str]) -> list[str]:
+        for s in v:
+            if not SOURCE_ID_RE.fullmatch(s):
+                raise ValueError(f"bad rule source id {s[:60]!r}")
+        return v
+
+    @field_validator("rule_techniques")
+    @classmethod
+    def _rule_techniques(cls, v: list[str]) -> list[str]:
+        for t in v:
+            if not TECHNIQUE_RE.fullmatch(t):
+                raise ValueError(f"bad ATT&CK technique id {t[:60]!r}: write T1059 or "
+                                 "T1059.004")
+        return v
+
+    def rule_trigger(self) -> set[str]:
+        """The rule match conditions this block sets."""
+        return self.given() & RULE_CONDITIONS
 
     @field_validator("behaviours_any")
     @classmethod
@@ -258,8 +313,10 @@ def tier_of(step) -> ActionTier:
     return ACTION_TIERS[step.action]
 
 
-# Conditions on behaviour and indicator matches, and conditions that only scope a playbook.
-MATCH_CONDITIONS = frozenset({"behaviours_any", "indicator_confidence_at_least"})
+# Conditions on behaviour, indicator and rule matches, and conditions that only scope a
+# playbook.
+MATCH_CONDITIONS = frozenset({"behaviours_any", "indicator_confidence_at_least"}) | \
+    RULE_CONDITIONS
 SCOPE_CONDITIONS = frozenset({"kinds", "protocols", "scenarios"})
 
 
@@ -323,11 +380,70 @@ def derive_facts(record: TriageRecord, scenario_name: Optional[str] = None) -> d
     }
 
 
+def _get(match, name: str):
+    """A field of a rule match: a ``RuleMatchInfo`` or a stored match dict."""
+    return match.get(name) if isinstance(match, dict) else getattr(match, name, None)
+
+
+def _technique_met(wanted: str, techniques) -> bool:
+    """``T1059`` is met by T1059 and its sub-techniques (T1059.004); ``T1059.004`` only by
+    itself."""
+    return any(isinstance(t, str) and (t == wanted or ("." not in wanted
+                                                       and t.startswith(wanted + ".")))
+               for t in techniques or ())
+
+
+def rule_match_meets(cond: Conditions, match) -> bool:
+    """Whether one rule match meets every rule condition of ``cond``. A match of kind
+    ``incomplete`` (matching did not finish) and any kind other than event or correlation
+    meet nothing."""
+    kind = _get(match, "kind")
+    if kind not in ("event", "correlation"):
+        return False
+    if cond.rule_kinds and kind not in cond.rule_kinds:
+        return False
+    if cond.rule_ids and _get(match, "rule_id") not in cond.rule_ids:
+        return False
+    if cond.rule_sources and _get(match, "source_id") not in cond.rule_sources:
+        return False
+    if cond.rule_level_at_least is not None and \
+            RULE_LEVEL_RANK.get(_get(match, "level") or "", -1) < \
+            RULE_LEVEL_RANK[cond.rule_level_at_least]:
+        return False
+    if cond.rule_techniques and not any(_technique_met(t, _get(match, "techniques"))
+                                        for t in cond.rule_techniques):
+        return False
+    return True
+
+
+def rule_matches_meeting(cond: Conditions, rule_matches) -> list:
+    """The rule matches that meet ``cond``'s rule conditions; all complete ones when it
+    sets none."""
+    return [m for m in rule_matches or () if rule_match_meets(cond, m)]
+
+
+def scope_and_rules_met(cond: Conditions, protocol: str, rule_matches) -> bool:
+    """The protocol scope and the rule trigger of ``cond``: the part of a playbook the match
+    loop can decide from rule matches alone, and the same test ``matches`` applies."""
+    if cond.protocols and protocol not in cond.protocols:
+        return False
+    return not cond.rule_trigger() or bool(rule_matches_meeting(cond, rule_matches))
+
+
+# The conditions the match loop can decide without a triage record: the protocol and the
+# rule trigger. A playbook or step that sets any other condition waits for the hourly run.
+LOOP_CONDITIONS = RULE_CONDITIONS | {"protocols"}
+
+
+def loop_decidable(cond: Optional[Conditions]) -> bool:
+    return cond is None or cond.given() <= LOOP_CONDITIONS
+
+
 def matches(cond: Conditions, record: TriageRecord, facts: dict) -> bool:
     c = cond
     if c.kinds and record.kind not in c.kinds:
         return False
-    if c.protocols and record.protocol not in c.protocols:
+    if not scope_and_rules_met(c, record.protocol, record.rule_matches):
         return False
     if c.judgement_at_least is not None and \
             JUDGEMENT_RANK[record.judgement] < JUDGEMENT_RANK[c.judgement_at_least]:

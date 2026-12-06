@@ -1318,6 +1318,24 @@
         "; newest ", timeNode(f.timestamp), ": " + str(f.event) + " " + str(f.error) +
         (typeof f.lines === "number" ? " (" + plural(f.lines, "line", "lines") + ")" : "") + "."]]);
     }
+
+    // Shown only where a match loop has run (python -m agents match --follow).
+    const loop = h.match_loop;
+    if (loop && typeof loop === "object") {
+      const counts = plural(loop.turns || 0, "turn", "turns") + ", " +
+        plural(loop.actions_total || 0, "action", "actions") + ", lag " + bytes(loop.lag_bytes || 0);
+      if (loop.state === "stopped") {
+        rows.push(["Match loop", "warn", ["Stopped; last turn ", timeNode(loop.last_turn_at), ". " + counts + "."]]);
+      } else if (loop.failure_alarm) {
+        rows.push(["Match loop", "bad", plural(loop.consecutive_failures || 0, "turn", "turns") +
+          " failed in a row (" + str(loop.last_error) + "). " + counts + "."]);
+      } else if (loop.stale) {
+        rows.push(["Match loop", "bad", ["No turn since ", timeNode(loop.last_turn_at),
+          ". The loop may have stopped. " + counts + "."]]);
+      } else {
+        rows.push(["Match loop", "ok", ["Last turn ", timeNode(loop.last_turn_at), ". " + counts + "."]]);
+      }
+    }
     return rows;
   }
 
@@ -1566,6 +1584,23 @@
       f.present === false ? el("span", { cls: "muted", text: " (no longer pending)" }) : null]));
   }
 
+  // The rule matches a request names as evidence: title, level, author and techniques, as
+  // the response engine wrote them. Text nodes only; nothing here is decided on.
+  function ruleEvidence(evidence) {
+    const rows = arr(obj(evidence).rule_matches).map(obj).slice(0, 10);
+    if (!rows.length) return null;
+    // Title, author and level come from a third-party rule file: shown as what the rule
+    // source says, as text only.
+    return el("div", null, el("div", { cls: "label", text: "Rule matches" }),
+      el("ul", "plain-list", rows.map((m) => el("li", null,
+        el("span", { cls: "muted rule-says", text: "rule source says: " }),
+        el("span", { cls: "rule-title", text: str(m.title) }),
+        m.level ? el("span", { cls: "muted", text: " (" + str(m.level) + ")" }) : null,
+        m.author ? el("span", { cls: "muted rule-author", text: " by " + str(m.author) }) : null,
+        arr(m.techniques).length ? el("span", { cls: "mono", text: " " + arr(m.techniques).map(str).join(", ") }) : null,
+        el("span", { cls: "muted mono", text: " " + str(m.source_id) + "/" + str(m.rule_id) })))));
+  }
+
   function approvalCard(item, ctx) {
     const a = obj(item.approval);
     // Decisions go to the approval file's own name (item.id). The server marks an item
@@ -1595,6 +1630,7 @@
       el("div", null, el("div", { cls: "label", text: "Why" }),
         kv([["Playbook", mono(a.playbook)], ["Tier", str(a.tier)]].concat(paramPairs))),
       el("div", null, el("div", { cls: "label", text: "Summary" }), textBlock(a.summary)),
+      ruleEvidence(a.evidence),
       kv([
         ["Created", timeNode(a.created_at)],
         ["Expires", el("span", soon ? "expiry-soon" : "", timeNode(a.expires_at),

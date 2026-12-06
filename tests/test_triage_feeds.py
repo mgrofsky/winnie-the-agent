@@ -644,9 +644,12 @@ def feedparse_result():
 
 # ---- display only --------------------------------------------------------------------------
 
-def _outputs(tmp_path, name, matcher, events=None, bazaar=None, rule_matches=None):
+def _outputs(tmp_path, name, matcher, events=None, bazaar=None, rule_matches=None,
+             rule_triggers=True):
     """Triage the same campaigns, then run the response engine, approve its queued
-    blocklist entry, and write the STIX bundle and OTX candidates, all at fixed times."""
+    blocklist entry, and write the STIX bundle and OTX candidates, all at fixed times.
+    ``rule_triggers`` false leaves out the shipped playbooks that ask for a rule match; true
+    turns them on (they ship off)."""
     from agents.playbooks import Playbook, load_playbooks
     from agents.respond import approve, list_queue, run_respond
     from test_respond import SEED, FakeConnectors
@@ -655,6 +658,11 @@ def _outputs(tmp_path, name, matcher, events=None, bazaar=None, rule_matches=Non
     state = tmp_path / f"{name}-state"
     shipped, errors = load_playbooks()
     assert errors == []
+    if not rule_triggers:
+        shipped = [p for p in shipped if not p.when.rule_trigger()]
+    else:
+        shipped = [p.model_copy(update={"enabled": True}) if p.when.rule_trigger() else p
+                   for p in shipped]
     block = Playbook.model_validate({"name": "test_block", "when": {"signals": ["redis_takeover"]},
                                      "steps": [{"action": "export_blocklist"}]})
     conn = FakeConnectors()

@@ -98,7 +98,7 @@ def test_schema_rejects_unknown_actions_conditions_and_tier_overrides(bad):
 
 def test_tiers_are_fixed_in_code_and_shipped_playbooks_validate():
     pbs, errors = load_playbooks()
-    assert errors == [] and len(pbs) == 8
+    assert errors == [] and len(pbs) == 9
     for p in pbs:
         for step in p.steps:
             assert tier_of(step) == ACTION_TIERS[step.action]

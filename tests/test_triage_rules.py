@@ -1,7 +1,7 @@
 """Sigma rule matches on the triage record (``TriageRecord.rule_matches``): attached from the
 rule match store by connection id, else by source address, protocol and window; nothing
-else about the record, its judgement or the actions taken on it changes. Synthetic rules
-and events, documentation addresses only."""
+else about the record or its judgement changes, and only playbooks that ask for a rule match
+act on it. Synthetic rules and events, documentation addresses only."""
 
 from __future__ import annotations
 
@@ -169,10 +169,12 @@ def test_an_incomplete_match_is_kept_and_shown_as_its_own_signal(tmp_path):
     assert f"{sigmamatch.INCOMPLETE_TITLE}, 2 events" in lines
 
 
-def test_a_rule_match_changes_nothing_but_the_new_field(tmp_path):
+def test_a_rule_match_changes_nothing_but_the_new_field_and_rule_playbooks(tmp_path):
+    """A rule match changes the record's own field and selects the playbooks that ask for
+    one; the judgement, the other playbooks and every export stay as they were."""
     reader = _store(tmp_path, redis_takeover())
-    plain = _outputs(tmp_path, "plain", None)
-    matched = _outputs(tmp_path, "matched", None, rule_matches=reader)
+    plain = _outputs(tmp_path, "plain", None, rule_triggers=False)
+    matched = _outputs(tmp_path, "matched", None, rule_matches=reader, rule_triggers=False)
     (a,), (b,) = plain["records"], matched["records"]
     assert a.rule_matches == [] and [m.rule_id for m in b.rule_matches] == [REDIS_ID]
     assert a == b.model_copy(update={"rule_matches": []})
@@ -180,6 +182,14 @@ def test_a_rule_match_changes_nothing_but_the_new_field(tmp_path):
     assert plain["responded"]["runs"] and plain["calls"]
     for key in ("responded", "queue", "calls", "stix", "stix_out", "otx", "otx_out",
                 "blocklists"):
+        assert plain[key] == matched[key], key
+    # With the shipped rule playbook, only the matched record selects it.
+    plain = _outputs(tmp_path, "plain2", None)
+    matched = _outputs(tmp_path, "matched2", None, rule_matches=reader)
+    ran = lambda out: {r["playbook"] for r in out["responded"]["runs"]}  # noqa: E731
+    assert "rule_match_high" not in ran(plain)
+    assert ran(matched) == ran(plain) | {"rule_match_high"}
+    for key in ("stix", "otx"):
         assert plain[key] == matched[key], key
 
 
