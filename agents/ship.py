@@ -104,7 +104,7 @@ def _redis_secret_command(rec: dict) -> bool:
 
 def _captured_secret(rec: dict) -> bool:
     label = _data_upper(rec, "capture_label")
-    if label == "HTTP_BODY":
+    if label in ("HTTP_BODY", "LLM_BODY", "MCP_BODY"):
         return True
     return label == "FTP_COMMAND" and _data_upper(rec, "part_00").lstrip().startswith("PASS")
 
@@ -144,7 +144,7 @@ SECRET_FIELDS: tuple[SecretField, ...] = (
                 when=lambda rec: _data_upper(rec, "cmd") == "PASS"),
     SecretField("redis", "data.input", "AUTH, HELLO ... AUTH, MIGRATE ... AUTH and CONFIG SET "
                 "requirepass or masterauth carry passwords", when=_redis_secret_command),
-    SecretField("*", "data.part_*", "captured HTTP bodies and FTP PASS lines",
+    SecretField("*", "data.part_*", "captured HTTP, model server and MCP request bodies and FTP PASS lines",
                 when=_captured_secret),
 )
 

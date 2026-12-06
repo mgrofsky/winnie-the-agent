@@ -410,19 +410,67 @@ def error_page(status: int, server: str, host: str = "localhost", port: int = 80
             "</body>\r\n</html>\r\n").encode()
 
 
-def build_response(status: int, server: str, body: bytes = b"", content_type: str = "text/html",
+def build_response(status: int, server: Optional[str], body: bytes = b"",
+                   content_type: str = "text/html",
                    headers: Optional[list[tuple[str, str]]] = None, keep_alive: bool = True,
-                   head: bool = False) -> bytes:
-    lines = [f"HTTP/1.1 {status} {REASONS.get(status, 'OK')}", f"Server: {server}",
-             f"Date: {email.utils.formatdate(usegmt=True)}"]
-    if body or status not in (204, 302, 301):
+                   head: bool = False, chunked: bool = False) -> bytes:
+    """A response head and body. Without ``server`` no Server header is sent. With
+    ``chunked`` only the head is returned, announcing a chunked body (see ``chunk``)."""
+    lines = [f"HTTP/1.1 {status} {REASONS.get(status, 'OK')}"]
+    if server:
+        lines.append(f"Server: {server}")
+    lines.append(f"Date: {email.utils.formatdate(usegmt=True)}")
+    if body or chunked or status not in (204, 302, 301):
         lines.append(f"Content-Type: {content_type}")
-    lines.append(f"Content-Length: {len(body)}")
+    lines.append("Transfer-Encoding: chunked" if chunked else f"Content-Length: {len(body)}")
     lines.append("Connection: keep-alive" if keep_alive else "Connection: close")
     for k, v in headers or []:
         lines.append(k + ": " + re.sub(r"[\r\n]", "", v))
     out = ("\r\n".join(lines) + "\r\n\r\n").encode("latin-1", "replace")
-    return out if head else out + body
+    return out if head or chunked else out + body
+
+
+def chunk(data: bytes) -> bytes:
+    """One chunk of a chunked body; empty ``data`` is the last chunk."""
+    return f"{len(data):x}\r\n".encode() + data + b"\r\n"
+
+
+def json_depth(text: str, limit: int) -> int:
+    """The deepest bracket nesting of a JSON text, counted in one pass outside strings; the
+    scan stops once it passes ``limit``."""
+    depth = peak = 0
+    in_str = esc = False
+    for ch in text:
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+        elif ch == '"':
+            in_str = True
+        elif ch in "[{":
+            depth += 1
+            if depth > peak:
+                peak = depth
+                if peak > limit:
+                    return peak
+        elif ch in "]}":
+            depth -= 1
+    return peak
+
+
+def parse_json(body: bytes, max_depth: int = 32) -> Any:
+    """A request body parsed as JSON. Raises ValueError for invalid UTF-8, invalid JSON or
+    nesting deeper than ``max_depth`` (checked before parsing)."""
+    text = body.decode("utf-8")
+    if json_depth(text, max_depth) > max_depth:
+        raise ValueError("nesting too deep")
+    try:
+        return json.loads(text)
+    except RecursionError:
+        raise ValueError("nesting too deep") from None
 
 
 def route_regex(template: str) -> re.Pattern:
@@ -519,6 +567,57 @@ async def read_request(conn: Conn) -> Optional[Request]:
         if n:
             req.body = await conn.readexactly(n)
     return req
+
+
+MAX_CHUNK_LINE = 1024      # bytes of one chunk-size or trailer line
+MAX_TRAILERS = 16          # trailer lines after the last chunk
+
+
+def body_framing(req: Request) -> Optional[str]:
+    """"chunked" for a chunked request body, None for none. Raises HttpError(400) for any
+    other transfer coding and for a request that sends both Transfer-Encoding and
+    Content-Length (the two framings disagree)."""
+    codings = [v for k, v in req.headers if k.lower() == "transfer-encoding"]
+    if not codings:
+        return None
+    if len(codings) > 1 or codings[0].strip().lower() != "chunked":
+        raise HttpError(400, "transfer_encoding")
+    if req.header("content-length") is not None:
+        raise HttpError(400, "transfer_encoding_and_length")
+    return "chunked"
+
+
+async def _chunk_line(conn: Conn) -> bytes:
+    try:
+        return await conn.readline(max_bytes=MAX_CHUNK_LINE)
+    except ConnClosed as exc:
+        if exc.args and exc.args[0] == "max_line_bytes":
+            raise HttpError(400, "bad_chunk") from None
+        raise
+
+
+async def read_chunked(conn: Conn, cap: int) -> bytes:
+    """A chunked request body of at most ``cap`` bytes, read through the connection (so its
+    byte cap and read timeout apply). Raises HttpError(413) past ``cap`` and HttpError(400)
+    for malformed chunking."""
+    body = bytearray()
+    while True:
+        size_text = (await _chunk_line(conn)).split(b";", 1)[0].strip()
+        if not re.fullmatch(rb"[0-9A-Fa-f]{1,8}", size_text):
+            raise HttpError(400, "bad_chunk")
+        size = int(size_text, 16)
+        if size == 0:
+            break
+        if len(body) + size > cap:
+            raise HttpError(413, "body_too_large")
+        body += await conn.readexactly(size)
+        if await _chunk_line(conn) != b"":
+            raise HttpError(400, "bad_chunk")
+    for _ in range(MAX_TRAILERS + 1):
+        line = await _chunk_line(conn)
+        if not line:
+            return bytes(body)
+    raise HttpError(400, "bad_chunk")
 
 
 def content_length(req: Request) -> Optional[int]:

@@ -54,8 +54,10 @@ UTC = datetime.timezone.utc
 
 SSH_PROTOCOL = "ssh"
 TRAP_PROTOCOLS = {"sip", "ftp", "telnet", "postgres", "mysql", "mssql", "redis", "smtp",
-                  "http", "mllp", "s3"}
+                  "http", "mllp", "s3", "llm", "mcp"}
 SQL_PROTOCOLS = {"postgres", "mysql", "mssql"}
+SIGNAL_NAME_RE = re.compile(r"[a-z0-9_]{1,64}")
+MAX_EVENT_SIGNALS = 8             # names read from one event's comma-separated data.signals
 
 
 def _cap(value, limit: int = MAX_FIELD) -> str:
@@ -191,7 +193,28 @@ def file_ops(protocol: str, ts: datetime.datetime, data: dict) -> list[FileOp]:
             found.append(op("write", data.get("path"), data.get("body_bytes")))
         elif method == "DELETE":
             found.append(op("delete", data.get("path")))
+    elif protocol == "llm":
+        digest = data.get("digests")
+        if data.get("operation") == "blob" and data.get("method") == "POST" \
+                and isinstance(digest, str) and digest:
+            found.append(op("write", f"blobs/sha256:{digest}", data.get("size"),
+                            sha256=captured_sha256(data)))
     return [f for f in found if f is not None]
+
+
+def event_signals(data: dict) -> list[str]:
+    """The signal names of an event that lists several (``data.signals``, comma-separated,
+    as the LLM trap writes them): at most ``MAX_EVENT_SIGNALS`` well-formed, distinct names.
+    Empty when the event lists none; ``data.signal`` then names its one signal."""
+    value = data.get("signals")
+    if not isinstance(value, str):
+        return []
+    out: list[str] = []
+    for name in value.split(",")[:MAX_EVENT_SIGNALS]:
+        name = name.strip()
+        if SIGNAL_NAME_RE.fullmatch(name) and name not in out:
+            out.append(name)
+    return out
 
 
 def valid_port(value) -> Optional[int]:
@@ -668,7 +691,9 @@ def parse_log(path: os.PathLike | str, window_minutes: int = 60,
         if data.get("honeytoken"):
             camp.honeytokens.add(_cap(data.get("honeytoken"), 64))
         if data.get("high_signal") is True:
-            _bump(camp.high_signal, _cap(data.get("signal", event), 64))
+            names = event_signals(data)
+            for name in names or [_cap(data.get("signal", event), 64)]:
+                _bump(camp.high_signal, name)
         username = rec.get("username")
         password = rec.get("password")
         if event == "auth_attempt":
@@ -715,7 +740,7 @@ def parse_log(path: os.PathLike | str, window_minutes: int = 60,
                 _bump(camp.file_names, fname)
             if task in conn_success and len(camp.post_login) < MAX_POST_LOGIN_KEPT:
                 camp.post_login.append(text)
-            if protocol in ("s3", "ftp", "http") and len(camp.files) < MAX_FILE_OPS_KEPT:
+            if protocol in ("s3", "ftp", "http", "llm") and len(camp.files) < MAX_FILE_OPS_KEPT:
                 for f in file_ops(protocol, ts, data):
                     if len(camp.files) < MAX_FILE_OPS_KEPT:
                         camp.files.append(f)

@@ -1009,6 +1009,16 @@ SIGNAL_ACTIONS = {
     "ftp_active_mode": "Asked the server to connect out to another address",
     "http_proxy_attempt": "Tried to use the web server as a proxy",
     "quarantine_quota": "Sent more than the quarantine accepts",
+    "llm_host_file_read": "Tried to build a model from a file on the model server's host",
+    "llm_pull_internal": "Pointed the model server at an internal or metadata address",
+    "llm_pull_bare_ip": "Pointed the model server at a registry on a bare IP address",
+    "llm_model_overwrite": "Tried to replace a model the server already lists",
+    "llm_jailbreak_persona": "Sent a jailbreak persona to the model",
+    "llm_system_prompt_extraction": "Asked the model to reveal its system prompt",
+    "llm_model_verification": "Checked whether a real model answers",
+    "mcp_tool_call": "Called a tool on the MCP server",
+    "mcp_command_exec": "Asked the MCP server to run a command",
+    "mcp_secret_read": "Was given a planted secret by the MCP server",
 }
 
 JUDGEMENT_ASSESSMENT = {
@@ -1024,7 +1034,7 @@ def _plural(n: int, word: str) -> str:
 
 def _unit(protocol: str) -> str:
     """What a record's ``commands`` count counts for this protocol."""
-    return "request" if protocol in ("sip", "http", "s3", "mllp") else "command"
+    return "request" if protocol in ("sip", "http", "s3", "mllp", "llm", "mcp") else "command"
 
 
 def _signal_actions(signals: dict[str, int]) -> list[str]:
@@ -1225,6 +1235,32 @@ def deterministic_campaign(c: Campaign, honeytokens: list[str]) -> TriageRecord:
         judgement = Judgement.MALICIOUS
         stage = max(stage, Stage.COMMAND_AND_CONTROL, key=lambda s: STAGE_RANK[s])
         techniques.append(Technique(id="T1105", name="Ingress Tool Transfer"))
+    # Model server abuse. The prompt hints (jailbreak, extraction, verification) stay hints.
+    if c.high_signal.get("llm_host_file_read"):
+        judgement = Judgement.MALICIOUS
+        stage = max(stage, Stage.COLLECTION, key=lambda s: STAGE_RANK[s])
+        techniques.append(Technique(id="T1005", name="Data from Local System"))
+    if c.high_signal.get("llm_pull_internal"):
+        judgement = Judgement.MALICIOUS
+        stage = max(stage, Stage.DISCOVERY, key=lambda s: STAGE_RANK[s])
+        techniques.append(Technique(id="T1046", name="Network Service Discovery"))
+    if c.high_signal.get("llm_model_overwrite"):
+        judgement = Judgement.MALICIOUS
+        stage = max(stage, Stage.IMPACT, key=lambda s: STAGE_RANK[s])
+    if c.high_signal.get("llm_pull_bare_ip"):
+        judgement = max(judgement, Judgement.SUSPICIOUS, key=lambda j: JUDGEMENT_RANK[j])
+    # MCP tool abuse. A tool call alone is suspicious; asking for a command is execution. A
+    # planted secret handed out is credential access whenever it is later used (honeytokens).
+    if c.high_signal.get("mcp_tool_call"):
+        judgement = max(judgement, Judgement.SUSPICIOUS, key=lambda j: JUDGEMENT_RANK[j])
+    if c.high_signal.get("mcp_command_exec"):
+        judgement = Judgement.MALICIOUS
+        stage = max(stage, Stage.EXECUTION, key=lambda s: STAGE_RANK[s])
+        techniques.append(Technique(id="T1059", name="Command and Scripting Interpreter"))
+    if c.high_signal.get("mcp_secret_read"):
+        judgement = Judgement.MALICIOUS
+        stage = max(stage, Stage.CREDENTIAL_ACCESS, key=lambda s: STAGE_RANK[s])
+        techniques.append(Technique(id="T1552", name="Unsecured Credentials"))
     if honeytokens:
         judgement = Judgement.MALICIOUS
         stage = max(stage, Stage.CREDENTIAL_ACCESS, key=lambda s: STAGE_RANK[s])

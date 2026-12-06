@@ -215,7 +215,7 @@ Each service table shares these keys:
 | Key | Notes |
 |---|---|
 | `enabled` | Default `false`. |
-| `port` | Listening port inside the process (defaults: SIP 5060, FTP 2121, Telnet 2323, PostgreSQL 5432, MySQL 3306, MSSQL 1433, Redis 6379, SMTP 2525, HTTP 8080, MLLP 2575, S3 9000). |
+| `port` | Listening port inside the process (defaults: SIP 5060, FTP 2121, Telnet 2323, PostgreSQL 5432, MySQL 3306, MSSQL 1433, Redis 6379, SMTP 2525, HTTP 8080, MLLP 2575, S3 9000, LLM by `flavor`). |
 | `banner`, `version` | Printable ASCII. |
 | `[services.<s>.policy]` | `accept = "all" | "listed" | "after_n" | "none"`, `after_n_min`, `after_n_max` (1 to 20). |
 | `[[services.<s>.accounts]]` | Up to 50 `username` / `password` pairs. |
@@ -291,6 +291,21 @@ Service-specific keys:
   `{n:05d}`; up to 100,000 keys per bucket and 200,000 per scenario. Accounts use the
   access key id as `username`; a `password` other than `*` is the secret, and SigV4
   requests with that key are then verified.
+- **`llm`**: `flavor` (`ollama`, `vllm` or `litellm`; without a `port` the flavor's own
+  port: 11434, 8000 or 4000) and `[[services.llm.models]]` (up to 20) with `name`,
+  `family`, `parameter_size` (`"8.0B"`, `"137M"`), `quantization_level`, `format` and
+  `embedding` (true for a model that answers embeddings, not prompts). Sizes, digests and
+  times are derived from the sensor seed. Without models the trap lists five common open
+  models. See [operations.md](operations.md#model-server-trap).
+- **`mcp`**: `server_name`, `server_version`, `instructions`, and lists that replace the
+  built-in bait: `[[services.mcp.tools]]` (up to 32) with `name`, `title`, `description`,
+  `kind` (`command`, `file`, `database`, `secrets`, `http`, `email` or `other`; it picks
+  the canned output and `command` tools raise `mcp_command_exec`), `input_schema` (a small
+  JSON object schema) and an optional fixed `output`; `[[services.mcp.resources]]` (up to
+  32) with `uri`, `name`, `description`, `mime_type` and `text`; `[[services.mcp.prompts]]`
+  (up to 16) with `name`, `description`, `text` (`{argument}` names are filled in) and
+  `arguments` (`name`, `description`, `required`). `output` and resource `text` may hold
+  `{{ht:<name>}}`. See [operations.md](operations.md#mcp-server-trap).
 - **`smtp`**, **`telnet`**: common keys only.
 
 ### `[[sites]]`

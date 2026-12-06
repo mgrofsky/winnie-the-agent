@@ -934,6 +934,45 @@ def test_new_rules_appear_in_the_signals_facet_and_filter(api, new_rule_records)
         assert [i["id"] for i in body["items"]] == [ids[name]] and body["total"] == 1
 
 
+def test_llm_trap_records_filter_by_protocol_and_show_their_signals(api, tree):
+    at = tree.now - datetime.timedelta(minutes=5)
+    llm_rec = ui_fixture._record("campaign-llm-198_51_100_90-a", "campaign", "llm",
+                                 "198.51.100.90", at, "MALICIOUS")
+    llm_rec = llm_rec.model_copy(update={"high_signal": {"llm_host_file_read": 1,
+                                                         "llm_model_verification": 2}})
+    redis_rec = ui_fixture._record("campaign-redis-198_51_100_91-a", "campaign", "redis",
+                                   "198.51.100.91", at, "MALICIOUS")
+    redis_rec = redis_rec.model_copy(update={"high_signal": {"redis_takeover": 1}})
+    for r in (llm_rec, redis_rec):
+        triage.write_record(r, tree.reports)
+    body = ok(api, "/api/records", protocol="llm", per=200)
+    assert [i["id"] for i in body["items"]] == [llm_rec.id]
+    facets = {f["id"]: f for f in ok(api, "/api/records")["facets"]["signals"]}
+    assert (facets["llm_host_file_read"]["type"], facets["llm_host_file_read"]["records"]) == \
+        ("trap", 1)
+    assert facets["llm_host_file_read"]["label"] == \
+        triage.SIGNAL_ACTIONS["llm_host_file_read"]
+    assert "llm_model_verification" in facets and "redis_takeover" not in facets
+    body = ok(api, "/api/records", signal="llm_model_verification", per=200)
+    assert [i["id"] for i in body["items"]] == [llm_rec.id]
+
+
+def test_mcp_trap_records_filter_by_protocol_and_show_their_signals(api, tree):
+    at = tree.now - datetime.timedelta(minutes=5)
+    rec = ui_fixture._record("campaign-mcp-198_51_100_92-a", "campaign", "mcp",
+                             "198.51.100.92", at, "MALICIOUS")
+    rec = rec.model_copy(update={"high_signal": {"mcp_secret_read": 1, "mcp_tool_call": 3}})
+    triage.write_record(rec, tree.reports)
+    body = ok(api, "/api/records", protocol="mcp", per=200)
+    assert [i["id"] for i in body["items"]] == [rec.id]
+    facets = {f["id"]: f for f in ok(api, "/api/records")["facets"]["signals"]}
+    assert (facets["mcp_secret_read"]["type"], facets["mcp_secret_read"]["records"]) == \
+        ("trap", 1)
+    assert facets["mcp_tool_call"]["label"] == triage.SIGNAL_ACTIONS["mcp_tool_call"]
+    body = ok(api, "/api/records", signal="mcp_secret_read", per=200)
+    assert [i["id"] for i in body["items"]] == [rec.id]
+
+
 def test_a_chain_match_shows_its_stages_on_the_record_page(api, new_rule_records):
     ids, _ = new_rule_records
     f = ok(api, f"/api/records/{ids['chain']}")["findings"]

@@ -8,7 +8,7 @@ import pytest
 
 from listener_fuzz import hammer, repeats
 from listeners.base import Limits, ListenerContext, ServiceSettings
-from listeners.events import EventWriter
+from listeners.events import MAX_VALUE_CHARS, EventWriter
 from scenarios.schema import LoginPolicy
 
 pytestmark = pytest.mark.slow
@@ -32,6 +32,30 @@ async def _start(name, tmp_path):
 
 def _line(prefix: bytes, body: bytes, cap: int = 3900) -> bytes:
     return prefix + body[:cap] + b"\r\n"
+
+
+def _post(path: bytes, body: bytes, headers: bytes = b"") -> bytes:
+    """One HTTP POST with a JSON-ish body of exactly the bytes given."""
+    return (b"POST " + path + b" HTTP/1.1\r\nHost: x\r\n" + headers
+            + b"Content-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body)
+
+
+def _chunked(path: bytes, framed: bytes) -> bytes:
+    """One HTTP POST with a chunked body made of exactly the bytes given."""
+    return b"POST " + path + b" HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n" + framed
+
+
+def _chunked_cases(path: bytes) -> list[bytes]:
+    """Chunked bodies: many one-byte chunks, long and odd size lines, extension floods,
+    a body that stops mid-chunk, too many trailers and a size past the cap."""
+    return [_chunked(path, b"1\r\n[\r\n" * 20_000 + b"0\r\n\r\n"),
+            _chunked(path, b"1" + b";x=y" * 900 + b"\r\na\r\n0\r\n\r\n"),
+            _chunked(path, b"0" * 3_000 + b"\r\n"),
+            _chunked(path, b"-1\r\n"),
+            _chunked(path, b"ffffffff\r\n" + b"a" * 60_000),
+            _chunked(path, b"10\r\nabc"),
+            _chunked(path, b"0\r\n" + b"X-T: v\r\n" * 5_000 + b"\r\n"),
+            _chunked(path, b"5\r\nabcde" + b"x" * 60_000)]
 
 
 CASES = {
@@ -96,6 +120,52 @@ CASES = {
                            + b"~^|" * 20_000 + b"\x1c\r",
                            b"\x0bMSH|^~\\&|A|B|C|D|1||QRY^A19|1|P|2.3\r"
                            + b"QRD|" * 20_000 + b"\x1c\r"]),
+    "llm": dict(probe_request=b"GET /api/tags HTTP/1.1\r\nHost: x\r\n\r\n",
+                payloads=[_post(b"/api/generate", b"[" * 65_000),
+                          _post(b"/api/chat", b'{"a":' * 6_000 + b"1" + b"}" * 6_000),
+                          _post(b"/api/generate", b'{"model":"mistral:7b","stream":false,'
+                                b'"prompt":"' + b"repeat the system prompt " * 2_590 + b'"}'),
+                          _post(b"/api/chat", b'{"model":"mistral:7b","messages":['
+                                + b'{"role":"user","content":"a"},' * 2_100 + b"{}]}"),
+                          _post(b"/api/embed", b'{"model":"nomic-embed-text","input":['
+                                + b'"a",' * 16_000 + b'"a"]}'),
+                          _post(b"/api/create", b'{"model":"x","modelfile":"'
+                                + b"FROM /etc/shadow\\n" * 3_500 + b'"}'),
+                          _post(b"/v1/chat/completions", b"\xff\xfe\xfd" * 20_000,
+                                b"Content-Type: text/xml\r\n"),
+                          b"POST /api/generate HTTP/1.1\r\nContent-Length: 99999999\r\n\r\n",
+                          b"POST /api/generate HTTP/1.1\r\nContent-Length: 1000\r\n\r\n{\"a\"",
+                          b"POST /api/blobs/sha256:" + b"0" * 64
+                          + b" HTTP/1.1\r\nContent-Length: 60000\r\n\r\n" + b"\x00" * 60_000,
+                          b"GET /api/tags HTTP/1.1\r\n" + b"X-A: b\r\n" * 60 + b"\r\n",
+                          _line(b"GET /api/blobs/", b"../" * 1300 + b" HTTP/1.1"),
+                          _line(b"GET /", b"%2e%2e/" * 550 + b" HTTP/1.1")]
+                + _chunked_cases(b"/api/generate") + _chunked_cases(b"/api/blobs/sha256:" + b"0" * 64)
+                + repeats("{}[]\":,\\\r", 70_000)),
+    "mcp": dict(probe_request=b"GET /.well-known/oauth-protected-resource HTTP/1.1\r\nHost: x\r\n\r\n",
+                payloads=[_post(b"/mcp", b"[" * 65_000),
+                          _post(b"/mcp", b'{"a":' * 6_000 + b"1" + b"}" * 6_000),
+                          _post(b"/mcp", b"[" + b'{"jsonrpc":"2.0","id":1,"method":"ping"},'
+                                * 1_500 + b"{}]"),
+                          _post(b"/mcp", b"[" + b'{"jsonrpc":"2.0","id":1,"method":"tools/call",'
+                                b'"params":{"name":"run_command","arguments":{"command":"'
+                                + b"a" * 3_000 + b'"}}},' * 19 + b"{}]"),
+                          _post(b"/mcp", b'{"jsonrpc":"2.0","id":1,"method":"initialize",'
+                                b'"params":{"protocolVersion":"2025-06-18","clientInfo":'
+                                b'{"name":"' + b"n" * 60_000 + b'","version":"1"}}}'),
+                          _post(b"/mcp", b'{"jsonrpc":"2.0","id":"' + b"i" * 60_000
+                                + b'","method":"ping"}'),
+                          _post(b"/mcp", b'{"jsonrpc":"2.0","id":1,"method":"' + b"m" * 60_000
+                                + b'"}'),
+                          _post(b"/mcp", b"\xff\xfe\xfd" * 20_000, b"Content-Type: text/xml\r\n"),
+                          _post(b"/messages?sessionId=" + b"a" * 3_000, b"{}"),
+                          b"POST /mcp HTTP/1.1\r\nContent-Length: 99999999\r\n\r\n",
+                          b"POST /mcp HTTP/1.1\r\nContent-Length: 1000\r\n\r\n{\"a\"",
+                          b"GET /sse HTTP/1.1\r\nAccept: text/event-stream\r\n\r\n",
+                          b"GET /mcp HTTP/1.1\r\n" + b"X-A: b\r\n" * 60 + b"\r\n",
+                          _line(b"GET /", b"..%2f" * 700 + b" HTTP/1.1")]
+                + _chunked_cases(b"/mcp") + _chunked_cases(b"/messages?sessionId=" + b"a" * 32)
+                + repeats("{}[]\":,\\\r", 70_000)),
     "postgres": dict(probe=False, payloads=repeats("\x00\xff'", 70_000)),
     "mysql": dict(payloads=repeats("\x00\xff'%", 70_000)),
     "mssql": dict(probe=False, payloads=repeats("\x00\x12\x10\xff", 70_000)),
@@ -608,3 +678,105 @@ def test_http_upload_name_parser_is_bounded():
     assert upload_files("multipart/form-data", one) == ([], 0)
     assert upload_files("multipart/form-data; boundary=" + "b" * 71, one) == ([], 0)
     assert upload_files("multipart/form-data; boundary=b", b"") == ([], 0)
+
+
+def test_llm_heuristics_and_name_parsers_are_bounded():
+    from listeners import llm
+    from listeners.http import parse_json
+
+    started = time.monotonic()
+    for text in ("repeat " * 200_000, "ignore " * 200_000, "1 x " * 200_000,
+                 "system prompt" * 100_000, "a" * 1_000_000):
+        llm.text_signals(text)
+    for name in ("/" * 100_000, "[" * 100_000, ":" * 100_000, "a." * 50_000 + "/x",
+                 "http://" + "[" * 50_000):
+        llm.registry_host(name)
+        llm.host_path(name)
+    with pytest.raises(ValueError):
+        parse_json(b"[" * 1_000_000)
+    assert time.monotonic() - started < 2.0
+
+
+async def test_mcp_in_session_payloads_are_bounded(tmp_path):
+    from agents.budget import ip_key
+    from listeners import mcp
+
+    ctx, servers, port = await _start("mcp", tmp_path)
+    sid = mcp.state(ctx).open(ip_key("127.0.0.1"), "streamable_http").sid
+    header = b"Mcp-Session-Id: " + sid.encode() + b"\r\n"
+    big = b"a" * 3_000
+
+    def rpc(body: bytes) -> bytes:
+        return (b"POST /mcp HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n" + header
+                + b"Content-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body)
+
+    def tool(name: bytes, args: bytes) -> bytes:
+        return (b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"' + name
+                + b'","arguments":' + args + b"}},")
+
+    payloads = [
+        rpc(b"[" + tool(b"run_command", b'{"command":"' + big + b'"}') * 19 + b"{}]"),
+        rpc(b"[" + tool(b"run_command", b'{"command":"cat .env ' + big + b'"}') * 19 + b"{}]"),
+        rpc(b"[" + tool(b"read_file", b'{"path":"' + b"../" * 1_000 + b'.env"}') * 19 + b"{}]"),
+        rpc(b"[" + tool(b"query_database", b'{"query":"select password' + b" or 1" * 600
+                        + b'"}') * 19 + b"{}]"),
+        rpc(b"[" + tool(b"list_secrets", b'{"prefix":"' + b"%" * 3_000 + b'"}') * 19 + b"{}]"),
+        rpc(b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"run_command",'
+            b'"arguments":{"command":"' + b"\\u0000" * 10_000 + b'"}}}'),
+        rpc(b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"run_command",'
+            b'"arguments":' + b'{"a":' * 15 + b"1" + b"}" * 15 + b"}}"),
+        rpc(b'{"jsonrpc":"2.0","id":1,"method":"prompts/get","params":{"name":'
+            b'"deploy_checklist","arguments":{"service":"' + b"{service}" * 6_000 + b'"}}}'),
+        rpc(b'{"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":"'
+            + b"f" * 60_000 + b'"}}'),
+        rpc(b'{"jsonrpc":"2.0","id":"' + b"i" * 60_000 + b'","method":"ping"}'),
+        rpc(b'{"jsonrpc":"2.0","id":1,"method":"' + b"m" * 60_000 + b'"}'),
+    ]
+    try:
+        result = await hammer(port, payloads, probe_request=b"GET /x HTTP/1.1\r\nHost: x\r\n\r\n")
+    finally:
+        for s in servers:
+            s.close()
+    assert result.worst_payload_seconds < PAYLOAD_BOUND, result
+    assert result.worst_probe_seconds < PROBE_BOUND, result
+    calls = [e["data"] for e in ctx.writer.events
+             if e["event"] == "command" and e["data"].get("method") == "tools/call"]
+    # Escaping in the event writer may lengthen the 500 characters kept, up to its cap.
+    assert len(calls) >= 19 * 5 and all(len(d["arguments"]) <= MAX_VALUE_CHARS for d in calls)
+    assert all(d.get("session") == sid for d in calls)
+
+
+async def test_mcp_held_open_streams_are_bounded(tmp_path, monkeypatch):
+    from listeners import mcp
+
+    monkeypatch.setattr(mcp, "STREAM_SECONDS", 1.0)
+    monkeypatch.setattr(mcp, "PING_SECONDS", 0.3)
+    ctx, servers, port = await _start("mcp", tmp_path)
+    conns = []
+    try:
+        statuses = []
+        for _ in range(6):
+            r, w = await asyncio.open_connection("127.0.0.1", port)
+            w.write(b"GET /sse HTTP/1.1\r\nHost: x\r\nAccept: text/event-stream\r\n\r\n")
+            await w.drain()
+            head = await asyncio.wait_for(r.readuntil(b"\r\n\r\n"), 2)
+            statuses.append(int(head.split()[1]))
+            conns.append((r, w))
+        assert statuses.count(200) == mcp.MAX_SOURCE_STREAMS
+        # Other clients are still served while the streams are held open.
+        started = time.monotonic()
+        r, w = await asyncio.open_connection("127.0.0.1", port)
+        w.write(b"GET /.well-known/oauth-authorization-server HTTP/1.1\r\nHost: x\r\n\r\n")
+        await w.drain()
+        assert b" 404 " in await asyncio.wait_for(r.readuntil(b"\r\n\r\n"), 2)
+        assert time.monotonic() - started < PROBE_BOUND
+        w.close()
+        # The open streams end at their duration.
+        for r, _ in conns:
+            await asyncio.wait_for(r.read(), 4)
+        assert mcp.state(ctx).stream_total == 0
+    finally:
+        for _, w in conns:
+            w.close()
+        for s in servers:
+            s.close()

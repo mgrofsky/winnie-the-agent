@@ -430,6 +430,12 @@ SECRET_CASES = [
     ("http captured body", _event("http", "command", data={
         "capture_label": "http_body", "part_00": "{\"password\": \"httppw1\"}"}),
      [("data", "part_00")]),
+    ("llm captured body", _event("llm", "command", data={
+        "capture_label": "llm_body", "part_00": "{\"password\": \"llmpw1\"}"}),
+     [("data", "part_00")]),
+    ("mcp captured body", _event("mcp", "command", data={
+        "capture_label": "mcp_body", "part_00": "{\"password\": \"mcppw1\"}"}),
+     [("data", "part_00")]),
     ("ftp captured PASS", _event("ftp", "command", data={
         "capture_label": "ftp_command", "part_00": "PASS ftppw1\\x0d\\x0a"}),
      [("data", "part_00")]),
@@ -505,6 +511,9 @@ KNOWN_NOT_SECRET = {
     "budget_exceeded": "bool",
     "api_key_header": "name of the API key header; the key itself is the password field",
     "form_keys": "names of the submitted form fields, not their values",
+    "bad_body": "model server: why a request body was refused (empty, json, depth)",
+    "digests": "model server: layer and blob SHA-256 digests a request names",
+    "digest_match": "model server: bool, the uploaded blob matched its claimed digest",
 }
 LOOKS_SECRET = re.compile(r"(?i)pass|pwd|secret|token|cred|auth|response|digest|body|"
                           r"scramble|salt|nonce|key|hash")

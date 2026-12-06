@@ -49,10 +49,12 @@ MIN_LLM_ATTEMPT_SECONDS = 1.0      # a second request starts only with this much
 MAX_LLM_RUNGS = 10_000             # sessions whose last answering rung is kept
 
 SERVICES = ("sip", "ftp", "telnet", "postgres", "mysql", "mssql", "redis", "smtp", "http", "mllp",
-            "s3")
+            "s3", "llm", "mcp")
 DEFAULT_PORTS = {"sip": 5060, "ftp": 2121, "telnet": 2323, "postgres": 5432, "mysql": 3306,
                  "mssql": 1433, "redis": 6379, "smtp": 2525, "http": 8080, "mllp": 2575,
-                 "s3": 9000}
+                 "s3": 9000, "llm": 11434, "mcp": 8808}
+# The model server the LLM trap imitates, and the port each one listens on by default.
+LLM_FLAVOR_PORTS = {"ollama": 11434, "vllm": 8000, "litellm": 4000}
 
 
 CAPTURE_PARTS = MAX_DATA_KEYS - 1      # one key is the label
@@ -360,6 +362,7 @@ class ServiceSettings:
     policy: LoginPolicy = field(default_factory=LoginPolicy)
     accounts: list[tuple[str, str]] = field(default_factory=list)
     auth_method: Optional[str] = None   # e.g. postgres: "md5" | "cleartext" ([listeners] <svc>_auth)
+    flavor: Optional[str] = None        # llm: "ollama" | "vllm" | "litellm" ([listeners] llm_flavor)
 
 
 class ListenerContext:
@@ -984,8 +987,26 @@ def resolve_settings(config: ConfigParser, scenario=None) -> dict[str, ServiceSe
         if f"{name}_accept" in section:
             s.policy = LoginPolicy(accept=section.get(f"{name}_accept").strip(),
                                    after_n_min=s.policy.after_n_min, after_n_max=s.policy.after_n_max)
+        if name == "llm":
+            _llm_settings(s, svc, section)
         out[name] = s
     return out
+
+
+def _llm_settings(s: ServiceSettings, svc, section) -> None:
+    """The LLM trap's flavor (``[listeners] llm_flavor`` over the scenario's), its version
+    (``llm_version`` over the scenario's) and, when no port is set anywhere, the flavor's
+    own port."""
+    flavor = getattr(svc, "flavor", None) or "ollama"
+    if "llm_flavor" in section:
+        flavor = str(section.get("llm_flavor")).strip().lower()
+    if flavor not in LLM_FLAVOR_PORTS:
+        raise ValueError("[listeners] llm_flavor must be ollama, vllm or litellm")
+    s.flavor = flavor
+    if "llm_version" in section:
+        s.version = str(section.get("llm_version")).strip()[:40] or None
+    if "llm_port" not in section and getattr(svc, "port", None) is None:
+        s.port = LLM_FLAVOR_PORTS[flavor]
 
 
 def default_seed(config: ConfigParser, data_dir: Optional[os.PathLike | str] = None) -> str:

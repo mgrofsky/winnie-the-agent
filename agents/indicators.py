@@ -74,9 +74,10 @@ IndicatorType = Literal["user_agent", "sip_user_agent", "ssh_client", "client", 
 EXACT_CASE_TYPES = ("path", "query", "body", "file_name")
 IndicatorClass = Literal["framework", "tool", "research"]
 # Services whose trap logs a client value that only the ``client`` type matches.
-ClientProtocol = Literal["ftp", "telnet", "postgres", "mysql", "redis", "smtp", "mssql", "mllp"]
+ClientProtocol = Literal["ftp", "telnet", "postgres", "mysql", "redis", "smtp", "mssql", "mllp",
+                         "mcp"]
 # The campaign protocols each client type is compared with.
-CLIENT_TYPES = {"user_agent": ("http", "s3"), "sip_user_agent": ("sip",),
+CLIENT_TYPES = {"user_agent": ("http", "s3", "llm"), "sip_user_agent": ("sip",),
                 "ssh_client": ("ssh",)}
 _LABEL = re.compile(r"^[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?$")
 

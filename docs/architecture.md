@@ -14,7 +14,7 @@ halves share files, never a network connection.
 | Component | Location | Role |
 |---|---|---|
 | SSH honeypot | `SSH/ssh_server.py`, `agents/hooks.py`, `agents/shell.py` | The upstream DECEIVE server: a model plays a Linux shell. `ssh_server.py` stays close to upstream; each addition is a small call into `agents/hooks.py`, marked with an `agent layer` comment. |
-| Listeners | `listeners/` | Low-interaction traps for SIP (UDP and TCP), FTP, Telnet, PostgreSQL, MySQL, MSSQL, Redis, SMTP, HTTP, HL7 MLLP and S3-compatible storage, all in one asyncio process (`python -m listeners`). |
+| Listeners | `listeners/` | Low-interaction traps for SIP (UDP and TCP), FTP, Telnet, PostgreSQL, MySQL, MSSQL, Redis, SMTP, HTTP, HL7 MLLP, S3-compatible storage, model servers (Ollama, vLLM, LiteLLM) and MCP tool servers, all in one asyncio process (`python -m listeners`). |
 | Scenarios | `scenarios/` | One strict schema describing the fake target; loader, synthetic-data checker and describer. See [scenarios.md](scenarios.md). |
 | Budgets | `agents/budget.py` | Spend and concurrency limits for every model call, shared by the SSH and listener processes. |
 | Triage | `agents/triage.py`, `agents/sessions.py` | Turns the log into one validated record per SSH session or trap campaign; writes the daily digest. |
@@ -393,6 +393,29 @@ Protocol notes:
   Deterministic triage maps successful listings to Discovery (T1619), a bulk download to
   data theft at Collection (T1530) and an upload to T1105; the `malware_drop` playbook
   fires on `s3_upload` and `honeytoken_reuse` on a planted key.
+- **Model server (LLM)**: an unprotected Ollama, vLLM or LiteLLM server (`flavor`). Inventory
+  routes list the decoy models (sizes, digests and times from the seed); generation routes
+  answer through the budgeted trap model or canned replies, streamed or not; embeddings
+  are hash-derived vectors; create, pull, push, copy and delete answer as if they worked
+  and only change the source's own in-memory model list; blob uploads stream to the
+  quarantine. One `command` event per request with the route, operation, model, prompt and
+  system prompt. Signals (high-signal, all listed in `data.signals`): `llm_host_file_read`,
+  `llm_pull_internal`, `llm_pull_bare_ip`, `llm_model_overwrite` and the text hints
+  `llm_jailbreak_persona`, `llm_system_prompt_extraction`, `llm_model_verification`.
+  Deterministic triage maps a host file read to Collection (T1005), an internal pull to
+  Discovery (T1046) and an overwrite to Impact; the text hints leave the judgement alone.
+  Details in [operations.md](operations.md#model-server-trap).
+- **MCP server**: an unprotected Model Context Protocol server on Streamable HTTP (`/mcp`)
+  and HTTP+SSE (`/sse`, `/messages`), with bounded sessions and streams. It lists decoy
+  tools, resources and prompts (the scenario's or a built-in set: `run_command`,
+  `read_file`, `query_database`, `list_secrets`, `http_request`, `send_email`). A tool call
+  performs nothing: secret-shaped calls get the sensor's planted honeytokens, other calls
+  the tool's scenario output, the budgeted trap model's text or canned output. One
+  `command` event per JSON-RPC message with the method, tool, resource or prompt,
+  arguments, `clientInfo`, transport and session. Signals: `mcp_tool_call`,
+  `mcp_command_exec`, `mcp_secret_read`. Deterministic triage makes a tool call
+  `SUSPICIOUS`, a command call Execution (T1059) and a returned honeytoken Credential
+  Access (T1552). Details in [operations.md](operations.md#mcp-server-trap).
 
 ### Triage
 
@@ -708,11 +731,11 @@ Listener events add:
 
 | Field | Meaning |
 |---|---|
-| `sensor_protocol` | `sip`, `ftp`, `telnet`, `postgres`, `mysql`, `mssql`, `redis`, `smtp`, `http`, `mllp`, `s3` (SSH lines carry `ssh`). |
+| `sensor_protocol` | `sip`, `ftp`, `telnet`, `postgres`, `mysql`, `mssql`, `redis`, `smtp`, `http`, `mllp`, `s3`, `llm`, `mcp` (SSH lines carry `ssh`). |
 | `event` | `connection`, `auth_attempt`, `command`, `register`, `invite`, `options`, `limit`, `error`, `close`, `notice` (about the decoy itself, such as a cut persona reply). |
 | `transport` | `tcp` or `udp`. |
 | `username`, `password` | Submitted credentials, when the protocol reveals them. |
-| `client` | Client software string: the HTTP and S3 `User-Agent`, the SIP `User-Agent`, MySQL connection attributes (`program_name`, `_client_name`, `_client_version`, platform), the PostgreSQL `application_name`, the MSSQL application name and client interface, the SMTP `HELO`/`EHLO` name. FTP, Telnet, Redis and MLLP clients send none. |
+| `client` | Client software string: the HTTP, S3 and model server `User-Agent`, the SIP `User-Agent`, MySQL connection attributes (`program_name`, `_client_name`, `_client_version`, platform), the PostgreSQL `application_name`, the MSSQL application name and client interface, the SMTP `HELO`/`EHLO` name, the MCP `clientInfo` (`name/version`, else the User-Agent). FTP, Telnet, Redis and MLLP clients send none. |
 | `success` | `true` only for an accepted fake login or registration. |
 | `data` | Up to 32 protocol-specific keys (for example `dialed`, `high_signal`, `signal`, `reason`, `sha256`). |
 

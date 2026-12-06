@@ -38,7 +38,15 @@ provider, and a malicious operator.
   dials; SMTP accepts and discards; SIP never sends media or places a call; HL7 messages
   are acknowledged and logged only. The S3 trap serves scenario text, scenario tables and
   generated filler; object keys are only looked up in memory and never become file paths.
-- Uploaded files (FTP `STOR`, S3 `PutObject` and `UploadPart`) go to a capped quarantine (stored once per SHA-256, mode 0600) and are
+- The model server trap performs nothing a visitor asks for: a create never opens the
+  `FROM` path, a pull or push never contacts the registry (its host name is classified
+  from the text and never resolved), copy and delete only change that source's in-memory
+  model list, and LiteLLM keys are derived values that unlock nothing.
+- The MCP server trap performs nothing a tool call asks for: no command runs, no file is
+  read, no query reaches a database, no HTTP request or mail is sent. Arguments are logged
+  and, with a model, passed to it as untrusted text. Secrets its tools hand out are the
+  sensor's planted honeytokens, so their later use is tracked.
+- Uploaded files (FTP `STOR`, S3 `PutObject` and `UploadPart`, model server blobs) go to a capped quarantine (stored once per SHA-256, mode 0600) and are
   never read back, parsed or executed.
 - The HTTP trap's account flows answer with fixed local replies: a username check says
   whether the name is one of the scenario's accounts, a recovery request gets the same
@@ -105,6 +113,19 @@ line and appears in the daily digest.
   cap or a quota, with `aws-chunked` framing overhead capped; a download sends at most the
   scenario's `get_max_bytes` and a connection at most 64 MB; listings return at most 1,000
   keys per page; per-source upload and delete state is bounded and expires after an hour.
+- Model server trap: request bodies at 64 KB with JSON nesting checked before parsing (32
+  levels), 64 chat messages and 16,000 characters of prompt read, 4,000 characters of
+  conversation sent to the model, 16 embedding inputs, 16 extra model names and 64 blob
+  digests per source for up to 5,000 sources; prompt answers use the same per-session,
+  per-source and global budgets as every other model call.
+- Model server and MCP traps: a chunked request body is read through the connection, so
+  the same 64 KB body cap, the connection byte cap and the read timeout apply; chunk-size
+  and trailer lines are capped at 1 KB and trailers at 16 lines.
+- MCP server trap: request bodies at 64 KB with JSON nesting checked before parsing (16
+  levels), batches of 20 messages, ids of 128 characters or 2^53, method and tool names of
+  64 characters, 2,000 characters of arguments sent to the model. Sessions: 2,000 open, 8
+  per source, an hour at most and 15 minutes unused. SSE streams: 64 open, 2 per source,
+  five minutes each, 32 queued answers.
 - HTTP web-deception state (routes shown, per-source markers issued, object IDs asked) is
   in memory and expires a day after a source's last request: request counters for up to
   65,536 sources, the rest for up to 8,192 sources, 200 IDs per route and 400,000 in all.
@@ -130,6 +151,8 @@ object (analysts).
 |---|---|---|
 | Persona (SSH, Telnet) | the text the attacker sees in that session | anything else: its output is sent to the attacker and logged, nothing more |
 | SQL / HTTP fallback | column names and capped cell values, or a JSON body, validated against a strict schema | protocol state, other connections, files |
+| Model server trap | the text of one prompt's answer (`{"text": ...}`, at most 1,200 characters sent), under a fixed system prompt that names a model only from the decoy list; the visitor's own system prompt and model names reach it only inside the untrusted block | the decoy's identity (an answer naming a vendor or another model family is replaced by a canned one), its own instructions (an answer repeating six words in a row of the system prompt is replaced), credential-shaped or markup output (screened the same way), anything outside that answer |
+| MCP server trap | the text of one tool call's output (`{"text": ...}`, at most 1,500 characters sent), under a fixed system prompt; the tool name, description and arguments reach it only inside the untrusted block | which honeytokens are handed out (secret-shaped calls never reach the model), credential-shaped or markup output, vendor names and repeats of its own instructions (all replaced by canned output), anything outside that output |
 | Triage analyst | intent, stage, skill, judgement, techniques, a narrative (headline, actions, assessment, not seen, paragraph) and extra IOCs, all schema-validated; who, volume and target are computed by code | severity below the deterministic floor; IOCs that do not appear verbatim in the transcript; which playbooks run beyond what those enum fields select |
 | Tuner ranking | the order of candidates the code generated, by index | any value written to the overlay |
 | Detect | a length-capped, character-restricted title and description | the rule body and selectors |

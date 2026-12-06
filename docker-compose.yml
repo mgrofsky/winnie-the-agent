@@ -84,6 +84,11 @@ services:
       - "2575:2575"
       # S3-compatible trap: plain HTTP only (no TLS), so it cannot be published as 443.
       - "${S3_HOST_PORT:-9000}:9000"
+      # Model server trap (off unless enabled): the container port follows [listeners]
+      # llm_flavor (ollama 11434, vllm 8000, litellm 4000) or llm_port.
+      - "11434:11434"
+      # MCP server trap (off unless enabled).
+      - "8808:8808"
       # FTP passive data ports: must match [listeners] ftp_pasv_ports in config.ini. Set
       # ftp_pasv_address to the sensor's public address, or clients will be told to connect
       # to the container's internal address.

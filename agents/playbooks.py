@@ -70,7 +70,12 @@ SIGNALS = ("redis_takeover", "sql_exec_attempt", "sql_cred_dump", "smtp_relay_at
            "s3_upload", "s3_bulk_download", "s3_planted_key",
            # Deterministic SSH session signals (agents.triage.session_signals); hardware_recon
            # is also set on telnet campaigns.
-           "download_execute", "persistence", "credential_file_read", "hardware_recon")
+           "download_execute", "persistence", "credential_file_read", "hardware_recon",
+           # LLM trap (listeners/llm.py).
+           "llm_host_file_read", "llm_pull_internal", "llm_pull_bare_ip", "llm_model_overwrite",
+           "llm_jailbreak_persona", "llm_system_prompt_extraction", "llm_model_verification",
+           # MCP trap (listeners/mcp.py).
+           "mcp_tool_call", "mcp_command_exec", "mcp_secret_read")
 # Dialing prefixes treated as international or premium-rate (toll fraud targets).
 PREMIUM_PREFIXES = ("1900", "1976", "0900", "0906", "0909", "09", "+1900", "+44909", "+44906")
 DOMESTIC_PLUS = ("+1",)
@@ -90,7 +95,8 @@ class Conditions(Strict):
 
     kinds: list[Literal["session", "campaign"]] = Field(default_factory=list)
     protocols: list[Literal["ssh", "sip", "ftp", "telnet", "postgres", "mysql", "mssql",
-                            "redis", "smtp", "http", "mllp", "s3"]] = Field(default_factory=list)
+                            "redis", "smtp", "http", "mllp", "s3", "llm", "mcp"]] = \
+        Field(default_factory=list)
     judgement_at_least: Optional[Judgement] = None
     stages: list[Stage] = Field(default_factory=list)
     intents: list[Intent] = Field(default_factory=list)
