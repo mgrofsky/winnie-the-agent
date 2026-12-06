@@ -1,0 +1,24 @@
+name = "rule_match_high"
+description = "A Sigma rule of level high or critical from one of the operator's rule sources matched this source. Slow it down and tag it while it is still connected; ask a person for a block only when triage also judges the record malicious. Inert until rule matching is on and a rule source is loaded."
+enabled = true
+cooldown_minutes = 60
+max_runs_per_day = 200
+
+[when]
+rule_level_at_least = "high"
+rule_kinds = ["event", "correlation"]
+
+[[steps]]
+action = "tarpit"
+delay_ms = 2000
+hours = 24
+
+[[steps]]
+action = "tag_source"
+tag = "rule_match"
+hours = 168
+
+[[steps]]
+action = "export_blocklist"
+[steps.only_if]
+judgement_at_least = "MALICIOUS"

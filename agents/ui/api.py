@@ -236,7 +236,7 @@ MAX_DETECTION_FILES = 50
 # Approval fields served, each read by exact key from the file as parsed.
 APPROVAL_FIELDS = ("id", "status", "action", "tier", "playbook", "record_id", "subject",
                    "unverified_source", "created_at", "expires_at", "summary", "approved_by",
-                   "approved_at", "rejected_by", "rejected_at", "expired_at")
+                   "approved_at", "rejected_by", "rejected_at", "expired_at", "evidence")
 RESULT_FIELDS = ("ok", "status", "files", "entries")
 # Stand-in digest of a detection file named by an approval that is not in pending/.
 MISSING_FILE = "missing"

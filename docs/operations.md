@@ -1914,8 +1914,9 @@ The Sigma rules of the rule sources that are on are matched against what this se
 observed: one normalized event at a time (the record `agents/normevent.py` builds from each
 log line), per source address. This is not a SIEM: there is no log store, search or query
 language, and a rule only ever sees this sensor's own events. A match is shown beside a
-record for context and never changes its judgement, the blocklist, playbooks or any
-export.
+record and can select a playbook that asks for it ([Playbook rule triggers](#playbook-rule-triggers));
+it never changes the record's judgement or any export, and anything a playbook would do
+outside the honeypot still waits for approval.
 
 ### Turning it on
 

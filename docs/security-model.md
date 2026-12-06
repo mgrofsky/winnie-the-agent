@@ -496,8 +496,14 @@ authentication only and are never rendered into a prompt.
     is refused; the other files are written atomically and refuse links. These checks hold
     only if the state directory is writable by the agents user alone: anyone else who can
     write there can swap an entry between the check and SQLite's open.
-  - *Matches are display only*, like feed matches: they never change a judgement, a block,
-    a playbook or an export.
+  - *Matches select playbooks, nothing more.* A rule match never changes a judgement or an
+    export. A playbook may ask for one (rule id, source, level, technique, kind); the
+    match then selects that playbook and adds evidence to its approval requests, and the
+    playbook's steps keep their fixed tiers: local steps run on their own, enforce steps
+    wait for a person. A playbook whose enforce step rests only on rule, behaviour or
+    indicator matches is refused at load. The request names the rule's labels (title,
+    author, level, ATT&CK ids), never its text. A match whose matching did not finish meets
+    no trigger.
   - *Detection drafts.* The detect agent checks each Sigma rule it drafts with the same
     matcher against the events it was drafted from; a draft that matches none of them is not
     written. Drafts still need human approval.

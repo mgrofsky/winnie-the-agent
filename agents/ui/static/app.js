@@ -1439,6 +1439,20 @@
       f.present === false ? el("span", { cls: "muted", text: " (no longer pending)" }) : null]));
   }
 
+  // The rule matches a request names as evidence: title, level, author and techniques, as
+  // the response engine wrote them. Text nodes only; nothing here is decided on.
+  function ruleEvidence(evidence) {
+    const rows = arr(obj(evidence).rule_matches).map(obj).slice(0, 10);
+    if (!rows.length) return null;
+    return el("div", null, el("div", { cls: "label", text: "Rule matches" }),
+      el("ul", "plain-list", rows.map((m) => el("li", null,
+        el("span", { text: str(m.title) }),
+        m.level ? el("span", { cls: "muted", text: " (" + str(m.level) + ")" }) : null,
+        m.author ? el("span", { cls: "muted", text: " by " + str(m.author) }) : null,
+        arr(m.techniques).length ? el("span", { cls: "mono", text: " " + arr(m.techniques).map(str).join(", ") }) : null,
+        el("span", { cls: "muted mono", text: " " + str(m.source_id) + "/" + str(m.rule_id) })))));
+  }
+
   function approvalCard(item, ctx) {
     const a = obj(item.approval);
     // Decisions go to the approval file's own name (item.id). The server marks an item
@@ -1468,6 +1482,7 @@
       el("div", null, el("div", { cls: "label", text: "Why" }),
         kv([["Playbook", mono(a.playbook)], ["Tier", str(a.tier)]].concat(paramPairs))),
       el("div", null, el("div", { cls: "label", text: "Summary" }), textBlock(a.summary)),
+      ruleEvidence(a.evidence),
       kv([
         ["Created", timeNode(a.created_at)],
         ["Expires", el("span", soon ? "expiry-soon" : "", timeNode(a.expires_at),

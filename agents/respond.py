@@ -72,8 +72,10 @@ from agents.playbooks import (
     derive_facts,
     load_playbooks,
     matches,
+    rule_matches_meeting,
     tier_of,
 )
+from agents.sigmamatch import AUTHOR_MAX, TITLE_MAX as RULE_TITLE_MAX
 from agents.source_state import (
     SourceEntry,
     SourceState,
@@ -105,6 +107,8 @@ NOTICE_PLAYBOOK = "notify_suppressed"
 TRACKED_FILE = "tracked.json"
 TRACKED = "tracked"
 ENFORCED = "enforced"
+# Rule matches named as evidence on one approval request or response run, at most.
+EVIDENCE_MAX = 10
 
 
 def sanitize(value: object, cap: int) -> str:
@@ -516,14 +520,35 @@ def _expire(path: Path, a: dict, idx: dict, now: datetime.datetime, hours: float
     _close_in_index(idx, a, now, "expired", hours)
 
 
+def rule_evidence(pb: Playbook, step, record: TriageRecord) -> list[dict]:
+    """The record's rule matches that met the playbook's rule trigger (its ``when`` and the
+    step's ``only_if``), as the evidence an approval request carries: source, rule id,
+    title, author (the Detection Rule License keeps the author with output based on a
+    match), level, techniques, kind and count. Never rule text. Empty when the playbook
+    sets no rule condition."""
+    conds = [pb.when] + ([step.only_if] if step.only_if is not None else [])
+    if not any(c.rule_trigger() for c in conds):
+        return []
+    found = list(record.rule_matches)
+    for c in conds:
+        found = rule_matches_meeting(c, found)
+    return [{"source_id": m.source_id, "rule_id": m.rule_id,
+             "title": sanitize(m.title, RULE_TITLE_MAX) or m.rule_id,
+             "author": sanitize(m.author, AUTHOR_MAX), "level": m.level,
+             "techniques": list(m.techniques), "kind": m.kind, "count": m.count}
+            for m in found[:EVIDENCE_MAX]]
+
+
 def queue_enforce_action(state_dir: Path, pb: Playbook, record: TriageRecord, step,
                          now: datetime.datetime, ttl_hours: float, params: dict,
                          summary: str = "",
-                         expired_suppress_hours: float = 24.0) -> tuple[str, Optional[str]]:
+                         expired_suppress_hours: float = 24.0,
+                         evidence: Optional[list[dict]] = None) -> tuple[str, Optional[str]]:
     """Queue one enforce action. Returns (status, approval id). An identical pending
     request (same action, subject and parameters) is not queued twice; a recently rejected
     or expired one for the same (playbook, source, action) is suppressed. Lookups use the
-    pending index, not a scan of every approval file."""
+    pending index, not a scan of every approval file. ``evidence`` (``rule_evidence``) is
+    kept on the request for the person deciding; it is not part of what is acted on."""
     subject = ip_key(record.src_ip)
     with _locked(state_dir):
         idx = _load_index(state_dir)
@@ -550,6 +575,8 @@ def queue_enforce_action(state_dir: Path, pb: Playbook, record: TriageRecord, st
             "unverified_source": record.unverified_source, "params": params,
             "created_at": _iso(now), "expires_at": expires, "summary": summary[:300],
         }
+        if evidence:
+            payload["evidence"] = {"rule_matches": evidence[:EVIDENCE_MAX]}
         _atomic_json(_approvals_dir(state_dir) / f"{aid}.json", payload)
         idx["pending"][dkey] = {"id": aid, "expires_at": expires}
         _save_index(state_dir, idx, now)
@@ -1299,7 +1326,7 @@ def _run_playbook(run: _Run, pb: Playbook, record: TriageRecord, facts, key: str
                  for i, step in enumerate(pb.steps)]
     now = run.now
     result = {"timestamp": _iso(now), "playbook": pb.name, "dry_run": run.dry_run,
-              "trigger": _trigger(record, key), "summary": summary, "steps": steps_out}
+              "trigger": _trigger(record, key, pb), "summary": summary, "steps": steps_out}
     run.runs.append(result)
     if not run.dry_run:
         run.st.cooldowns[ck] = _iso(now)
@@ -1309,11 +1336,16 @@ def _run_playbook(run: _Run, pb: Playbook, record: TriageRecord, facts, key: str
                      result)
 
 
-def _trigger(record: TriageRecord, key: str) -> dict:
-    return {"record_id": record.id, "kind": record.kind, "protocol": record.protocol,
-            "source": key, "judgement": record.judgement.value, "stage": record.stage.value,
-            "signals": sorted(record.high_signal), "honeytoken": bool(record.honeytokens),
-            "source_verified": not record.unverified_source}
+def _trigger(record: TriageRecord, key: str, pb: Optional[Playbook] = None) -> dict:
+    out = {"record_id": record.id, "kind": record.kind, "protocol": record.protocol,
+           "source": key, "judgement": record.judgement.value, "stage": record.stage.value,
+           "signals": sorted(record.high_signal), "honeytoken": bool(record.honeytokens),
+           "source_verified": not record.unverified_source}
+    if pb is not None and pb.when.rule_trigger():
+        out["rule_matches"] = [
+            {"source_id": m.source_id, "rule_id": m.rule_id, "level": m.level, "kind": m.kind}
+            for m in rule_matches_meeting(pb.when, record.rule_matches)[:EVIDENCE_MAX]]
+    return out
 
 
 def _run_step(run: _Run, pb: Playbook, record: TriageRecord, facts, gate: Optional[str],
@@ -1374,7 +1406,8 @@ def _enforce_step(run: _Run, pb: Playbook, record: TriageRecord, step, summary,
         params["priority"] = step.priority
     status, aid = queue_enforce_action(
         run.state_dir, pb, record, step, run.now, settings.approval_ttl_hours,
-        params, summary, settings.expired_suppress_hours)
+        params, summary, settings.expired_suppress_hours,
+        evidence=rule_evidence(pb, step, record))
     out["status"] = status
     if aid:
         out["approval_id"] = aid
