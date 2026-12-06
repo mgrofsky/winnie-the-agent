@@ -1628,6 +1628,9 @@ def _fetch_text(report: dict) -> str:
                                     if "entries" in r else
                                     f"{r['files']} files, {r['left_out']} left out"
                                     if "files" in r else r.get("next_run") or "")
+        if "pages" in r and not r.get("error"):
+            detail += (f", {r['pages']} pages, {r['objects']} objects, "
+                       + ("full read" if r.get("full") else "added since the last read"))
         lines.append(f"  {fid}: {r['status']}" + (f" ({detail})" if detail else ""))
     if report.get("error"):
         lines.append(f"error: {report['error']}")

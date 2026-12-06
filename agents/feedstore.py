@@ -12,6 +12,10 @@ One file (by default ``<state-dir>/feeds.sqlite``) holds every enabled feed:
 - ``feed_values``: exact-match keys for hashes (the 32 raw bytes of a SHA-256), domains and
   URLs (their UTF-8 bytes).
 
+A row of kind ``stix`` (a STIX rule source's simple indicators, ``agents.stixmatch``) holds
+entries of several kinds, given as ``(kind, value)`` pairs; each goes to the table of its
+own kind, and a lookup answers with that kind.
+
 Both entry tables are ``WITHOUT ROWID`` with the lookup key as primary key, so the table is
 its own index. A lookup for one address asks for that address's network at every allowed
 prefix length in one query: 25 (IPv4) or 46 (IPv6) primary key probes.

@@ -25,7 +25,8 @@ from a provider and are treated as hostile input:
   pattern RE2 refuses leaves its indicator out.
 - Simple indicators (one ``=`` on an address, a SHA-256, a domain name or a URL, with no
   qualifier) are written to the feed store under the source's id (``sync_feed_store``), so
-  triage's ``feed_matches`` finds them; the rest are evaluated here.
+  triage's ``feed_matches`` finds the addresses and hashes, the kinds it looks up. Domain
+  names and URLs written there are evaluated here too; so is every other indicator.
 - The observation: one per event, built from the normalized event (``agents.normevent``):
   ``ipv4-addr``/``ipv6-addr`` (the source address), ``network-traffic`` (``src_ref``,
   ``src_port``, ``dst_port``, ``protocols`` and the ``http-request-ext`` extension's

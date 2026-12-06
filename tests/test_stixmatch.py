@@ -872,6 +872,33 @@ def test_the_match_loop_runs_a_playbook_on_a_stix_match(tmp_path):
     assert note["rules"] == [{"source_id": "test-stix", "rule_id": iid(0), "kind": "event"}]
 
 
+def test_the_stix_and_taxii_settings_and_their_bounds():
+    import configparser
+
+    from agents import feeds
+
+    cfg = configparser.ConfigParser()
+    cfg.read_string("[rules]\nstix_max_pattern_length = 2000\nstix_budget_s = 2.5\n"
+                    "stix_feed_store = false\nstix_max_repeats = 10\n"
+                    "[feeds]\ntaxii_max_pages = 7\ntaxii_max_objects = 900\n")
+    s = RulesSettings.from_config(cfg, "/nonexistent/s", "/nonexistent/d")
+    assert (s.stix.max_pattern_length, s.stix.budget_s, s.stix.feed_store,
+            s.stix.max_repeats) == (2000, 2.5, False, 10)
+    assert RulesSettings.from_config(None, "/nonexistent/s", "/nonexistent/d").stix == Limits()
+    f = feeds.FeedsSettings.from_config(cfg, "/nonexistent/s", "/nonexistent/d")
+    assert (f.taxii_max_pages, f.taxii_max_objects) == (7, 900)
+    for bad in ("stix_max_pattern_length = 1", "stix_budget_s = 0", "stix_feed_store = maybe",
+                "stix_max_set_size = x"):
+        cfg = configparser.ConfigParser()
+        cfg.read_string("[rules]\n" + bad + "\n")
+        with pytest.raises(rulematch.ConfigError):
+            RulesSettings.from_config(cfg, "/nonexistent/s", "/nonexistent/d")
+    cfg = configparser.ConfigParser()
+    cfg.read_string("[feeds]\ntaxii_max_pages = 0\n")
+    with pytest.raises(feeds.ConfigError):
+        feeds.FeedsSettings.from_config(cfg, "/nonexistent/s", "/nonexistent/d")
+
+
 def test_a_record_without_phases_serializes_as_before():
     from agents.triage import RuleMatchInfo
 

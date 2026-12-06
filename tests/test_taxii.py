@@ -94,6 +94,8 @@ def test_pages_are_followed_while_more_is_true_and_stored_as_one_source(tmp_path
     assert all(x["limit"] == str(taxii.PAGE_LIMIT) and "added_after" not in x for x in q)
     assert all(c["headers"]["Accept"] == TAXII for c in t.calls)
     assert all(urlsplit(c["url"]).path == urlsplit(URL).path for c in t.calls)
+    assert "rules-src: fetched (1 files, 0 left out, 3 pages, 4 objects, full read)" in \
+        feeds._fetch_text(out)
     rules = loaded(s)
     assert rules.indicator_count == 4
     info = rulestore.source_info(s.rules_root, "rules-src", NOW)

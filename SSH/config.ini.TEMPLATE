@@ -615,6 +615,11 @@ stale_hours = 48
 # The console sets a rule folder (format folder) only inside rules_dir (unset: no folder
 # sources from the console). Folders written in operator_file by hand are kept.
 #rules_dir = /srv/winnie-rules
+# A stix rule source may also be a TAXII 2.1 collection (format taxii, url ending in
+# /collections/<id>/objects/). One fetch reads at most these pages (1000 objects each) and
+# objects; a collection with more left is an error and the last good copy is kept.
+#taxii_max_pages = 100
+#taxii_max_objects = 50000
 
 # Sigma and YARA rule matching (python -m agents rules match|status; run-all runs it before
 # triage).
@@ -730,6 +735,48 @@ stale_hours = 48
 # Later calls a file cut short by the file budget is tried again on (with the sources that
 # did not run); after them it is recorded as incomplete and its line goes on. 0 to 100.
 #yara_file_retries = 2
+# STIX indicators (rule sources of kind stix: STIX 2.1 bundles) are matched against each
+# event's source address, ports, protocols, HTTP request, login, captured file and command.
+# An indicator that is one equality on an address, a SHA-256, a domain name or a URL is
+# written to the feed store under its source's id, and triage lists addresses and hashes
+# there in feed_matches; every other indicator is evaluated here. An indicator naming
+# anything else the sensor does not see is not applicable (counted). No pattern or matched
+# value is kept outside rules/.
+# One bundle file: size, JSON nesting depth and objects; indicators per source and in all.
+#stix_max_file_bytes = 8388608
+#stix_max_json_depth = 32
+#stix_max_objects = 50000
+#stix_max_indicators_per_source = 20000
+#stix_max_indicators = 50000
+# One pattern: characters, bracket depth, observations and comparisons, values in one IN
+# set, REPEATS count, and characters of one LIKE or MATCHES pattern (run on RE2). Over one,
+# the indicator is left out and counted.
+#stix_max_pattern_length = 4096
+#stix_max_pattern_depth = 16
+#stix_max_pattern_nodes = 200
+#stix_max_set_size = 256
+#stix_max_repeats = 100
+#stix_max_regex_length = 1024
+# Compiled LIKE and MATCHES size (RE2 program instructions) per source and in all.
+#stix_max_regex_size_per_source = 2000000
+#stix_max_regex_size = 4000000
+# Patterns over several events (AND or FOLLOWEDBY between observations, REPEATS) are
+# evaluated per source address, in state kept in stixcorr_state.json (mode 0600) between
+# runs: addresses tracked, observations kept for one address, and the longest WITHIN window
+# in seconds (an indicator over it is left out).
+#stix_max_sources = 1000
+#stix_max_events = 100
+#stix_max_window_s = 86400
+# Seconds of pattern evaluation per call; past it the call's remaining events are not
+# evaluated (counted in rules status). A text field longer than stix_max_field_chars is
+# matched as its first and last halves.
+#stix_budget_s = 5
+#stix_max_field_chars = 2048
+# Simple indicators go to the feed store (false: every indicator is evaluated here) while
+# more than stix_feed_horizon_s seconds of their validity are left; nearer valid_until they
+# are evaluated here.
+#stix_feed_store = true
+#stix_feed_horizon_s = 7200
 
 # Where source addresses are: country, region, city and network owner (AS number), shown in
 # the console and the digest and stored on each triage record. Read from MaxMind-format
