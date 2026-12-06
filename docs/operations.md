@@ -2145,6 +2145,16 @@ the file's SHA-256 it keeps the time, connection and address of the line that na
 file (or the sidecar's time and address). No rule text, matched string or file content is
 kept.
 
+The same rules also scan two fields of each new log line's normalized event: a decoded
+command (`command`) and an HTTP request body (`http_body`). Each field is scanned on its
+own, at most `yara_max_event_chars` (4,096) characters of it, with a timeout of
+`yara_event_timeout_s` (1 second). A rule counts on event text only when one of its strings
+matched, so a rule whose condition is only about a file's structure (`filesize`, a module)
+does not match every command. A match is stored as kind `event` on that line, in the same
+shape as a Sigma match with format `yara`; a scan cut short is stored as kind `incomplete`
+on the line. `yara_scan_events = false` turns event text off and leaves files on. Event text
+is scanned even when there is no quarantine.
+
 ### Commands
 
 ```sh

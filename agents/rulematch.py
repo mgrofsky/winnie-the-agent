@@ -182,7 +182,13 @@ class RulesSettings:
             correlation_max_timespan=num("correlation_max_timespan",
                                          d.correlation_max_timespan, 1, 30 * 86_400))
         y = yaramatch.Limits()
+        events_raw = (local.get("yara_scan_events", "") or "").strip().lower()
+        if events_raw not in ("", "true", "false", "yes", "no", "on", "off", "1", "0"):
+            raise ConfigError("[rules] yara_scan_events must be true or false")
         yara = yaramatch.Limits(
+            scan_events=events_raw in ("", "true", "yes", "on", "1"),
+            max_event_chars=num("yara_max_event_chars", y.max_event_chars, 64, 65_536),
+            event_timeout_s=num("yara_event_timeout_s", y.event_timeout_s, 1, 60),
             max_file_bytes=num("yara_max_file_bytes", y.max_file_bytes, 1024,
                                16 * 1024 * 1024),
             max_rules_per_source=num("yara_max_rules_per_source", y.max_rules_per_source, 1,
@@ -692,9 +698,9 @@ def _log_end(log_path) -> Optional[int]:
 
 def _file_stage(settings: RulesSettings, state_dir: Path, yara_rules,
                 now: datetime.datetime) -> Optional["yaramatch.FileStage"]:
-    """The YARA scan of captured files for one call, or None with no quarantine or no YARA
-    rule loaded."""
-    if settings.quarantine_dir is None:
+    """The YARA scans of one call (captured files, and event text), or None with no YARA
+    rule loaded, or with no quarantine and event text off."""
+    if settings.quarantine_dir is None and not settings.yara.scan_events:
         return None
     if yara_rules is None:
         yara_rules = yaramatch.load(settings.feeds, settings.yara, now=now)
@@ -798,13 +804,17 @@ def run(settings: RulesSettings, state_dir, log_path, *, rules=None, dry_run: bo
         if rec is None:
             summary["malformed"] += 1
             continue
-        if not rec or not rules.rule_count:
+        if not rec or not (rules.rule_count or files is not None):
             continue
         # The line's digest names its rows, lets the correlation state count a line read
         # again (after a stop before the cursor was saved) only once, and finds the line
         # again if its matching is cut short.
         digest = _line_digest(rec)
         event = normevent.normalize(rec)
+        if files is not None:
+            rows.extend((row_key(digest, m), m) for m in files.for_text(event))
+        if not rules.rule_count:
+            continue
         found, complete = rules.match_detail(event, corr_state, digest[:STATE_LINE_DIGEST])
         summary["events"] += 1
         rows.extend((row_key(digest, m), m) for m in found)

@@ -694,6 +694,12 @@ stale_hours = 48
 # condition that counts them (about 42 bytes each).
 #yara_max_files_per_run = 200
 #yara_max_matches_per_pattern = 1000
+# Each event's typed or decoded command and HTTP request body are scanned too, up to
+# yara_max_event_chars characters each, with a timeout of its own in whole seconds. A rule
+# counts on text only when one of its strings is found there.
+#yara_scan_events = true
+#yara_max_event_chars = 4096
+#yara_event_timeout_s = 1
 
 # Where source addresses are: country, region, city and network owner (AS number), shown in
 # the console and the digest and stored on each triage record. Read from MaxMind-format

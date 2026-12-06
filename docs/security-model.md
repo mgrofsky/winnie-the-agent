@@ -504,7 +504,8 @@ authentication only and are never rendered into a prompt.
     written. Drafts still need human approval.
   - *YARA rules and captured files.* YARA rules from `yara` rule sources scan the files the
     traps captured, in the agents process with yara-x, through the quarantine's read-only
-    mount. Both the rules and the files are untrusted.
+    mount, and a new line's decoded command and request body, each capped in length and
+    timed out on its own. Both the rules and what they scan are untrusted.
     - Rules are data: each file is compiled on its own with includes disabled, and a file
       with an include line is refused. Only modules that read the scanned bytes and nothing
       else are allowed (`pe`, `elf`, `macho`, `dotnet`, `dex`, `lnk`, `hash`, `math`,

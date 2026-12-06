@@ -628,7 +628,10 @@ cut short adds one `incomplete` row), and the `yara_scans` table records the fil
 SHA-256, the rule set's digest and how the scan ended (`complete`, `incomplete`,
 `unreadable`, `mismatch`), so a file is scanned again only when the set changes or its scan
 record expires with the retention. A store from before the `sha256` column gains it on
-first open.
+first open. The same rule sets also scan each new line's normalized `command` and
+`http_body`, each capped at `yara_max_event_chars` with its own short timeout; a rule counts
+there only when one of its strings matched, and the matches are stored like Sigma's, kind
+`event` (or `incomplete`) on the line, with format `yara`.
 
 Triage reads the store read-only: an SSH session's matches by its connection id; a
 campaign's by the connection ids it kept, and, when it counted connections it did not keep
