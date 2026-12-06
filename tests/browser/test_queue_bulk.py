@@ -120,9 +120,14 @@ def test_select_all_shown_and_approve_leaves_out_what_needs_a_connector(signed_i
     confirm = page.get_by_role("group", name="Confirmation")
     expect(confirm).to_contain_text("Approve 4 items?")
     terms = confirm.locator("dt")
-    expect(terms).to_have_count(3)
-    assert sorted(terms.all_inner_texts()) == ["Targets", "export_blocklist", "publish_detection"]
-    expect(confirm.locator("dd")).to_have_text(["2 items", "2 items", re.compile(r" and 1 more$")])
+    expect(terms).to_have_count(4)
+    assert sorted(terms.all_inner_texts()) == ["Detection files", "Targets", "export_blocklist",
+                                               "publish_detection"]
+    # A publish_detection item is named by its files, not by the source address.
+    expect(terms.nth(2)).to_have_text("Targets")
+    expect(confirm.locator("dd").nth(2)).to_have_text(re.compile(r"^[0-9a-f.:]+, [0-9a-f.:]+$"))
+    expect(confirm.locator("dd").nth(3)).to_contain_text(DETECTION_PENDING)
+    expect(confirm.locator("dd").nth(3)).to_contain_text("0b1b2c3d-missing-rule.yml")
     expect(confirm).to_contain_text("1 selected item is left out")
     with page.expect_response(lambda r: r.url.endswith("/api/queue/bulk")):
         confirm.get_by_role("button", name="Approve selected").click()

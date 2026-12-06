@@ -39,6 +39,8 @@
   const APPROVAL_ID_RE = /^a-[0-9a-f]{12}$/;
   // Targets named in a bulk confirmation before "and N more".
   const BULK_TARGETS_SHOWN = 3;
+  // Detection file names listed in a bulk confirmation before "and N more".
+  const BULK_FILES_SHOWN = 10;
   const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
   const DETECTION_RE = /^[0-9a-f]{8}-[a-z0-9-]{1,60}\.yml$/;
   const TOKEN_NAME_RE = /^[A-Za-z0-9_.-]{1,64}$/;
@@ -1504,14 +1506,18 @@
     return update;
   }
 
-  // What a bulk decision covers: the count per action and the first few targets.
+  // What a bulk decision covers: the count per action, the first few targets, and the
+  // detection files the publish_detection items name (their target is the files).
   function bulkRows(items) {
     const byAction = new Map();
     for (const s of items) byAction.set(s.action, (byAction.get(s.action) || 0) + 1);
     const rows = [...byAction].map(([action, n]) => [action, plural(n, "item", "items")]);
-    const first = items.slice(0, BULK_TARGETS_SHOWN).map((s) => s.target);
-    const rest = items.length - first.length;
-    rows.push(["Targets", el("span", "mono wrap", first.join(", ") + (rest ? " and " + num(rest) + " more" : ""))]);
+    const some = (all, shown) => el("span", "mono wrap", all.slice(0, shown).join(", ") +
+      (all.length > shown ? " and " + num(all.length - shown) + " more" : ""));
+    const targets = items.filter((s) => !s.files).map((s) => s.target);
+    const files = items.flatMap((s) => s.files || []);
+    if (targets.length) rows.push(["Targets", some(targets, BULK_TARGETS_SHOWN)]);
+    if (files.length) rows.push(["Detection files", some(files, BULK_FILES_SHOWN)]);
     return rows;
   }
 
@@ -1648,7 +1654,7 @@
       // was ticked with; drawPending drops it when the item is no longer shown that way.
       const box = el("input", { attrs: { type: "checkbox" } });
       const sel = { id: id, viewHash: viewHash, action: action, target: target,
-        canApprove: item.can_approve_here === true, box: box };
+        files: publish ? names : null, canApprove: item.can_approve_here === true, box: box };
       const prior = ctx.selected.get(id);
       box.checked = !!prior && prior.viewHash === viewHash;
       box.addEventListener("change", () => {

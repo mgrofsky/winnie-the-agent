@@ -2845,8 +2845,8 @@ On the Queue screen each pending item the console can decide has a checkbox. The
 the list has **Select all shown**, the number selected, and **Approve selected** and
 **Reject selected**, which stay disabled until something is selected. Approve selected
 takes only the selected items the console can approve here and says how many are left out
-(items that need a connector). One confirmation gives the number of items per action and
-the first targets. After the request the screen shows how many were decided, failed or
+(items that need a connector). One confirmation gives the number of items per action, the
+first targets, and the detection files that `publish_detection` items name. After the request the screen shows how many were decided, failed or
 refused, with the reason for each one not decided, then reloads the list and clears the
 selection. An item that changed after the page loaded is refused on its own and the rest
 are decided.
