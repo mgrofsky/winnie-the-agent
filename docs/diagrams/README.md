@@ -33,6 +33,14 @@ below.
   one file, an archive or a local folder. Ship fetches it with the feed fetcher, with the
   feed's key where it has one, and keeps the files under `rules/<source id>/` in the state
   directory.
+- **Rule matching** (flow 29): the first step of run-all. Match reads new log lines, captured
+  uploads (as bytes) and the rule files of the rule sources that are on, with no network and
+  no model, and writes `rulematches.sqlite`; triage reads it and puts `rule_matches` on the
+  record. No rule text or matched value is kept.
+- **The match loop** (flow 30): an optional second container (`match --follow`) that runs the
+  same match stage every few seconds and applies a rule-triggered playbook's local steps
+  (tarpit, depth, token, tag) to per-source state. Notify and enforce steps wait for the
+  hourly run and the approval queue.
 - **MalwareBazaar** (flow 27, optional): ship posts a captured upload's SHA-256 to
   `mb-api.abuse.ch` with its Auth-Key and caches the answer in `bazaar.json`, which triage reads.
 
@@ -62,8 +70,11 @@ Each dashed rectangle is a trust zone:
   the feed keys (environment or file) and `bazaar.json`. The feed entries and MalwareBazaar
   answers come from third parties and are treated as untrusted data.
 - **Agents container**: the six agent steps.
+- **Match loop container**: a separate, optional container with no network. It reads the
+  event log, the quarantine and the rule files, and writes rule matches, per-source state and
+  its own state files. It has no path to the approval queue, the connectors or a model.
 - **Agent outputs (local)**: reports, state, overlay, detection drafts, tracked and sightings
-  copies, InternetDB files, OTX candidates and `feeds.toml`.
+  copies, InternetDB files, OTX candidates, `feeds.toml` and `rulematches.sqlite`.
 - **Operator approval**: the approval queue, the operator, the console and enforce.
 - **Model providers (internet)**: the persona and analyst model APIs.
 - **Third-party services (internet)**: Shodan InternetDB, notify connectors, the S3 bucket, the
@@ -80,7 +91,7 @@ Each dashed rectangle is a trust zone:
 5. Analyst calls: triage, tune and detect, with its key.
 6. Agents write reports, state, overlay and detection drafts.
 7. Respond notifies and files enforce requests.
-8. The operator decides; enforce runs approved actions only.
+8. The operator decides, one item or several at once; enforce runs approved actions only.
 9. Front-ends read the overlay and per-source state, read-only.
 10. Ship exports new lines to S3.
 11. Track first: an approved block is only tracked; blocking is a second decision.
@@ -109,6 +120,12 @@ Each dashed rectangle is a trust zone:
     answer in bazaar.json, which triage reads.
 28. Rule sources (Sigma, YARA, STIX) are fetched like feeds and kept as files under rules/; a
     refused or cut download keeps the last good copy.
+29. Match runs the Sigma and YARA rules of the rule sources that are on against new log lines
+    and captured uploads and stores the matches; triage puts rule_matches on the record. No
+    rule text or matched value is kept.
+30. The optional match loop runs the match stage as lines arrive and applies a rule-triggered
+    playbook's local steps (tarpit, depth, token, tag) to per-source state; notify and enforce
+    steps wait for the hourly run and the approval queue.
 
 ## Where the labels are shorter than the behavior
 

@@ -1242,8 +1242,11 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
             from agents import rulematch
 
             try:
-                if _rules_settings().enabled:
-                    return rulematch.MatchReader(rulematch.store_path(state))
+                settings = _rules_settings()
+                if settings.enabled:
+                    return rulematch.MatchReader(rulematch.store_path(state), alert_slack_s=(
+                        settings.suricata.slack_s if settings.suricata is not None
+                        else rulematch.DEFAULT_ALERT_SLACK))
             except Exception as exc:  # noqa: BLE001 - the type only; triage still runs
                 log.warning("rule matches are off this run (%s)", type(exc).__name__)
             return None

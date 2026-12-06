@@ -182,6 +182,107 @@ def test_a_marker_in_a_stix_pattern_never_leaves_the_matcher(tmp_path, caplog, c
     assert MARKER not in out + err
 
 
+def _keys_holding(obj, text: str, key: str = "") -> set:
+    """The keys of every string in ``obj`` (JSON-like) that contains ``text``; "" for a top
+    level or list string."""
+    if isinstance(obj, str):
+        return {key} if text in obj else set()
+    if isinstance(obj, dict):
+        return set().union(*(_keys_holding(v, text, str(k)) for k, v in obj.items()), set())
+    if isinstance(obj, (list, tuple)):
+        return set().union(*(_keys_holding(v, text, key) for v in obj), set())
+    return set()
+
+
+def test_a_suricata_signature_shows_only_as_a_title_and_ignored_fields_go_nowhere(
+        tmp_path, caplog, capfd, public_test_net):
+    """An EVE alert whose signature text carries one marker and whose ignored fields (the rule
+    text Suricata can log with the alert, the category, the payload, the HTTP request and
+    unknown metadata) carry another: the signature shows only where a rule title shows; the
+    other marker reaches no file, output, log or console answer."""
+    import datetime
+    import ipaddress
+
+    from agents import matchloop, suricata
+    from agents.playbooks import load_playbooks
+    from agents.respond import RespondSettings, list_queue, run_respond
+
+    caplog.set_level(logging.DEBUG)
+    title = "ET POLICY Example signature " + uuid.uuid4().hex
+    tree = ui_fixture.build_tree(tmp_path / "tree")
+    log = write_log(tmp_path / "events.jsonl", [
+        trap_event("redis", "auth_attempt", "198.51.100.34", "r1", minutes=0,
+                   username="default", password="redis", success=True),
+        trap_event("redis", "command", "198.51.100.34", "r1", minutes=0.1,
+                   data={"input": "CONFIG SET dir /root/.ssh", "high_signal": True,
+                         "signal": "redis_takeover"})])
+    eve = tmp_path / "eve.json"
+    when = (LATER - datetime.timedelta(days=1, minutes=-0.05)).strftime("%Y-%m-%dT%H:%M:%S.%f")
+    eve.write_text(json.dumps({
+        "timestamp": when + "+0000", "event_type": "alert", "src_ip": "198.51.100.34",
+        "src_port": 40000, "dest_ip": "192.0.2.10", "dest_port": 6379, "proto": "TCP",
+        "app_proto": "redis", "payload_printable": MARKER, "http": {"url": "/" + MARKER},
+        "alert": {"gid": 1, "signature_id": 2000001, "rev": 1, "signature": title,
+                  "severity": 1, "category": "Category " + MARKER,
+                  "rule": f'alert tcp any any -> any any (msg:"{MARKER}"; sid:2000001;)',
+                  "metadata": {"mitre_technique_id": ["T1046"], "note": [MARKER]}}}) + "\n")
+    alerts = suricata.SuricataSettings(enabled=True, eve_file=eve, sensor_networks=(
+        ipaddress.ip_network("192.0.2.10"),))
+    settings = RulesSettings(enabled=True, suricata=alerts)
+    state = tree.state
+    books = tmp_path / "playbooks"
+    books.mkdir()
+    (books / "alert_block.toml").write_text(
+        'name = "alert_block"\n[when]\nrule_sources = ["suricata"]\n'
+        '[[steps]]\naction = "tarpit"\ndelay_ms = 1500\n'
+        '[[steps]]\naction = "export_blocklist"\n[steps.only_if]\n'
+        'signals = ["redis_takeover"]\n', encoding="utf-8")
+    empty = sigmamatch.SigmaRules([])
+    stage_now = LATER - datetime.timedelta(hours=23)
+    loop = matchloop.MatchLoop(settings, matchloop.LoopSettings(), state, log,
+                               source_state_file=tree.source_state, reports_dir=tree.reports,
+                               playbooks_dir=books, respond_settings=RespondSettings(),
+                               seed="c" * 64, load_rules=lambda _n: empty,
+                               now=lambda: stage_now)
+    loop.turn()
+    outputs: list = [loop.hb, matchloop.read_notes(state)]
+    assert outputs[1] and outputs[1][0]["playbook"] == "alert_block"   # not vacuous
+    status = rulematch.status(settings, state, log, rules=empty, now=stage_now)
+    outputs += [status, rulematch.status_text(status)]
+    reader = MatchReader(rulematch.store_path(state))
+    run_triage(log, tree.reports, None, now=LATER, state_dir=state, rule_matches=reader)
+    (record,) = [r for r in load_records(tree.reports) if r.rule_matches]
+    assert record.rule_matches[0].title == title
+    outputs.append(record.model_dump(mode="json"))
+    pbs, errors = load_playbooks(books)
+    assert errors == []
+    outputs.append(run_respond(tree.reports, state, tmp_path / "det", tree.source_state,
+                               playbooks=pbs, seed="c" * 64, now=LATER, queue_enforce=True))
+    outputs.append(list_queue(state, now=LATER))
+    api = Api(tree.api_paths(), cache_seconds=0)
+    for path, query in (("/api/records", {"per": "200"}), (f"/api/records/{record.id}", {}),
+                        ("/api/overview", {}), ("/api/queue", {})):
+        code, body = api.get(path, query)
+        assert code == 200, path
+        outputs.append(body)
+    digest_text = digest(tree.reports, day=LATER.date().isoformat(), dry_run=True)
+    # The signature text only where a rule title shows: a match's title, a signal's label and
+    # the record's findings lines, each labelled as the rule source's text.
+    assert _keys_holding(outputs, title) <= {"title", "label", "lines"}, \
+        _keys_holding(outputs, title)
+    assert "title" in _keys_holding(outputs, title)
+    _code, detail = api.get(f"/api/records/{record.id}", {})
+    lines = [line for line in detail["findings"]["lines"] if title in line]
+    assert lines and all("rule source says: " + title in line for line in lines)
+    text = json.dumps(outputs, default=str) + str(digest_text)
+    assert MARKER not in text
+    for p in _every_file(state, tree.root, tmp_path / "det"):
+        assert MARKER.encode() not in p.read_bytes(), p
+    assert MARKER not in caplog.text and title not in caplog.text
+    out, err = capfd.readouterr()
+    assert MARKER not in out + err and title not in out + err
+
+
 def test_a_marker_never_reaches_the_loop_the_queue_or_the_console(tmp_path, caplog, capfd,
                                                                   public_test_net):
     """The match loop's per-source state, heartbeat, notes and ledger, the approval queue

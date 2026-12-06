@@ -412,16 +412,18 @@ class RuleMatchInfo(Strict):
     # Kind "incomplete" stands for events (or a captured file) whose matching did not
     # finish: no source or rule. Kind "file": a YARA rule that matched a captured file. A
     # Sigma rule's id is a UUID, a YARA rule's its name, a STIX indicator's its id
-    # (``indicator--<UUID>``). Kind "correlation": a Sigma correlation rule, or a STIX pattern
-    # met over more than one event. ``phases`` are a STIX indicator's kill chain phases; left
-    # out when empty.
+    # (``indicator--<UUID>``), a Suricata alert's <gid>:<sid> (source id suricata, kind event;
+    # count is the alerts it stands for). Kind "correlation": a Sigma correlation rule, or a
+    # STIX pattern met over more than one event. ``phases`` are a STIX indicator's kill chain
+    # phases; left out when empty.
     source_id: str = Field(max_length=48, pattern=r"^([a-z0-9][a-z0-9_-]{0,47})?$")
-    format: Literal["sigma", "yara", "stix"]
+    format: Literal["sigma", "yara", "stix", "suricata"]
     kind: Literal["event", "correlation", "incomplete", "file"]
     rule_id: str = Field(pattern=r"^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-"
                                  r"[0-9a-f]{12}|[A-Za-z_][A-Za-z0-9_]{0,127}"
                                  r"|indicator--[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-"
-                                 r"[0-9a-f]{4}-[0-9a-f]{12})?$")
+                                 r"[0-9a-f]{4}-[0-9a-f]{12}"
+                                 r"|[1-9][0-9]{0,9}:[1-9][0-9]{0,9})?$")
     title: str = Field(min_length=1, max_length=RULE_TITLE_MAX)
     author: str = Field(default="", max_length=sigmamatch.AUTHOR_MAX)
     level: Literal["", "informational", "low", "medium", "high", "critical"] = ""
@@ -429,7 +431,7 @@ class RuleMatchInfo(Strict):
         default_factory=list, max_length=sigmamatch.TECHNIQUES_MAX)
     time: str = Field(default="", max_length=40)
     session: str = Field(default="", max_length=sigmamatch.SESSION_MAX)
-    count: int = Field(default=1, ge=1)
+    count: int = Field(default=1, ge=1, le=sigmamatch.COUNT_MAX)
     phases: list[Annotated[str, Field(pattern="^" + sigmamatch.PHASE_RE.pattern + "$")]] = \
         Field(default_factory=list, max_length=sigmamatch.PHASES_MAX)
 
@@ -464,7 +466,9 @@ class RuleMatchInfo(Strict):
         rule_re = sigmamatch.rule_id_re(self.format)
         if (self.rule_id and not rule_re.fullmatch(self.rule_id)) or \
                 (self.kind == "file" and self.format != "yara") or \
-                (self.kind == "correlation" and self.format == "yara") or \
+                (self.kind == "correlation" and self.format not in ("sigma", "stix")) or \
+                (self.format == "suricata" and (self.kind != "event"
+                                                or self.source_id != "suricata")) or \
                 (self.phases and self.format != "stix"):
             raise ValueError("the rule id and kind go with the format")
         return self
@@ -479,8 +483,12 @@ def rule_match_infos(matches: Iterable[dict]) -> list[RuleMatchInfo]:
         if not isinstance(m, dict):
             continue
         key = (m.get("source_id"), m.get("rule_id"), m.get("kind"), m.get("format"))
+        # A stored Suricata alert row stands for its repeats (``count``).
+        n = m.get("count", 1)
+        n = n if isinstance(n, int) and not isinstance(n, bool) and n >= 1 else 1
         if key in out:
-            out[key] = out[key].model_copy(update={"count": out[key].count + 1})
+            out[key] = out[key].model_copy(update={
+                "count": min(out[key].count + n, sigmamatch.COUNT_MAX)})
             continue
         if len(out) >= RULE_MATCHES_MAX:
             continue
@@ -490,7 +498,8 @@ def rule_match_infos(matches: Iterable[dict]) -> list[RuleMatchInfo]:
                 rule_id=m.get("rule_id"), title=m.get("title"), author=m.get("author", ""),
                 level=m.get("level", ""), techniques=list(m.get("techniques") or []),
                 time=m.get("time", ""), session=m.get("session", ""),
-                phases=list(m.get("phases") or []))
+                phases=list(m.get("phases") or []),
+                count=min(n, sigmamatch.COUNT_MAX))
         except (ValidationError, ValueError, TypeError):
             continue
     return list(out.values())
@@ -2016,8 +2025,11 @@ def with_rule_matches(record: TriageRecord, reader, item) -> TriageRecord:
                     protocol=item.protocol, start=item.window_start, end=item.window_end)
         except Exception:  # noqa: BLE001 - as above
             found = []
-        # A file's matches come by its hash, once, whoever sent it.
-        found = [m for m in found if isinstance(m, dict) and not m.get("sha256")]
+        # A file's matches come by its hash, once, whoever sent it; Suricata alerts by the
+        # source address and time span, once.
+        found = [m for m in found if isinstance(m, dict) and not m.get("sha256")
+                 and m.get("format") != sigmamatch.SURICATA_FORMAT]
+        found += _alerts_of(reader, item)
         kept = rule_match_infos(found + [m for s in shas for m in by_file.get(s, ())])
         if kept:
             update["rule_matches"] = kept
@@ -2028,6 +2040,23 @@ def with_rule_matches(record: TriageRecord, reader, item) -> TriageRecord:
         if any(f.rule_matches for f in files):
             update["files"] = files
     return record.model_copy(update=update) if update else record
+
+
+def _alerts_of(reader, item) -> list:
+    """The Suricata alerts (``agents.suricata``) of the item's source address whose time is
+    within the reader's slack of the item's time span. Never raises."""
+    lookup = getattr(reader, "alerts_for", None)
+    if not callable(lookup):
+        return []
+    try:
+        if isinstance(item, Session):
+            return list(lookup(item.src_ip, "ssh", item.start, item.end or item.start))
+        if item.src_ip == UNVERIFIED_SOURCE:
+            return []
+        return list(lookup(item.src_ip, item.protocol, item.first_seen or item.window_start,
+                           item.last_seen or item.window_end))
+    except Exception:  # noqa: BLE001 - the reader promises not to raise; belt and braces
+        return []
 
 
 def _file_feed_matches(files: list[FileEntry],
@@ -2285,7 +2314,11 @@ def findings_lines(r: TriageRecord) -> list[str]:
              + (f": {m.level}" if m.level else "") if m.kind != "incomplete"
              else m.title)
             + f", {_plural(m.count, 'file' if m.format == 'yara' and m.kind != 'event' else 'event')}"
-            for m in r.rule_matches]
+            for m in r.rule_matches if m.format != sigmamatch.SURICATA_FORMAT]
+    # A Suricata signature is third-party text, labelled as what the rule source says.
+    out += [f"Suricata alert {m.rule_id}, rule source says: {m.title}"
+            + (f": {m.level}" if m.level else "") + f", {_plural(m.count, 'alert')}"
+            for m in r.rule_matches if m.format == sigmamatch.SURICATA_FORMAT]
     return out
 
 

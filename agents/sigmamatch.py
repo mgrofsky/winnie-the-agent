@@ -99,10 +99,16 @@ YARA_RULE_ID_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}")
 STIX_FORMAT = "stix"
 STIX_RULE_ID_RE = re.compile(r"indicator--[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-"
                              r"[0-9a-f]{12}")
-FORMATS = (FORMAT, YARA_FORMAT, STIX_FORMAT)
 # A STIX kill chain phase as a match keeps it: ``<kill chain name>:<phase name>``.
 PHASE_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}:[a-z0-9][a-z0-9._-]{0,63}")
 PHASES_MAX = 8
+# A Suricata alert's rule id is ``<gid>:<sid>`` (``agents.suricata``); its source id is
+# always ``suricata`` and its kind ``event``.
+SURICATA_FORMAT = "suricata"
+SURICATA_RULE_ID_RE = re.compile(r"[1-9][0-9]{0,9}:[1-9][0-9]{0,9}")
+FORMATS = (FORMAT, YARA_FORMAT, STIX_FORMAT, SURICATA_FORMAT)
+# Repeats of one Suricata signature from one source in one window are one match with a count.
+COUNT_MAX = 1_000_000_000
 SHA256_RE = re.compile(r"[0-9a-f]{64}")
 TECHNIQUE_RE = re.compile(r"T\d{4}(\.\d{3})?")
 PROTOCOL_RE = re.compile(r"[a-z0-9]{1,16}")
@@ -471,6 +477,9 @@ class RuleMatch:
     sha256: str = ""
     # A STIX indicator's kill chain phases; empty for every other format.
     phases: tuple[str, ...] = ()
+    # How many alerts this one match stands for (a Suricata signature repeated by one source
+    # within one window); 1 for every other match.
+    count: int = 1
 
     def __post_init__(self) -> None:
         incomplete = self.kind == "incomplete"
@@ -478,6 +487,7 @@ class RuleMatch:
                            or self.author or self.level or self.techniques or self.phases):
             raise ValueError("rule match does not validate")
         yara = self.format == YARA_FORMAT
+        suricata = self.format == SURICATA_FORMAT
         rule_re = rule_id_re(self.format)
         if self.phases and (self.format != STIX_FORMAT or len(self.phases) > PHASES_MAX
                             or not all(isinstance(p, str) and PHASE_RE.fullmatch(p)
@@ -485,7 +495,10 @@ class RuleMatch:
             raise ValueError("rule match does not validate")
         if (self.kind == "file") != (yara and bool(self.sha256) and not incomplete) or \
                 (self.sha256 and not (yara and SHA256_RE.fullmatch(self.sha256))) or \
-                (yara and self.kind == "correlation"):
+                (yara and self.kind == "correlation") or \
+                (suricata and (self.kind != "event" or self.source_id != SURICATA_FORMAT)) or \
+                not (isinstance(self.count, int) and not isinstance(self.count, bool)
+                     and 1 <= self.count <= COUNT_MAX) or (self.count > 1 and not suricata):
             raise ValueError("rule match does not validate")
         if not ((incomplete or (SOURCE_ID_RE.fullmatch(self.source_id)
                                 and rule_re.fullmatch(self.rule_id)))
@@ -511,13 +524,16 @@ class RuleMatch:
             out["sha256"] = self.sha256
         if self.phases:
             out["phases"] = list(self.phases)
+        if self.count > 1:
+            out["count"] = self.count
         return out
 
 
 def rule_id_re(fmt: str) -> re.Pattern:
     """The pattern a rule id of format ``fmt`` must match: a Sigma rule's UUID, a YARA rule's
-    name, a STIX indicator's id."""
-    return {YARA_FORMAT: YARA_RULE_ID_RE, STIX_FORMAT: STIX_RULE_ID_RE}.get(fmt, RULE_ID_RE)
+    name, a STIX indicator's id, a Suricata alert's ``<gid>:<sid>``."""
+    return {YARA_FORMAT: YARA_RULE_ID_RE, STIX_FORMAT: STIX_RULE_ID_RE,
+            SURICATA_FORMAT: SURICATA_RULE_ID_RE}.get(fmt, RULE_ID_RE)
 
 
 def _is_address(value: str) -> bool:

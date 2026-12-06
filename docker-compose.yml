@@ -125,6 +125,8 @@ services:
       - frontend:/data:ro
       - agentdata:/agents
       - overlay:/overlay
+      # Suricata's EVE file ([suricata] eve_file = /suricata/eve.json), read only.
+      - suricata-eve:/suricata:ro
       # [geoip] database files (optional, read only), e.g. city_db = /geoip/dbip-city-lite.mmdb:
       # - ./geoip:/geoip:ro
 
@@ -193,6 +195,37 @@ services:
       - frontend:/data:ro
       - agentdata:/agents
       - overlay:/overlay
+      - suricata-eve:/suricata:ro
+
+  # Suricata beside the sensor, off unless asked for:
+  #   SURICATA_INTERFACE=eth0 docker compose --profile suricata up -d suricata
+  #   docker compose --profile suricata run --rm suricata suricata-update   # fetch the ruleset
+  # The upstream image, pinned by tag (SURICATA_IMAGE overrides it); never built here. It
+  # captures on the host's interface (network_mode: host) with the capabilities capture needs:
+  # NET_RAW and NET_ADMIN to open the interface, SYS_NICE for its worker threads, and SETUID,
+  # SETGID, SETPCAP, CHOWN and DAC_OVERRIDE for the image's start-up to set up its own
+  # suricata user (PUID/PGID 10001, the agents' uid, so they can read eve.json), hand it its
+  # directories and drop to it. The ruleset, its
+  # update sources and any update key live in Suricata's own volumes, never in Winnie's
+  # config. It writes eve.json to suricata-eve, which only agents and match-loop mount, read
+  # only. Turn on [suricata] in config.ini (with [rules] enabled) to read the alerts.
+  suricata:
+    image: ${SURICATA_IMAGE:-jasonish/suricata:8.0.0}
+    profiles: ["suricata"]
+    network_mode: host
+    cap_drop: ["ALL"]
+    cap_add: ["NET_RAW", "NET_ADMIN", "SYS_NICE", "SETUID", "SETGID", "SETPCAP", "CHOWN",
+              "DAC_OVERRIDE"]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    environment:
+      PUID: "10001"
+      PGID: "10001"
+    command: ["-i", "${SURICATA_INTERFACE:-eth0}"]
+    volumes:
+      - suricata-eve:/var/log/suricata
+      - suricata-rules:/var/lib/suricata
+      - suricata-etc:/etc/suricata
 
   # One example sensor per scenario. Only the default stack above runs unless a profile
   # is chosen. Each needs its own host ports (or address) in a real deployment, and would
@@ -267,3 +300,6 @@ volumes:
   frontend-cc:
   frontend-saas:
   frontend-api:
+  suricata-eve:
+  suricata-rules:
+  suricata-etc:
