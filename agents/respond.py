@@ -1247,6 +1247,8 @@ class _Run:
     local_ops: list = dataclasses.field(default_factory=list)  # (step, record, playbook)
     # (source key, playbook) -> when the match loop last applied its local steps.
     loop_notes: dict = dataclasses.field(default_factory=dict)
+    # playbook -> the match loop's runs today, part of the same daily cap.
+    loop_runs: dict = dataclasses.field(default_factory=dict)
 
 
 def run_respond(reports_dir: os.PathLike | str, state_dir: os.PathLike | str,
@@ -1277,6 +1279,9 @@ def run_respond(reports_dir: os.PathLike | str, state_dir: os.PathLike | str,
     if not dry_run:
         run.st.proxy = {"at": _iso(run.now), **run.proxy} if run.proxy is not None else None
     run.loop_notes = _loop_notes(run.state_dir, run.now, settings.lookback_hours)
+    from agents.matchloop import loop_runs_today
+
+    run.loop_runs = loop_runs_today(run.state_dir, run.now)
     for record in window:
         if record.id not in run.st.processed:
             _respond_to_record(run, record, playbooks, networks)
@@ -1352,12 +1357,21 @@ def _respond_to_record(run: _Run, record: TriageRecord, playbooks: list[Playbook
         run.st.processed[record.id] = _iso(run.now)
 
 
-def _limit_reason(run: _Run, pb: Playbook, cooldown_key: str) -> Optional[str]:
+def _loop_counted(run: _Run, key: str, pb: Playbook) -> bool:
+    """The match loop already ran this playbook for this source today, and counted it."""
+    at = run.loop_notes.get((key, pb.name))
+    return at is not None and at[:10] == run.now.date().isoformat()
+
+
+def _limit_reason(run: _Run, pb: Playbook, cooldown_key: str, key: str) -> Optional[str]:
     st = run.st
     if cooldown_key in st.cooldowns and run.now - _parse(st.cooldowns[cooldown_key]) < \
             datetime.timedelta(minutes=pb.cooldown_minutes):
         return "cooldown"
-    if st.counts.get(pb.name, 0) >= pb.max_runs_per_day:
+    # One daily cap over this run's and the match loop's runs. A run the loop started for
+    # this source today is already counted, so it finishes here (its enforce steps queue).
+    if not _loop_counted(run, key, pb) and \
+            st.counts.get(pb.name, 0) + run.loop_runs.get(pb.name, 0) >= pb.max_runs_per_day:
         return "daily cap"
     return None
 
@@ -1365,7 +1379,7 @@ def _limit_reason(run: _Run, pb: Playbook, cooldown_key: str) -> Optional[str]:
 def _run_playbook(run: _Run, pb: Playbook, record: TriageRecord, facts, key: str,
                   gate: Optional[str]) -> None:
     ck = f"{pb.name}|{key}"
-    skipped = _limit_reason(run, pb, ck)
+    skipped = _limit_reason(run, pb, ck, key)
     if skipped is not None:
         run.runs.append({"playbook": pb.name, "record_id": record.id, "skipped": skipped})
         return
@@ -1380,7 +1394,8 @@ def _run_playbook(run: _Run, pb: Playbook, record: TriageRecord, facts, key: str
     run.runs.append(result)
     if not run.dry_run:
         run.st.cooldowns[ck] = _iso(now)
-        run.st.counts[pb.name] = run.st.counts.get(pb.name, 0) + 1
+        if not _loop_counted(run, key, pb):
+            run.st.counts[pb.name] = run.st.counts.get(pb.name, 0) + 1
         _atomic_json(run.reports_dir / "response" /
                      f"{now.strftime('%Y%m%dT%H%M%SZ')}-{pb.name}-{secrets.token_hex(3)}.json",
                      result)

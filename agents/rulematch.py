@@ -94,7 +94,9 @@ class ConfigError(ValueError):
 # ---- the stage lock --------------------------------------------------------------------------
 
 STAGE_LOCK_FILE = "rulematch.lock"
-DEFAULT_STAGE_LOCK_WAIT = 30.0
+# Longer than one stage call may take (DEFAULT_MAX_RUN_SECONDS), so run-all normally gets
+# the stage once the loop's turn ends.
+DEFAULT_STAGE_LOCK_WAIT = 90.0
 
 
 class StageBusy(RuntimeError):
@@ -232,14 +234,19 @@ CREATE TABLE IF NOT EXISTS matches (
     author TEXT NOT NULL, level TEXT NOT NULL, techniques TEXT NOT NULL,
     format TEXT NOT NULL, kind TEXT NOT NULL, time TEXT NOT NULL, ts REAL NOT NULL,
     protocol TEXT NOT NULL, session TEXT NOT NULL, src_ip TEXT NOT NULL,
-    src_net TEXT NOT NULL, added REAL NOT NULL
+    src_net TEXT NOT NULL, added REAL NOT NULL, seq INTEGER
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS meta (name TEXT PRIMARY KEY, value INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS matches_by_session ON matches (session);
 CREATE INDEX IF NOT EXISTS matches_by_source ON matches (src_ip, ts);
 CREATE INDEX IF NOT EXISTS matches_by_network ON matches (src_net, ts);
 CREATE INDEX IF NOT EXISTS matches_by_time ON matches (ts);
-CREATE INDEX IF NOT EXISTS matches_by_added ON matches (added, key);
 """
+# The insertion order the match loop checkpoints on: a counter kept in ``meta`` that only
+# grows (pruning never lowers it), so a clock step cannot reorder or hide a row. Stores
+# made before it have the column added; their older rows have none and are never read by
+# the loop.
+_SEQ_INDEX = "CREATE INDEX IF NOT EXISTS matches_by_seq ON matches (seq)"
 _COLUMNS = ("source_id", "rule_id", "title", "author", "level", "techniques", "format",
             "kind", "time", "protocol", "session", "src_ip")
 
@@ -332,6 +339,9 @@ class MatchStore:
         con = sqlite3.connect(str(self.path), timeout=BUSY_TIMEOUT, isolation_level=None)
         try:
             con.executescript(_SCHEMA)
+            if "seq" not in {r[1] for r in con.execute("PRAGMA table_info(matches)")}:
+                con.execute("ALTER TABLE matches ADD COLUMN seq INTEGER")
+            con.execute(_SEQ_INDEX)
             con.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             yield con
         finally:
@@ -344,17 +354,22 @@ class MatchStore:
         with self._open() as con:
             con.execute("BEGIN IMMEDIATE")
             try:
+                found = con.execute("SELECT value FROM meta WHERE name = 'seq'").fetchone()
+                seq = int(found[0]) if found else 0
                 before = con.total_changes
                 con.executemany(
                     "INSERT OR IGNORE INTO matches (key, source_id, rule_id, title, author, "
                     "level, techniques, format, kind, time, ts, protocol, session, src_ip, "
-                    "src_net, added) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "src_net, added, seq) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
+                    "?, ?)",
                     [(key, m.source_id, m.rule_id, m.title, m.author, m.level,
                       json.dumps(list(m.techniques)), m.format, m.kind, m.time,
                       _ts(m.time, now), m.protocol, m.session, m.src_ip,
-                      source_network(m.src_ip), now)
-                     for key, m in rows])
+                      source_network(m.src_ip), now, seq + i + 1)
+                     for i, (key, m) in enumerate(rows)])
                 added = con.total_changes - before
+                con.execute("INSERT OR REPLACE INTO meta (name, value) VALUES ('seq', ?)",
+                            (seq + len(rows),))
                 con.execute("COMMIT")
             except BaseException:
                 con.execute("ROLLBACK")
@@ -455,21 +470,25 @@ class MatchReader:
                 out.append(m)
         return out
 
-    def added_after(self, added: float, key: str, limit: int) -> list[dict]:
-        """Matches stored after the position (``added``, ``key``), in the order they were
-        stored, at most ``limit``: each a match dict with its row ``key`` and ``added``
-        time, for the match loop's checkpoint."""
+    def last_seq(self) -> int:
+        """The insertion counter's current value (0 for a new or missing store)."""
+        rows = self._query("SELECT value FROM meta WHERE name = 'seq'", ())
+        return int(rows[0][0]) if rows and isinstance(rows[0][0], int) else 0
+
+    def after_seq(self, seq: int, limit: int) -> list[dict]:
+        """Matches stored after insertion number ``seq``, in the order they were stored, at
+        most ``limit``: each a match dict with its row ``key`` and ``seq``, for the match
+        loop's checkpoint. A row that does not validate comes back as kind ``invalid``."""
         cols = ", ".join(_COLUMNS)
         out = []
         for row in self._query(
-                f"SELECT {cols}, key, added FROM matches WHERE added > ? OR "  # noqa: S608 - placeholders only
-                "(added = ? AND key > ?) ORDER BY added, key LIMIT ?",
-                (added, added, key, limit)):
+                f"SELECT {cols}, key, seq FROM matches WHERE seq > ? "  # noqa: S608 - placeholders only
+                "ORDER BY seq LIMIT ?", (seq, limit)):
+            if not isinstance(row[-1], int) or not isinstance(row[-2], str):
+                continue
             m = _match_from_row(row[:len(_COLUMNS)])
-            if m is not None and isinstance(row[-1], (int, float)) and isinstance(row[-2], str):
-                out.append({**m, "key": row[-2], "added": float(row[-1])})
-            elif isinstance(row[-1], (int, float)) and isinstance(row[-2], str):
-                out.append({"key": row[-2], "added": float(row[-1]), "kind": "invalid"})
+            out.append({**m, "key": row[-2], "seq": row[-1]} if m is not None
+                       else {"key": row[-2], "seq": row[-1], "kind": "invalid"})
         return out
 
     def counts_since(self, cutoff: float) -> dict[str, int]:

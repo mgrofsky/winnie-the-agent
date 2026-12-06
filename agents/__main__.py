@@ -1193,12 +1193,19 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
                             "records written now may lack rule matches")
                 return None
             if isinstance(stage_out, dict) and stage_out.get("status") == "busy":
-                # Another process (the match loop) held the stage past the wait: as for a
-                # failed stage, triage reads on.
-                log.warning("rule matching was skipped this run (the stage was busy); triage "
-                            "is not held for it, so records written now may lack rule "
-                            "matches")
-                return None
+                # The match loop held the stage past the wait. It stores matches before it
+                # moves the cursor, so the cursor is still a valid hold: triage waits there
+                # while the loop is healthy. A stopped, stale or failing loop must not stall
+                # triage, so then it reads on.
+                from agents.matchloop import read_heartbeat
+
+                hb = read_heartbeat(state)
+                if hb is None or hb.get("stale") or hb.get("failure_alarm") or \
+                        hb.get("state") in ("stopped", "unreadable"):
+                    log.warning("rule matching was skipped this run (the stage was busy) and "
+                                "no healthy match loop is running; triage is not held for "
+                                "it, so records written now may lack rule matches")
+                    return None
             return rulematch.triage_bound(state, log_path, settings.max_pending)
 
         if args.command == "run-all":

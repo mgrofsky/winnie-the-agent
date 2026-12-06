@@ -254,13 +254,54 @@ def test_evidence_is_cleaned_capped_and_only_from_a_rule_trigger():
     assert [e["rule_id"] for e in rule_evidence(guarded, guarded.steps[0], record)] == [RID2]
 
 
+def test_one_daily_cap_over_the_hourly_run_and_the_match_loop(tmp_path):
+    """The loop's runs count toward the hourly run's cap. A run the loop started for a
+    source today was counted there and still finishes here, so its block request queues."""
+    import datetime
+
+    from agents import matchloop
+    from agents.matchloop import _write
+
+    state = tmp_path / "state"
+    state.mkdir()
+    loop_ip = "198.51.100.34"
+    _write(state / matchloop.LEDGER_FILE, {
+        "version": matchloop.LEDGER_VERSION, "checkpoint": {"seq": 1}, "day": NOW.date().isoformat(),
+        "applied": {}, "counts": {"rule_cap": 1}, "by_source": {f"rule_cap|{loop_ip}": 1}})
+    at = (NOW - datetime.timedelta(minutes=10)).isoformat()
+    _write(state / matchloop.NOTES_FILE, {"version": matchloop.NOTES_VERSION, "notes": [
+        {"at": at, "source": loop_ip, "playbook": "rule_cap", "rules": [], "steps": ["tarpit"]}]})
+    write(tmp_path / "reports", *[with_matches(info(), rid=f"r{i}", ip=ip) for i, ip in
+                                  enumerate((loop_ip, "198.51.100.35", "198.51.100.36"))])
+    capped = pb("rule_cap", when={"rule_level_at_least": "high"}, max_runs_per_day=2,
+                steps=[{"action": "tarpit", "delay_ms": 1000},
+                       {"action": "export_blocklist",
+                        "only_if": {"judgement_at_least": "MALICIOUS"}}])
+    out = run(tmp_path, [capped], FakeConnectors(), queue_enforce=True)
+    ran, skipped = out["runs"], out["skipped"]
+    assert len(ran) == 2 and [r["skipped"] for r in skipped] == ["daily cap"]
+    assert any(r["trigger"]["source"] == loop_ip and r.get("loop_applied_at") for r in ran)
+    state_file = json.loads((state / "respond_state.json").read_text())
+    assert state_file["counts"] == {"rule_cap": 1}        # the loop's run is not counted twice
+    assert len(list_queue(state, now=NOW)) == 2
+
+
 # ---- the shipped example ---------------------------------------------------------------------
 
 def test_the_shipped_rule_playbook(tmp_path):
-    example = load_playbook(__import__("agents.playbooks", fromlist=["x"]).PLAYBOOKS_DIR
-                            / "rule_match_high.toml")
+    from agents.playbooks import PLAYBOOKS_DIR
+
+    example = load_playbook(PLAYBOOKS_DIR / "rule_match_high.toml")
     assert example.when.rule_trigger() == {"rule_level_at_least", "rule_kinds"}
     assert loop_decidable(example.when)
+    # Ships off: a level is what each rule declares, so the operator turns it on after
+    # naming the rule sources it trusts (the commented rule_sources line).
+    assert example.enabled is False
+    text = (PLAYBOOKS_DIR / "rule_match_high.toml").read_text()
+    assert '# rule_sources = [' in text
+    write(tmp_path / "off" / "reports", with_matches(info(level="critical")))
+    assert run(tmp_path / "off", [example], FakeConnectors())["runs"] == []
+    example = example.model_copy(update={"enabled": True})
     # Inert without rules: no record without rule matches selects it.
     assert not matches_(example.when, rec())
     assert not matches_(example.when, with_matches(info(level="medium")))

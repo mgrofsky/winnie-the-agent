@@ -177,6 +177,9 @@ services:
     image: winnie-agents:local
     profiles: ["match-loop"]
     network_mode: none
+    # SIGTERM lets the current turn finish; a turn is bounded by [rules] max_run_seconds
+    # (60 by default) plus the per-source state update. Raise this with max_run_seconds.
+    stop_grace_period: 120s
     environment:
       WINNIE_DATA_DIR: /data
       WINNIE_OVERLAY: /overlay/overlay.json

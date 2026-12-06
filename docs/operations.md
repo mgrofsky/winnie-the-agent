@@ -1949,8 +1949,10 @@ The triage result says how many bytes wait (`held_bytes`); the stage's `lag_byte
   triage reads on and logs a warning, and records written in that run may lack matches. A
   broken stage never stops triage.
 - A run that skipped matching because the match loop held the stage past
-  `stage_lock_wait_s` is treated the same way: triage reads on with a warning
-  ([The match loop](#the-match-loop)).
+  `stage_lock_wait_s` still holds triage at the stage's cursor: the loop stores matches
+  before it moves the cursor, so every line before it has its matches stored. Triage reads
+  on with a warning only when the loop's heartbeat is stale, stopped or failing, so a
+  wedged loop never stalls triage ([The match loop](#the-match-loop)).
 - `triage --dry-run` and `run-all --dry-run` are not held.
 - Run `triage` alone only alongside the stage (`run-all`, or `rules match` before it):
   without it triage waits.
@@ -2163,9 +2165,12 @@ A playbook's `[when]` (or a step's `only_if`) can ask for a rule match: by rule 
 technique (`rule_techniques`, where `T1059` also takes its sub-techniques) and kind
 (`rule_kinds`: `event`, `correlation` or both). One match on the record must meet all of
 them. An incomplete match (matching did not finish) and a feed match never meet a rule
-trigger. `python -m agents playbooks --validate` checks the fields. The shipped
-`rule_match_high` playbook asks for a match of level high or above; it does nothing until
-rule matching is on and a rule source is loaded. See
+trigger. `python -m agents playbooks --validate` checks the fields. A rule's level is what
+its own file declares, so a level trigger should also name the rule sources it trusts
+(`rule_sources`): otherwise a rule from any source that matches everything and calls itself
+critical selects the playbook for every visitor. The shipped `rule_match_high` playbook
+asks for a match of level high or above and ships off (`enabled = false`); turn it on after
+uncommenting its `rule_sources` line with your trusted sources. See
 [Playbooks: rule match triggers](playbooks.md#rule-match-triggers) for the fields and an
 example.
 
@@ -2210,9 +2215,14 @@ front-ends read. A turn may do this and nothing else:
   `[respond] never_act_on`, nothing while the last response run suspected a proxy, nothing
   for a source seen over SIP (its address may come over UDP, which only triage checks), and
   nothing at all while `[respond] enabled` is off. `plant_token` needs the sensor seed.
-- One (source, rule, playbook) is applied once per `loop_action_ttl_hours` (24 by default),
-  and a playbook at most `max_runs_per_day` times a day by the loop's own count (the hourly
-  run keeps its own).
+- One playbook runs once for one source per `loop_action_ttl_hours` (24 by default) or the
+  playbook's `cooldown_minutes`, whichever is longer, however many rules the source trips;
+  and not within `cooldown_minutes` of the hourly run's last run of it for that source.
+- One daily cap, `max_runs_per_day`, covers the loop's and the hourly run's runs of a
+  playbook together. A run the loop started for a source is counted once: the hourly run
+  finishes it (and queues its enforce steps) without counting it again. One source gets at
+  most a tenth of a playbook's cap from the loop (at least one run), so one busy source
+  cannot use it up for the others.
 
 Rules and playbooks are read again every minute. `[respond]` (including `never_act_on`)
 and the loop's own keys are read at start: restart the loop after changing them.
@@ -2221,7 +2231,9 @@ The loop leaves a note for each playbook it applied (`<state-dir>/matchloop_note
 kept 7 days). The hourly run still writes the record with its rule matches, runs every
 playbook as usual and queues any enforce request for a person; its result marks a run whose
 local steps the loop applied first (`loop_applied_at`). Applying a local step twice leaves
-the same per-source state.
+the same per-source state. With the loop running, `run-all` does not need to run the stage
+itself: when the loop holds it, `run-all` skips it and triage reads up to the loop's
+cursor.
 
 **When it runs a turn.** The loop checks the event log's size and inode every second and
 runs a turn when the log changed and at least `follow_interval_s` (5 s by default) has
@@ -2235,22 +2247,30 @@ playbooks, within the stage's own bounds; the rest waits for the next turn.
 second one exits with "another match loop holds ...". The loop never takes the run lock
 `run-all` holds. Each turn holds the stage lock (`<state-dir>/rulematch.lock`) that
 `run-all` and `rules match` also take around the stage. `run-all` waits up to
-`[rules] stage_lock_wait_s` (30 s) for a turn to finish; past that it skips matching for
-that run, logs a warning, and reports `"status": "busy"` for the stage. As for a failed
-stage, triage is then not held: it reads on and logs a warning, and records written in that
-run may lack matches the loop stores a moment later.
+`[rules] stage_lock_wait_s` (90 s, longer than one stage call's `max_run_seconds`) for a
+turn to finish; past that it skips matching for that run, logs a warning, and reports
+`"status": "busy"` for the stage. Triage then still waits at the stage's cursor, which the
+loop moves only after it stores the matches, so no record is written without them. When
+the loop's heartbeat is stale, stopped or failing, triage reads on and logs a warning
+instead, so a wedged loop cannot stall triage.
 
-**Restarts.** The stage keeps its cursor; the loop keeps a checkpoint in the order matches
-were stored and a ledger of what it applied (`<state-dir>/matchloop_actions.json`). After a
-stop it carries on from the checkpoint and applies nothing twice. The first start begins at
-the matches stored from then on: earlier matches belong to records the hourly run handles.
+**Restarts.** The stage keeps its cursor; the loop keeps a checkpoint on the store's
+insertion counter (a number that only grows, so a clock step cannot skip a match) and a
+ledger of what it applied (`<state-dir>/matchloop_actions.json`). After a stop it carries on
+from the checkpoint and applies nothing twice. The first start begins at the matches stored
+from then on: earlier matches belong to records the hourly run handles. Each turn writes
+the ledger before it changes the per-source state: when the ledger cannot be written the
+turn applies nothing, counts as failed and backs off. A stop between the two loses that
+turn's local steps, which the hourly run applies with the record.
 
 **Errors.** A failed turn is logged by its error type only, counted, and tried again after a
 back-off that doubles from `follow_interval_s` up to `follow_max_idle_s`. The loop does not
 stop on errors. After `loop_failure_alarm` (5) failed turns in a row the heartbeat says so.
 
 **Stopping.** SIGTERM or SIGINT (`docker compose stop`, Ctrl-C) lets the current turn
-finish; the loop then writes a `stopped` heartbeat and exits.
+finish; the loop then writes a `stopped` heartbeat and exits. The compose service's
+`stop_grace_period` (120 s) outlasts one turn at the default `max_run_seconds`; raise both
+together.
 
 **Heartbeat.** `<state-dir>/matchloop_heartbeat.json` (owner only) holds the last turn's
 time, the stage's lag in bytes, counts of turns, matches and actions, the last error's type
@@ -2267,7 +2287,7 @@ than twice `follow_max_idle_s` plus `max_run_seconds` plus 30 s, and failing aft
 #loop_max_actions_per_turn = 100
 #loop_action_ttl_hours = 24
 #loop_failure_alarm = 5
-#stage_lock_wait_s = 30
+#stage_lock_wait_s = 90
 ```
 
 ## MalwareBazaar lookups

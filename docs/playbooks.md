@@ -120,15 +120,22 @@ A rule match selects a playbook; it does not change what its steps may do. Local
 on their own, and enforce steps wait in the approval queue. The queued request names the
 rules that met the trigger as its evidence: rule source, id, title, author, level,
 techniques, kind and count, and never the rule's text. The console shows them on the
-request.
+request, with the title and author marked "rule source says:" because they come from the
+rule file, as plain text.
+
+A rule's level is what its own file declares. A playbook that triggers on a level should
+also name the rule sources it trusts (`rule_sources`), so a rule from another source that
+matches everything and calls itself critical cannot select it for every visitor. The
+shipped `rule_match_high` ships off for this reason:
 
 ```toml
 name = "rule_match_high"
-enabled = true
+enabled = false                         # turn on after naming the trusted sources
 
 [when]
 rule_level_at_least = "high"
 rule_kinds = ["event", "correlation"]
+# rule_sources = ["my-rules"]
 
 [[steps]]
 action = "tarpit"
@@ -150,10 +157,13 @@ steps as soon as the match is stored, before the hourly run writes the record. I
 playbook only when its `[when]` uses rule conditions and otherwise only `protocols`, and
 only the local steps whose `only_if` uses the same conditions. In the example above the loop
 applies the tarpit and the tag; the block request waits for the hourly run, where triage's
-judgement decides it and a person approves it. The loop applies one (source, rule,
-playbook) at most once per `[rules] loop_action_ttl_hours` (24 by default), and a playbook
-at most `max_runs_per_day` times a day by its own count, kept apart from the hourly run's.
-It leaves a note the hourly run shows as `loop_applied_at` on the playbook's run.
+judgement decides it and a person approves it. The loop runs a playbook once for a source
+per `[rules] loop_action_ttl_hours` (24 by default) or `cooldown_minutes`, whichever is
+longer, however many rules the source trips, and not within `cooldown_minutes` of the
+hourly run's last run of it for that source. `max_runs_per_day` is one cap over the loop's
+and the hourly run's runs; a run the loop started is counted once, and the hourly run
+finishes it. One source gets at most a tenth of the cap from the loop. The loop leaves a
+note the hourly run shows as `loop_applied_at` on the playbook's run.
 
 ## Actions and tiers
 
@@ -447,7 +457,7 @@ changes are snapshotted under `<state dir>/source-state-snapshots/`.
 | `agentic_recon` | an HTTP campaign matched an agentic reconnaissance behaviour rule | tag, capture more, notify |
 | `toll_fraud` | SIP dialing to international or premium-rate numbers | tag, tarpit 2 s, notify, export blocklist |
 | `noisy_brute_force` | campaign with 50+ attempts and nothing novel | shallow for 48 h; export blocklist only above 5,000 attempts |
-| `rule_match_high` | a Sigma rule of level high or critical matched (inert until rule matching is on) | tarpit 2 s, tag `rule_match`; export blocklist only when judged malicious |
+| `rule_match_high` | a Sigma rule of level high or critical matched; ships off: name the trusted `rule_sources`, then turn it on | tarpit 2 s, tag `rule_match`; export blocklist only when judged malicious |
 
 Out of the box, only local steps have an effect: notify steps are inert until a connector is
 enabled, and enforce steps are inert until `queue_enforce = true`.

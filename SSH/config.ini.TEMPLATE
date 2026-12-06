@@ -674,9 +674,10 @@ stale_hours = 48
 #correlation_max_sources = 1000
 #correlation_max_events = 100
 #correlation_max_timespan = 86400
-# Seconds run-all and rules match wait for the match stage while the match loop holds it;
-# past it run-all skips matching for that run and says so.
-#stage_lock_wait_s = 30
+# Seconds run-all and rules match wait for the match stage while the match loop holds it
+# (keep it above max_run_seconds); past it run-all skips matching for that run, and triage
+# still waits at the stage's cursor unless the loop's heartbeat is stale or failing.
+#stage_lock_wait_s = 90
 # The match loop (python -m agents match --follow, or the match-loop compose profile)
 # matches new lines as they arrive and applies a rule-triggered playbook's local steps
 # right away. It checks the log every second and runs a turn when the log changed and at

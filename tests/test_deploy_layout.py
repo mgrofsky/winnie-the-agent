@@ -291,6 +291,11 @@ def test_the_match_loop_is_optional_offline_and_holds_no_secrets():
     # per-source state, and only reads the front-end data and the config.
     assert {src: mode for src, _d, mode in _mounts(loop)} == \
         {src: mode for src, _d, mode in _mounts(services["agents"])}
+    # SIGTERM lets the current turn finish: the grace period outlasts one stage call.
+    from agents.rulematch import DEFAULT_MAX_RUN_SECONDS
+
+    grace = re.fullmatch(r"(\d+)s", str(loop.get("stop_grace_period", "")))
+    assert grace and int(grace.group(1)) > DEFAULT_MAX_RUN_SECONDS
     cmd = loop["command"]
     assert cmd[:5] == ["python", "-m", "agents", "match", "--follow"]
     run_all = services["agents"]["command"][-1]

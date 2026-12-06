@@ -13,6 +13,7 @@ import signal
 import sys
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from agent_fakes import T0, trap_event, write_log
@@ -93,9 +94,10 @@ class Env:
         self.source_state = tmp_path / "source_state.json"
         self.playbooks = tmp_path / "playbooks"
         self.playbooks.mkdir()
+        # The shipped example, turned on (it ships off).
         (self.playbooks / "rule_match_high.toml").write_text(
-            (PLAYBOOKS_DIR / "rule_match_high.toml").read_text(encoding="utf-8"),
-            encoding="utf-8")
+            (PLAYBOOKS_DIR / "rule_match_high.toml").read_text(encoding="utf-8")
+            .replace("enabled = false", "enabled = true"), encoding="utf-8")
         self.rules = _rules()
         self.clock = Clock()
 
@@ -259,26 +261,135 @@ def test_a_restart_does_not_repeat_an_action(env):
     assert len(matchloop.read_notes(env.state)) == 2
 
 
-def test_a_stop_between_applying_and_the_ledger_reapplies_to_the_same_state(env, monkeypatch):
+def _snapshots(env) -> list:
+    return sorted((env.state / "source-state-snapshots").glob("*.json"))
+
+
+def test_nothing_is_applied_while_the_ledger_cannot_be_written(env, monkeypatch):
     loop = env.loop()
     _append(env.log, _event())
     real = matchloop._write
 
     def fail_ledger(path, payload):
         if path.name == matchloop.LEDGER_FILE:
-            raise OSError("stopped")
+            raise OSError("disk full")
         real(path, payload)
 
     monkeypatch.setattr(matchloop, "_write", fail_ledger)
-    loop.turn()
-    first = env.entry()
-    assert first.tarpit_ms == 2000
-    assert matchloop.read_heartbeat(env.state, env.clock.now())["consecutive_failures"] == 1
+    for _ in range(3):
+        loop.turn()
+    # No re-apply and no new snapshot each turn: nothing at all until the ledger is written.
+    assert env.entry() is None and _snapshots(env) == []
+    hb = matchloop.read_heartbeat(env.state, env.clock.now())
+    assert hb["consecutive_failures"] == 3 and hb["last_error"] == "ledger_not_written"
+    assert loop._wait_for() > loop.settings.follow_interval_s       # backing off
     monkeypatch.setattr(matchloop, "_write", real)
     loop.turn()
-    again = env.entry()
-    assert (again.tarpit_ms, again.tags, again.reasons) == (first.tarpit_ms, first.tags,
-                                                            first.reasons)
+    loop.turn()
+    assert env.entry().tarpit_ms == 2000 and len(_snapshots(env)) == 1
+
+
+def _book(env, name="capped", cap=2, cooldown=60, extra="") -> None:
+    (env.playbooks / "rule_match_high.toml").unlink(missing_ok=True)
+    (env.playbooks / f"{name}.toml").write_text(
+        f'name = "{name}"\nmax_runs_per_day = {cap}\ncooldown_minutes = {cooldown}\n{extra}'
+        '[when]\nrule_level_at_least = "high"\n[[steps]]\naction = "tarpit"\n',
+        encoding="utf-8")
+
+
+def _many_rules(n: int) -> sigmamatch.SigmaRules:
+    return _rules(*[{"title": f"Redis dir {i}", "level": "high",
+                     "id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"winnie-test-many-{i}")),
+                     "logsource": {"product": "redis"},
+                     "detection": {"keywords": ["CONFIG SET dir"], "condition": "keywords"}}
+                    for i in range(n)])
+
+
+def test_one_source_tripping_many_rules_runs_a_playbook_once(env):
+    _book(env, cap=2)
+    env.rules = _many_rules(4)                       # five high rules meet one event
+    loop = env.loop()
+    _append(env.log, _event())
+    loop.turn()
+    assert len(matchloop.read_notes(env.state)) == 1
+    ledger = matchloop.read_ledger(env.state, env.clock.now())
+    assert ledger["counts"] == {"capped": 1}
+    assert list(ledger["applied"]) == [f"{IP}|capped"]
+    # The cap still has room for another source.
+    _append(env.log, _event(ip=OTHER, task="o1"))
+    loop.turn()
+    assert env.entry(OTHER) is not None
+
+
+def test_the_daily_cap_and_cooldown_count_the_hourly_runs(env):
+    _book(env, cap=3)
+    env.state.mkdir(parents=True)
+    today = env.clock.now().date().isoformat()
+    recent = (env.clock.now() - datetime.timedelta(minutes=10)).isoformat()
+    (env.state / "respond_state.json").write_text(json.dumps(
+        {"day": today, "counts": {"capped": 2}, "cooldowns": {f"capped|{OTHER}": recent}}))
+    loop = env.loop()
+    _append(env.log, _event(ip=OTHER, task="o1"))    # in the hourly run's cooldown
+    loop.turn()
+    assert env.entry(OTHER) is None
+    _append(env.log, _event())                       # 2 + 1 = the cap of 3
+    loop.turn()
+    assert env.entry() is not None
+    _append(env.log, _event(ip="198.51.100.55", task="t5"))
+    loop.turn()
+    assert env.entry("198.51.100.55") is None
+    assert matchloop.read_heartbeat(env.state, env.clock.now())["refused_total"] == 2
+
+
+def test_one_source_takes_only_a_share_of_the_cap(env):
+    _book(env, cap=20, cooldown=0)                   # share: 2 runs a day
+    loop = env.loop(LoopSettings(loop_action_ttl_hours=1))
+    for i in range(3):
+        _append(env.log, _event(minutes=i))
+        loop.turn()
+        env.clock.t += 2 * 3600
+    assert len(matchloop.read_notes(env.state)) == 2
+    assert matchloop.read_ledger(env.state, env.clock.now())["by_source"] == {f"capped|{IP}": 2}
+    assert matchloop.source_share(SimpleNamespace(max_runs_per_day=200)) == 20
+
+
+def test_a_clock_step_backwards_skips_no_match(env):
+    loop = env.loop()
+    _append(env.log, _event())
+    loop.turn()
+    env.clock.start -= datetime.timedelta(hours=3)   # the wall clock steps back
+    _append(env.log, _event(ip=OTHER, task="o1"))
+    loop.turn()
+    assert env.entry(OTHER) is not None
+    assert matchloop.read_ledger(env.state, env.clock.now())["checkpoint"] == {"seq": 2}
+
+
+def test_the_store_counter_never_goes_back_after_pruning(env):
+    _append(env.log, _event(), _event(ip=OTHER, task="o1"))
+    rulematch.run(RulesSettings(enabled=True), env.state, env.log, rules=env.rules, now=NOW)
+    store = rulematch.MatchStore(rulematch.store_path(env.state))
+    store.prune(float("inf"))                        # every row goes
+    reader = rulematch.MatchReader(rulematch.store_path(env.state))
+    assert reader.last_seq() == 2 and reader.after_seq(0, 10) == []
+    _append(env.log, _event(ip="198.51.100.55", task="t5"))
+    rulematch.run(RulesSettings(enabled=True), env.state, env.log, rules=env.rules, now=NOW)
+    assert [r["seq"] for r in reader.after_seq(2, 10)] == [3]
+
+
+def test_a_store_made_before_the_counter_gets_it(env):
+    import sqlite3
+
+    env.state.mkdir(parents=True)
+    path = rulematch.store_path(env.state)
+    con = sqlite3.connect(path)
+    con.executescript(rulematch._SCHEMA.replace(", seq INTEGER", "")
+                      .replace("CREATE TABLE IF NOT EXISTS meta", "CREATE TABLE IF NOT EXISTS m0"))
+    con.close()
+    _append(env.log, _event())
+    out = rulematch.run(RulesSettings(enabled=True), env.state, env.log, rules=env.rules,
+                        now=NOW)
+    assert out["stored"] == 1
+    assert [r["seq"] for r in rulematch.MatchReader(path).after_seq(0, 10)] == [1]
 
 
 def test_work_per_turn_is_bounded(env):
@@ -366,12 +477,32 @@ def test_run_all_waits_a_bounded_time_then_skips_matching(env):
     assert 3.0 <= clock.t <= 3.3
 
 
-def test_run_all_with_the_loop_holding_the_stage(env, tmp_path, caplog):
+def _heartbeat(state_dir: Path, **kw) -> None:
+    """A heartbeat as a loop running now would write (real time: run-all reads it so)."""
+    now = datetime.datetime.now(UTC)
+    hb = {"version": 1, "pid": 1, "started_at": now.isoformat(), "state": "running",
+          "last_turn_at": now.isoformat(), "turns": 3, "consecutive_failures": 0,
+          "failure_alarm": False, "stale_after_s": 300.0, **kw}
+    state_dir.mkdir(parents=True, exist_ok=True)
+    (state_dir / matchloop.HEARTBEAT_FILE).write_text(json.dumps(hb))
+
+
+@pytest.mark.parametrize("loop_state", ["healthy", "stale", "failing", "stopped", "none"])
+def test_run_all_with_the_loop_holding_the_stage(loop_state, tmp_path, caplog):
+    """While a healthy loop holds the stage, triage still waits at the stage's cursor, so no
+    record is written without its matches; a stale, failing or stopped loop (or none) must
+    not stall triage, which then reads on and says so."""
     from agents import __main__ as cli
 
+    env = Env(tmp_path / loop_state)
+    old = (datetime.datetime.now(UTC) - datetime.timedelta(hours=2)).isoformat()
+    beats = {"healthy": {}, "stale": {"last_turn_at": old},
+             "failing": {"state": "failing", "failure_alarm": True, "consecutive_failures": 6},
+             "stopped": {"state": "stopped"}}
+    if loop_state in beats:
+        _heartbeat(env.state, **beats[loop_state])
     cfg = tmp_path / "config.ini"
-    cfg.write_text(f"[honeypot]\nlog_file = {env.log}\n[rules]\nenabled = true\n"
-                   "stage_lock_wait_s = 0\n[respond]\nenabled = false\n")
+    cfg.write_text("[rules]\nenabled = true\nstage_lock_wait_s = 0\n[respond]\nenabled = false\n")
     _append(env.log, _event())
     args = ["run-all", "--config", str(cfg), "--log", str(env.log), "--no-llm",
             "--reports-dir", str(env.reports), "--state-dir", str(env.state),
@@ -379,18 +510,19 @@ def test_run_all_with_the_loop_holding_the_stage(env, tmp_path, caplog):
     with rulematch.stage_lock(env.state):
         out = cli._run(args)
     assert out["rules"]["status"] == "busy" and "error" not in out["rules"]
-    # As for a failed stage: triage reads on (nothing held back) and says so.
     assert "error" not in out["triage"]
-    assert not out["triage"].get("held_bytes")
-    assert "stage was busy" in caplog.text
-    assert not rulematch.store_path(env.state).exists()       # nothing was matched
-    # With the stage free, the same run runs the stage (no rule source is on here).
-    env2 = Env(tmp_path / "free")
-    _append(env2.log, _event())
-    args2 = [a.replace(str(env.log), str(env2.log)).replace(str(env.state), str(env2.state))
-             .replace(str(env.reports), str(env2.reports)) for a in args]
-    free = cli._run(args2)["rules"]
-    assert free.get("status") != "busy" and free["lines"] == 1
+    held = out["triage"].get("held_bytes") or 0
+    if loop_state == "healthy":
+        assert held == env.log.stat().st_size            # waits at the (unmoved) cursor
+        assert "no healthy match loop" not in caplog.text
+    else:
+        assert held == 0
+        assert "no healthy match loop" in caplog.text
+
+
+def test_the_stage_wait_outlasts_one_stage_call():
+    s = RulesSettings()
+    assert s.stage_lock_wait_s > s.max_run_seconds
 
 
 # ---- the outer loop ----------------------------------------------------------------------------

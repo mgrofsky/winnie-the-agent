@@ -502,8 +502,12 @@ authentication only and are never rendered into a prompt.
     playbook's steps keep their fixed tiers: local steps run on their own, enforce steps
     wait for a person. A playbook whose enforce step rests only on rule, behaviour or
     indicator matches is refused at load. The request names the rule's labels (title,
-    author, level, ATT&CK ids), never its text. A match whose matching did not finish meets
-    no trigger.
+    author, level, ATT&CK ids), never its text; the console marks the title and author as
+    what the rule source says and shows them as text only. A match whose matching did not
+    finish meets no trigger.
+  - *A rule's level is the rule's own claim.* A third-party rule can match everything and
+    declare itself critical. The shipped level-triggered playbook (`rule_match_high`) ships
+    off, and a level trigger should name the rule sources it trusts (`rule_sources`).
   - *The match loop applies local steps only.* `python -m agents match --follow` (the
     optional `match-loop` compose service) runs the match stage as lines arrive and, for a
     match that meets a playbook's rule trigger, applies that playbook's local steps to the
@@ -514,8 +518,10 @@ authentication only and are never rendered into a prompt.
     secret. The response engine's gates hold: no non-global or `never_act_on` source, no
     action while the last response run suspected a proxy, none for a SIP source (whose
     address may come over UDP and is checked only by triage), nothing while `[respond]` is
-    off, and one (source, rule, playbook) at most once per `[rules]
-    loop_action_ttl_hours`. Its heartbeat, notes and
+    off. One playbook runs once per source per `[rules] loop_action_ttl_hours` (or its
+    cooldown, if longer) however many rules the source trips, respects the cooldown of the
+    hourly run's runs, shares one daily cap with them, and gives one source at most a tenth
+    of it. Its heartbeat, notes and
     ledger hold rule ids, source ids and counts, never rule text. It takes its own instance
     lock and the stage lock, never the run lock; every writer of the per-source state and
     the honeytoken registry holds that file's lock, so the loop and the hourly run never

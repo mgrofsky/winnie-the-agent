@@ -34,12 +34,15 @@ How it is built:
   the stage never runs twice at once; when another process holds it the turn is skipped,
   not failed.
 - Checkpointed and idempotent: the stage keeps its own cursor; the loop keeps a checkpoint
-  in the store's insertion order (``added``, row key) and a ledger of what it applied per
-  (source, rule, playbook), each entry expiring after ``loop_action_ttl_hours``. Write
-  order: stage (store, then cursor), per-source state, ledger with checkpoint, notes,
-  heartbeat. A stop before the ledger is saved reads the same matches again and applies the
-  same steps again, which leaves the same per-source state (the expiry counts from the
-  later time); a repeat match is a no-op.
+  on the store's insertion counter (``seq``, never a clock time) and a ledger of what it
+  applied per (source, playbook), each entry expiring after ``loop_action_ttl_hours`` or
+  the playbook's cooldown, whichever is longer. Before a playbook runs the loop also checks
+  the response engine's cooldown for the source, one daily cap over its own and the
+  engine's runs, and the source's share of that cap (``SOURCE_SHARE``). Write order: stage
+  (store, then cursor), ledger with checkpoint, per-source state, notes, heartbeat. A
+  ledger that cannot be written fails the turn before anything is applied (so a broken
+  ledger never re-applies and snapshots each turn); a stop after it loses that turn's local
+  steps, which the hourly run applies with the record.
 - Bounded work per turn: the stage's own bounds, at most ``loop_max_matches_per_turn``
   matches read and ``loop_max_actions_per_turn`` playbooks applied; the rest waits for the
   next turn, which comes at the poll floor.
@@ -63,6 +66,7 @@ import dataclasses
 import datetime
 import fcntl
 import logging
+import math
 import os
 import signal
 import threading
@@ -82,7 +86,9 @@ HEARTBEAT_FILE = "matchloop_heartbeat.json"
 LEDGER_FILE = "matchloop_actions.json"
 NOTES_FILE = "matchloop_notes.json"
 HEARTBEAT_VERSION = 1
-LEDGER_VERSION = 1
+LEDGER_VERSION = 2            # 2: checkpoint on the store's insertion counter
+# The most of a playbook's daily cap one source may take from the loop.
+SOURCE_SHARE = 0.1
 NOTES_VERSION = 1
 MAX_HEARTBEAT_FILE = 64 * 1024
 MAX_LEDGER_FILE = 16 * 1024 * 1024
@@ -196,6 +202,51 @@ def instance_lock(state_dir):
         os.close(fd)
 
 
+def source_share(pb) -> int:
+    """Runs of one playbook the loop gives one source in a day: a share of the cap."""
+    return max(1, math.ceil(pb.max_runs_per_day * SOURCE_SHARE))
+
+
+def read_ledger(state_dir, now: datetime.datetime) -> dict:
+    """The loop's ledger: checkpoint (``{"seq": n}`` or None), once-only entries by
+    ``source|playbook`` that have not expired, and today's runs per playbook and per
+    ``playbook|source``. A missing, linked, oversized or malformed file reads as empty, as
+    does one of an older version. Never raises."""
+    raw, note = rulematch._read_private_json(Path(state_dir) / LEDGER_FILE, MAX_LEDGER_FILE)
+    if note:
+        log.warning("match loop: %s", note)
+    today = now.date().isoformat()
+    ledger: dict = {"version": LEDGER_VERSION, "checkpoint": None, "applied": {},
+                    "day": today, "counts": {}, "by_source": {}}
+    if not isinstance(raw, dict) or raw.get("version") != LEDGER_VERSION:
+        return ledger
+    cp = raw.get("checkpoint")
+    if isinstance(cp, dict) and isinstance(cp.get("seq"), int) and \
+            not isinstance(cp["seq"], bool) and cp["seq"] >= 0:
+        ledger["checkpoint"] = {"seq": cp["seq"]}
+    applied = raw.get("applied") if isinstance(raw.get("applied"), dict) else {}
+    ledger["applied"] = {k: v for k, v in applied.items()
+                         if isinstance(k, str) and len(k) <= 200 and (_parse(v) or now) > now}
+    if raw.get("day") == today:
+        ledger["counts"] = _tally(raw.get("counts"))
+        ledger["by_source"] = _tally(raw.get("by_source"))
+    return ledger
+
+
+def _tally(value) -> dict[str, int]:
+    """A {name: count} map read back; anything else is empty."""
+    if not isinstance(value, dict):
+        return {}
+    return {k: v for k, v in value.items()
+            if isinstance(k, str) and isinstance(v, int) and not isinstance(v, bool) and v >= 0}
+
+
+def loop_runs_today(state_dir, now: datetime.datetime) -> dict[str, int]:
+    """The loop's runs per playbook today, which the hourly run adds to its own when it
+    checks a playbook's daily cap. Never raises."""
+    return read_ledger(state_dir, now)["counts"]
+
+
 def read_notes(state_dir) -> list[dict]:
     """The loop's notes for the hourly run, oldest first. A missing, linked, oversized or
     malformed file reads as none. Never raises."""
@@ -296,6 +347,10 @@ class _TurnFailed(Exception):
     """A turn whose stage returned an error; the message is a fixed text."""
 
 
+class _LedgerFailed(Exception):
+    """The ledger could not be written; nothing was applied."""
+
+
 class MatchLoop:
     """One loop over one state directory. ``clock`` (seconds, monotonic), ``now`` (aware
     datetime) and ``sleep`` are injected so a test drives time; ``stage`` replaces
@@ -333,6 +388,7 @@ class MatchLoop:
         self._playbooks: list = []
         self._loaded_at: Optional[float] = None
         self.more = False           # the last turn left work for the next one
+        self._start_seq: Optional[int] = None   # the store's counter when the loop began
         self.started_at = self.now()
         self.hb: dict = {"version": HEARTBEAT_VERSION, "pid": os.getpid(),
                          "started_at": _iso(self.started_at), "state": "starting",
@@ -429,6 +485,12 @@ class MatchLoop:
         worked = False
         try:
             with rulematch.stage_lock(self.state_dir, 0.0):
+                if self._start_seq is None:
+                    # Before this process's first stage call: what is stored by then
+                    # belongs to the hourly run (used only when the ledger has no
+                    # checkpoint yet).
+                    self._start_seq = rulematch.MatchReader(
+                        rulematch.store_path(self.state_dir)).last_seq()
                 rules = self._rules_now(now)
                 stage = (self._stage or rulematch.run)(self.rules_settings, self.state_dir,
                                                        self.log_path, rules=rules, now=now)
@@ -452,8 +514,8 @@ class MatchLoop:
         except Exception as exc:  # noqa: BLE001 - the type only; a message may quote a rule
             self.hb["failed_turns"] += 1
             self.hb["consecutive_failures"] += 1
-            self.hb["last_error"] = type(exc).__name__ if not isinstance(exc, _TurnFailed) \
-                else "stage_error"
+            self.hb["last_error"] = "stage_error" if isinstance(exc, _TurnFailed) else \
+                "ledger_not_written" if isinstance(exc, _LedgerFailed) else type(exc).__name__
             alarm = self.hb["consecutive_failures"] >= self.settings.loop_failure_alarm
             self.hb.update(state="failing", failure_alarm=alarm)
             self.more = False
@@ -474,39 +536,38 @@ class MatchLoop:
     # ---- deciding and applying ----
 
     def _load_ledger(self, now: datetime.datetime) -> dict:
-        raw, note = rulematch._read_private_json(self.state_dir / LEDGER_FILE, MAX_LEDGER_FILE)
-        if note:
-            log.warning("match loop: %s", note)
-        ledger = {"version": LEDGER_VERSION, "checkpoint": None, "applied": {}, "day": "",
-                  "counts": {}}
-        if isinstance(raw, dict) and raw.get("version") == LEDGER_VERSION:
-            cp = raw.get("checkpoint")
-            if isinstance(cp, dict) and isinstance(cp.get("added"), (int, float)) and \
-                    isinstance(cp.get("key"), str) and len(cp["key"]) <= 64:
-                ledger["checkpoint"] = {"added": float(cp["added"]), "key": cp["key"]}
-            applied = raw.get("applied") if isinstance(raw.get("applied"), dict) else {}
-            ledger["applied"] = {k: v for k, v in applied.items()
-                                 if isinstance(k, str) and len(k) <= 200
-                                 and (_parse(v) or now) > now}
-            if raw.get("day") == now.date().isoformat() and isinstance(raw.get("counts"), dict):
-                ledger["counts"] = {k: v for k, v in raw["counts"].items()
-                                    if isinstance(k, str) and isinstance(v, int) and v >= 0}
-        ledger["day"] = now.date().isoformat()
+        ledger = read_ledger(self.state_dir, now)
         if ledger["checkpoint"] is None:
             # The first turn: matches stored before the loop first ran belong to records the
             # hourly run handles.
-            ledger["checkpoint"] = {"added": self.started_at.timestamp(), "key": ""}
+            ledger["checkpoint"] = {"seq": self._start_seq or 0}
         return ledger
 
-    def _proxy_suspected(self, now: datetime.datetime) -> bool:
-        from agents.respond import EngineState
-
-        proxy = EngineState(self.state_dir).proxy
+    def _proxy_suspected(self, engine, now: datetime.datetime) -> bool:
+        proxy = engine.proxy
         if not proxy:
             return False
         at = _parse(proxy.get("at"))
         return at is None or now - at < datetime.timedelta(
             hours=self.respond_settings.lookback_hours)
+
+    @staticmethod
+    def _limit(pb, source: str, ledger: dict, engine, now: datetime.datetime) -> Optional[str]:
+        """Why this playbook may not run for this source now, or None: the once-only entry,
+        the playbook's cooldown (the hourly run's last run for the source), the daily cap
+        (the loop's and the hourly run's runs together) and one source's share of it."""
+        if f"{source}|{pb.name}" in ledger["applied"]:
+            return "repeat"
+        last = _parse(engine.cooldowns.get(f"{pb.name}|{source}"))
+        if last is not None and now - last < datetime.timedelta(minutes=pb.cooldown_minutes):
+            return "cooldown"
+        engine_runs = engine.counts.get(pb.name, 0) if engine.day == now.date().isoformat() \
+            else 0
+        if engine_runs + ledger["counts"].get(pb.name, 0) >= pb.max_runs_per_day:
+            return "daily cap"
+        if ledger["by_source"].get(f"{pb.name}|{source}", 0) >= source_share(pb):
+            return "source share"
+        return None
 
     def _gate(self, match: dict) -> Optional[str]:
         """Why no local step may touch this match's source, or None."""
@@ -523,14 +584,15 @@ class MatchLoop:
     def _act(self, now: datetime.datetime, last: dict) -> dict:
         from agents.budget import ip_key
         from agents.playbooks import loop_decidable, scope_and_rules_met, tier_of
+        from agents.respond import EngineState
 
         s = self.settings
         ledger = self._load_ledger(now)
         cp = ledger["checkpoint"]
         reader = rulematch.MatchReader(rulematch.store_path(self.state_dir))
-        rows = reader.added_after(cp["added"], cp["key"], s.loop_max_matches_per_turn)
-        proxy = self._proxy_suspected(now) if rows else False
-        until = _iso(now + datetime.timedelta(hours=s.loop_action_ttl_hours))
+        rows = reader.after_seq(cp["seq"], s.loop_max_matches_per_turn)
+        engine = EngineState(self.state_dir)
+        proxy = self._proxy_suspected(engine, now) if rows else False
         ops: list = []                # (step, source holder, playbook)
         notes: list = []
         applied_now = 0
@@ -539,7 +601,7 @@ class MatchLoop:
             if applied_now >= s.loop_max_actions_per_turn:
                 more = True
                 break
-            cp = {"added": row["added"], "key": row["key"]}
+            cp = {"seq": row["seq"]}
             if row.get("kind") not in ("event", "correlation"):
                 continue
             last["matches"] += 1
@@ -556,20 +618,21 @@ class MatchLoop:
                 continue
             source = ip_key(str(row["src_ip"]))
             for pb in selected:
-                key = f"{source}|{row['source_id']}/{row['rule_id']}|{pb.name}"
-                if key in ledger["applied"]:
-                    last["repeats"] += 1
-                    continue
-                if ledger["counts"].get(pb.name, 0) >= pb.max_runs_per_day:
-                    last["refused"] += 1
+                why = self._limit(pb, source, ledger, engine, now)
+                if why is not None:
+                    last["repeats" if why == "repeat" else "refused"] += 1
                     continue
                 steps = [st for st in pb.steps if tier_of(st) == "local"
                          and loop_decidable(st.only_if)
                          and (st.only_if is None or scope_and_rules_met(
                              st.only_if, row.get("protocol", ""), [row]))
                          and not (st.action == "plant_token" and not self.seed)]
-                ledger["applied"][key] = until
+                hours = max(s.loop_action_ttl_hours, pb.cooldown_minutes / 60)
+                ledger["applied"][f"{source}|{pb.name}"] = _iso(
+                    now + datetime.timedelta(hours=hours))
                 ledger["counts"][pb.name] = ledger["counts"].get(pb.name, 0) + 1
+                share = f"{pb.name}|{source}"
+                ledger["by_source"][share] = ledger["by_source"].get(share, 0) + 1
                 applied_now += 1
                 if not steps:
                     continue
@@ -580,13 +643,20 @@ class MatchLoop:
                               "rules": [{"source_id": row["source_id"],
                                          "rule_id": row["rule_id"], "kind": row["kind"]}],
                               "steps": [st.action for st in steps]})
-        if ops:
-            self._apply(ops, now)
         ledger["checkpoint"] = cp
         if len(ledger["applied"]) > MAX_LEDGER_ENTRIES:
             ledger["applied"] = dict(sorted(ledger["applied"].items(),
                                             key=lambda kv: kv[1])[-MAX_LEDGER_ENTRIES:])
-        _write(self.state_dir / LEDGER_FILE, ledger)
+        # The ledger first: when it cannot be written nothing is applied (the turn fails
+        # and backs off), so a broken ledger never re-applies and snapshots every turn. A
+        # stop after it and before the update loses this turn's local steps; the hourly run
+        # applies them with the record.
+        try:
+            _write(self.state_dir / LEDGER_FILE, ledger)
+        except OSError:
+            raise _LedgerFailed("the match loop ledger was not written") from None
+        if ops:
+            self._apply(ops, now)
         if notes:
             self._save_notes(notes, now)
         return {"more": more}

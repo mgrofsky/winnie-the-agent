@@ -596,19 +596,28 @@ rotation needs triage's cursor at the end of the log, it also waits for matching
 The match loop (`agents/matchloop.py`, `python -m agents match --follow`) runs the same
 stage in its own long-running process. Each turn holds the stage lock
 (`<state dir>/rulematch.lock`, also taken by `run-all` and `rules match` around the stage),
-calls `rulematch.run`, then reads the rows stored since its checkpoint (the store's
-`added` time and row key, `MatchReader.added_after`) and decides each against the enabled
-playbooks with a rule trigger that `playbooks.loop_decidable` accepts. The local steps it
-applies go through `respond._apply_local` in one `source_state.update`, which holds
+calls `rulematch.run`, then reads the rows stored since its checkpoint and decides each
+against the enabled playbooks with a rule trigger that `playbooks.loop_decidable` accepts.
+The checkpoint is the store's insertion counter (`seq` on each row, from a counter in the
+store's `meta` table that pruning never lowers; `MatchReader.after_seq`), not a clock
+time, so a clock step cannot skip a row. A playbook runs once per (source, playbook) entry
+in the ledger; before it runs, the loop checks the response engine's cooldown for that
+source and a daily cap over its own and the engine's runs (`respond_state.json`), and one
+source's share of it. The engine adds the loop's runs of the day
+(`matchloop.loop_runs_today`) to its own when it checks the cap, and does not count again a
+run the loop noted for that source today. The local steps the loop applies go through
+`respond._apply_local` in one `source_state.update`, which holds
 `<state dir>/source_state.lock` from read to replace, as the response run's update does.
-Write order per turn: stage (store, correlation state, queue, cursor), per-source state,
-ledger and checkpoint (`matchloop_actions.json`), notes for the hourly run
+Write order per turn: stage (store, correlation state, queue, cursor), ledger and
+checkpoint (`matchloop_actions.json`), per-source state, notes for the hourly run
 (`matchloop_notes.json`), heartbeat (`matchloop_heartbeat.json`), all mode 0600 and
-written by rename. A stop before the ledger is saved applies the same steps again at the
-next turn, which leaves the same per-source state. Lock order is the run lock, then the
-stage lock, then the per-source state lock; the loop never takes the run lock.
-`run-all` waits `[rules] stage_lock_wait_s` for the stage lock and otherwise skips the stage
-(`"status": "busy"`); as for a failed stage, triage is then not held.
+written by rename. A ledger that cannot be written fails the turn before anything is
+applied; a stop after it loses that turn's local steps, which the hourly run applies with
+the record. Lock order is the run lock, then the stage lock, then the per-source state
+lock; the loop never takes the run lock. `run-all` waits `[rules] stage_lock_wait_s` for
+the stage lock and otherwise skips the stage (`"status": "busy"`). Triage then still reads
+only up to `rulematch.triage_bound` (the loop writes the store before the cursor), unless
+the loop's heartbeat is stale, stopped or failing, when it reads on with a warning.
 
 Correlation rules (`event_count`, `value_count`, `temporal`, `temporal_ordered`) are
 evaluated by Winnie's own code over state per source (an IPv4 address, an IPv4-mapped

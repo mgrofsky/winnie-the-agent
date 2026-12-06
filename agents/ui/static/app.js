@@ -1462,11 +1462,14 @@
   function ruleEvidence(evidence) {
     const rows = arr(obj(evidence).rule_matches).map(obj).slice(0, 10);
     if (!rows.length) return null;
+    // Title, author and level come from a third-party rule file: shown as what the rule
+    // source says, as text only.
     return el("div", null, el("div", { cls: "label", text: "Rule matches" }),
       el("ul", "plain-list", rows.map((m) => el("li", null,
-        el("span", { text: str(m.title) }),
+        el("span", { cls: "muted rule-says", text: "rule source says: " }),
+        el("span", { cls: "rule-title", text: str(m.title) }),
         m.level ? el("span", { cls: "muted", text: " (" + str(m.level) + ")" }) : null,
-        m.author ? el("span", { cls: "muted", text: " by " + str(m.author) }) : null,
+        m.author ? el("span", { cls: "muted rule-author", text: " by " + str(m.author) }) : null,
         arr(m.techniques).length ? el("span", { cls: "mono", text: " " + arr(m.techniques).map(str).join(", ") }) : null,
         el("span", { cls: "muted mono", text: " " + str(m.source_id) + "/" + str(m.rule_id) })))));
   }
