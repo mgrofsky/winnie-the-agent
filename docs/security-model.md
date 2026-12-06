@@ -507,7 +507,7 @@ authentication only and are never rendered into a prompt.
     mount, and a new line's decoded command and request body, each capped in length and
     timed out on its own. Both the rules and what they scan are untrusted.
     - Rules are data: each file is compiled on its own with includes disabled, and a file
-      with an include line is refused. Only modules that read the scanned bytes and nothing
+      with an include statement is refused. Only modules that read the scanned bytes and nothing
       else are allowed (`pe`, `elf`, `macho`, `dotnet`, `dex`, `lnk`, `hash`, `math`,
       `string`). A rule using any other module, such as `console` (output), `time` (the
       clock), `cuckoo` or `vt` (outside reports), is left out, and a file whose compiled
@@ -521,8 +521,12 @@ authentication only and are never rendered into a prompt.
       link, only when it is a regular file, reads at most `yara_max_scan_bytes`, and checks
       the bytes against the SHA-256 they are filed under. Nothing is executed, unpacked or
       written out; yara-x reads the bytes from memory.
-    - Scans: a timeout per scan (a scan cut short is stored as `incomplete`, never
-      dropped), a count of files per call, and the call's own wall-clock bound. Pattern
+    - Scans: a timeout per scan (a scan cut short, or a file that could not be read, is
+      stored as `incomplete`, never dropped), a count of files per call, a time budget per
+      call for files and another for event text, a source set aside for the call after
+      repeated timeouts, and the call's own wall-clock bound, so hostile rules cannot hold
+      triage for long. Event text is best effort: past its budget it is not scanned, and
+      that is counted. Pattern
       matches are tracked only where a condition needs them, and then at most
       `yara_max_matches_per_pattern` per pattern: a file built to repeat patterns at every
       offset (over 2 GB of match records unbounded) costs a few megabytes.

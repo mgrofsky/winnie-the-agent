@@ -5,8 +5,8 @@ Rules and captured files are both hostile input:
 
 - Loading: the files of every ``yara`` rule source that is on and not stale
   (``feeds.rule_sources`` and ``feeds.rule_files``). Each file is compiled on its own by
-  yara-x, in its own namespace, with includes disabled; a file with an ``include`` line is
-  left out. Modules: only those that read nothing but the scanned bytes are allowed
+  yara-x, in its own namespace, with includes disabled; a file with an ``include``
+  statement is left out, and a rule whose name a match cannot carry is left out. Modules: only those that read nothing but the scanned bytes are allowed
   (``ALLOWED_MODULES``); a rule that uses any other module (``console``, ``cuckoo``, ``vt``,
   ``time``, ``zip``, ``crx`` and any this version does not know) is left out and the rest
   of its file loads, and a file whose compiled rules still import another module is left
@@ -20,7 +20,9 @@ Rules and captured files are both hostile input:
   is opened without following a link, only when it is a regular file, read up to
   ``max_scan_bytes``, checked to hash to the SHA-256 it is filed under, and passed to the
   scanner as bytes. Nothing is executed or unpacked. Each scan has a timeout
-  (``scan_timeout_s``); a scan cut short is recorded as ``incomplete``.
+  (``scan_timeout_s``); a scan cut short, or a file that could not be read, is recorded as
+  ``incomplete``. Per run, files and event text each have a time budget, and a source
+  whose scans keep timing out is set aside for the rest of the run.
 - What is kept: a ``sigmamatch.RuleMatch`` of format ``yara``: the source id, the rule's
   name as its id, the title, author, level and ATT&CK technique ids its metadata gives
   (validated and bounded), the file's SHA-256 and when and from where it was captured. No
@@ -57,7 +59,13 @@ FORMAT = sigmamatch.YARA_FORMAT
 ALLOWED_MODULES = frozenset({"pe", "elf", "macho", "dotnet", "dex", "lnk", "hash", "math",
                              "string"})
 IMPORT_RE = re.compile(r'\bimport\s*"([^"\n]{0,128})"')
-INCLUDE_RE = re.compile(r'(?m)^\s*include\s*"')
+# A rule name a match can carry as its id (sigmamatch.YARA_RULE_ID_RE); the compiler leaves
+# out any other rule.
+RULE_NAME_RE = r"^[A-Za-z_][A-Za-z0-9_]{0,127}$"
+# yara-x error types (codes as a fallback) that have their own left-out reason.
+INCLUDE_ERRORS = {"IncludeNotAllowed", "E044"}
+UNUSED_STRING_ERRORS = {"UnusedPattern", "E022"}
+RULE_NAME_ERRORS = {"InvalidRuleName", "E039"}
 QUARANTINE_NAME_RE = re.compile(r"[0-9a-f]{32}\.bin")
 SIDECAR_SUFFIX = ".json"
 MAX_SIDECAR_BYTES = 4096
@@ -79,11 +87,13 @@ INCLUDE = "include refused"
 REFUSED_MODULE = "module refused"
 FILE_ERROR = "file does not compile"
 RULE_ERROR = "rule does not compile"
+UNUSED_STRING = "unused string"
+RULE_NAME = "rule name not allowed"
 OVER_SOURCE_CAP = sigmamatch.OVER_SOURCE_CAP
 OVER_TOTAL_CAP = sigmamatch.OVER_TOTAL_CAP
 NO_ENGINE = "yara-x not installed"
 REASONS = (FILE_TOO_LARGE, NOT_UTF8, INCLUDE, REFUSED_MODULE, FILE_ERROR, RULE_ERROR,
-           OVER_SOURCE_CAP, OVER_TOTAL_CAP, NO_ENGINE)
+           UNUSED_STRING, RULE_NAME, OVER_SOURCE_CAP, OVER_TOTAL_CAP, NO_ENGINE)
 
 # How a captured file's scan ended.
 COMPLETE = "complete"
@@ -91,6 +101,12 @@ INCOMPLETE = "incomplete"          # a timeout or engine error cut it short
 UNREADABLE = "unreadable"          # not a regular file, a link, too large, or gone
 MISMATCH = "mismatch"              # its bytes do not hash to the SHA-256 it is filed under
 SCAN_STATUSES = (COMPLETE, INCOMPLETE, UNREADABLE, MISMATCH)
+
+# What ``FileStage.for_event`` says of a line naming a captured file.
+READY = "ready"                    # the line may count as done
+NO_ROOM = "no room"                # its file needs a scan this run has no room for
+WAIT = "wait"                      # its file is not in the quarantine yet: the line waits
+SIDECAR_READS_MAX = 4              # sidecar reads in one run (a file named but not found)
 
 
 @dataclass(frozen=True)
@@ -106,10 +122,26 @@ class Limits:
     max_matches_per_pattern: int = 1_000         # bounds the engine's match memory
     max_sidecars: int = 20_000                   # quarantine sidecars read in one run
     # Event text: a normalized event's decoded command and HTTP request body are scanned
-    # too, each up to max_event_chars, with a timeout of its own.
+    # too, each up to max_event_chars, with a timeout of its own (whole seconds: the
+    # engine's timeout has no finer step).
     scan_events: bool = True
     max_event_chars: int = 4096
     event_timeout_s: int = 1
+    # Per run: the time YARA may spend on event text (best effort: past it the run's other
+    # events are not scanned as text) and on captured files (past it the files wait for
+    # the next run); a source whose scans time out this often is set aside for the run.
+    text_budget_s: float = 5.0
+    file_budget_s: float = 20.0
+    source_timeouts: int = 2
+    # How long a line naming an upload waits for the file's sidecar to appear.
+    file_wait_s: float = 120.0
+
+
+# Bounds that change only how much one run does, not what a scan can find: not in the set
+# digest.
+RUN_BOUNDS = ("max_files_per_run", "max_sidecars", "compile_time_s", "scan_events",
+              "max_event_chars", "event_timeout_s", "text_budget_s", "file_budget_s",
+              "source_timeouts", "file_wait_s")
 
 
 def engine_version() -> str:
@@ -141,6 +173,9 @@ def imported_modules(text: str) -> set:
 def _compiler(yx, text_modules: set):
     c = yx.Compiler(relaxed_re_syntax=True, includes_enabled=False)
     c.ignore_invalid_rules(True)
+    # A name a match cannot carry is an error, so the rule is left out (and counted) rather
+    # than compiled and its matches dropped.
+    c.allowed_rule_name(RULE_NAME_RE, True)
     for name in sorted(text_modules - ALLOWED_MODULES):
         c.ignore_module(name)
     return c
@@ -164,30 +199,39 @@ def compile_file(yx, namespace: str, text: str) -> _FileResult:
     """One rule file compiled alone: how many rules it gives and what was left out. Never
     raises."""
     out = _FileResult()
-    if INCLUDE_RE.search(text):
-        out.left_out[INCLUDE] += 1
-        return out
     try:
         c = _compiler(yx, imported_modules(text))
         c.new_namespace(namespace)
         c.add_source(text)
         ignored = list(c.ignored_rules())
-        errors = len(c.errors())
+        # Only each error's type (or code): its message quotes rule text.
+        kinds = [{str(e.get("type", "")), str(e.get("code", ""))} for e in c.errors()]
         rules = c.build()
         count = sum(1 for _ in rules)
     except Exception:  # noqa: BLE001 - the type only; messages quote rule text
         out.left_out[FILE_ERROR] += 1
+        return out
+    # An include statement (one in a comment is no statement) leaves the file out.
+    if any(k & INCLUDE_ERRORS for k in kinds):
+        out.left_out[INCLUDE] += 1
         return out
     if not _imports_allowed(rules):
         out.left_out[REFUSED_MODULE] += 1
         return out
     module_reason = getattr(getattr(yx, "IgnoredRuleReason", None), "IgnoredModule", None)
     refused = sum(1 for r in ignored if r.reason == module_reason)
-    failed = max(errors, len(ignored) - refused)
+    failed = max(len(kinds), len(ignored) - refused)
+    unused = min(failed, sum(1 for k in kinds if k & UNUSED_STRING_ERRORS))
+    names = min(failed - unused, sum(1 for k in kinds if k & RULE_NAME_ERRORS))
     if refused:
         out.left_out[REFUSED_MODULE] += refused
+    if unused:
+        out.left_out[UNUSED_STRING] += unused
+    if names:
+        out.left_out[RULE_NAME] += names
+    failed -= unused + names
     if count == 0:
-        if failed or not refused:
+        if failed or not (refused or unused or names):
             out.left_out[FILE_ERROR] += 1
         return out
     if failed:
@@ -329,11 +373,16 @@ class YaraRules:
         self.status = status if status is not None else []
         self.stats: Counter = Counter()
         self._scanners: dict = {}
+        self.clock = time.monotonic
+        # Per run (``begin_run``): timeouts by source, and the sources set aside.
+        self.set_aside: set = set()
+        self._timeouts: Counter = Counter()
+        self._timeouts_max = self.limits.source_timeouts
+        # Whether the last ``scan`` skipped a source (set aside, or past its deadline).
+        self.last_skipped = False
         h = hashlib.sha256()
         # The bounds that change what a scan can find; not the per-run ones.
-        scan_bounds = {k: v for k, v in self.limits.__dict__.items()
-                       if k not in ("max_files_per_run", "max_sidecars", "compile_time_s",
-                                    "scan_events", "max_event_chars", "event_timeout_s")}
+        scan_bounds = {k: v for k, v in self.limits.__dict__.items() if k not in RUN_BOUNDS}
         h.update(json.dumps([engine_version(), sorted(ALLOWED_MODULES),
                              sorted(scan_bounds.items())], default=str).encode())
         for s in self.sources:
@@ -360,29 +409,69 @@ class YaraRules:
             self._scanners[(src.source_id, text)] = sc
         return sc
 
-    def scan(self, data: bytes, text: bool = False) -> tuple[list[sigmamatch.RuleMeta], bool]:
+    def begin_run(self, source_timeouts: Optional[int] = None) -> None:
+        """Start a run: no source set aside; ``source_timeouts`` timeouts set one aside."""
+        self.set_aside = set()
+        self._timeouts = Counter()
+        if source_timeouts is not None:
+            self._timeouts_max = max(1, int(source_timeouts))
+
+    def _timed_out(self, source_id: str) -> None:
+        self._timeouts[source_id] += 1
+        if self._timeouts[source_id] >= self._timeouts_max and source_id not in self.set_aside:
+            self.set_aside.add(source_id)
+            log.warning("rules: YARA source %s set aside for this run: its scans timed out "
+                        "%d times", source_id, self._timeouts[source_id])
+
+    @staticmethod
+    def _key(rule) -> tuple:
+        return (str(getattr(rule, "namespace", "")), str(rule.identifier))
+
+    def _text_matches(self, scanner, data: bytes, matching: list) -> list:
+        """Of the rules matching event text, those that count: one of its strings matched,
+        or it matches the text but not as many zero bytes, so it rests on what the text
+        holds (a rule it references matched a string, a private one included) and not on
+        its size or on nothing (``true``, ``filesize < 100``)."""
+        hit = {self._key(r) for r in matching if any(p.matches for p in r.patterns)}
+        rest = [self._key(r) for r in matching if self._key(r) not in hit]
+        if rest:
+            baseline = {self._key(r) for r in scanner.scan(bytes(len(data))).matching_rules}
+            hit |= {k for k in rest if k not in baseline}
+        return [r for r in matching if self._key(r) in hit]
+
+    def scan(self, data: bytes, text: bool = False, deadline: Optional[float] = None
+             ) -> tuple[list[sigmamatch.RuleMeta], bool]:
         """The rules (as ``RuleMeta``) that match ``data``, at most
-        ``MATCHES_PER_FILE_MAX``, and whether every source's scan finished. With ``text``
-        (an event field, not a file) the scan has ``event_timeout_s``, and a rule counts
-        only when one of its strings was found: a condition that needs no string (``true``,
-        ``filesize < 100``) would hold for every event. Never raises."""
+        ``MATCHES_PER_FILE_MAX``, and whether every source scanned finished (a timeout or
+        an error is not finished). A source set aside this run, or reached after
+        ``deadline`` (a ``clock`` time), is skipped and ``last_skipped`` is set. With
+        ``text`` (an event field, not a file) the scan has ``event_timeout_s`` and a rule
+        counts as ``_text_matches`` says. Never raises."""
         found: list[sigmamatch.RuleMeta] = []
         complete = True
+        self.last_skipped = False
         yx = _engine()
         timeout_error = getattr(yx, "TimeoutError", None) if yx is not None else None
         for src in self.sources:
             if src.rules is None:
                 continue
+            if src.source_id in self.set_aside or \
+                    (deadline is not None and self.clock() > deadline):
+                self.last_skipped = True
+                self.stats["skipped"] += 1
+                continue
             try:
-                results = self._scanner(src, text).scan(data)
-                matching = list(results.matching_rules)
+                scanner = self._scanner(src, text)
+                matching = list(scanner.scan(data).matching_rules)
                 if text:
-                    matching = [r for r in matching
-                                if any(p.matches for p in r.patterns)]
+                    matching = self._text_matches(scanner, data, matching)
             except Exception as exc:  # noqa: BLE001 - one source's failure never stops the rest
                 complete = False
-                self.stats["timeouts" if timeout_error is not None
-                           and isinstance(exc, timeout_error) else "scan_errors"] += 1
+                if timeout_error is not None and isinstance(exc, timeout_error):
+                    self.stats["timeouts"] += 1
+                    self._timed_out(src.source_id)
+                else:
+                    self.stats["scan_errors"] += 1
                 continue
             for rule in matching:
                 meta = rule_meta(src.source_id, rule)
@@ -525,19 +614,30 @@ class FileStage:
     ``for_text`` scans an event's command and request body. Never raises."""
 
     def __init__(self, rules: YaraRules, quarantine_dir, store, *,
-                 limits: Optional[Limits] = None, clock=time.monotonic) -> None:
+                 limits: Optional[Limits] = None, clock=time.monotonic,
+                 now: Optional[datetime.datetime] = None) -> None:
         self.rules = rules
         self.dir = Path(quarantine_dir) if quarantine_dir else None
         self.store = store
         self.limits = limits or rules.limits
         self.clock = clock
+        self.now = now or datetime.datetime.now(UTC)
         self.scans: list[FileScan] = []
         self.done: set = set()
         self._index: Optional[dict] = None
+        self._reads = 0
         self.stats: Counter = Counter()
+        # Time spent this run on captured files and on event text (``clock`` seconds).
+        self.file_spent = 0.0
+        self.text_spent = 0.0
+        rules.clock = clock
+        rules.begin_run(self.limits.source_timeouts)
 
-    def _sidecars(self) -> dict:
-        if self._index is None:
+    def _sidecars(self, again: bool = False) -> dict:
+        """The quarantine's sidecars. ``again`` reads them once more (a line may name a file
+        stored after the last read), at most ``SIDECAR_READS_MAX`` times a run."""
+        if self._index is None or (again and self._reads < SIDECAR_READS_MAX):
+            self._reads += 1
             self._index = read_sidecars(self.dir, self.limits.max_sidecars) \
                 if self.dir is not None else {}
         return self._index
@@ -552,23 +652,32 @@ class FileStage:
             return set()
 
     def _room(self) -> bool:
-        return len(self.scans) < self.limits.max_files_per_run
+        """Whether this run may scan another file: under ``max_files_per_run`` and
+        ``file_budget_s``, and no source set aside (a file scanned without a source would
+        not be scanned again with it; it waits for the next run)."""
+        return len(self.scans) < self.limits.max_files_per_run and \
+            self.file_spent < self.limits.file_budget_s and not self.rules.set_aside
 
-    def scan(self, sha256: str, data: dict) -> Optional[FileScan]:
-        """Scan the captured file ``sha256``; ``data`` gives the time, protocol, connection
-        and source address its matches record. None when it is not in the quarantine."""
-        info = self._sidecars().get(sha256)
-        if info is None:
-            self.stats["not_found"] += 1
-            return None
-        self.done.add(sha256)
+    def scan(self, sha256: str, info: dict, data: dict) -> Optional[FileScan]:
+        """Scan the captured file ``sha256`` (``info`` its sidecar entry); ``data`` gives
+        the time, protocol, connection and source address its matches record. A file not
+        read (unreadable, over ``max_scan_bytes``, or not hashing to its SHA-256) gets one
+        ``incomplete`` match, so its record shows it was not scanned. None when a source
+        was skipped (set aside, or the file budget spent): nothing is recorded and the file
+        is scanned at a later run."""
         content, why = read_captured(self.dir, info["name"], sha256, self.limits.max_scan_bytes)
         if content is None:
-            self.stats[why] += 1
-            scan = FileScan(sha256, why)
+            m = sigmamatch.incomplete_match(data, fmt=FORMAT, sha256=sha256)
+            scan = FileScan(sha256, why, [m] if m is not None else [])
         else:
-            metas, complete = self.rules.scan(content)
+            began = self.clock()
+            metas, complete = self.rules.scan(
+                content, deadline=began + self.limits.file_budget_s - self.file_spent)
+            self.file_spent += self.clock() - began
             del content
+            if self.rules.last_skipped:
+                self.stats["left_for_later"] += 1
+                return None
             matches = [m for meta in metas if (m := sigmamatch.make_match(
                 meta, data, kind="file", fmt=FORMAT, sha256=sha256)) is not None]
             if not complete:
@@ -576,29 +685,52 @@ class FileStage:
                 if m is not None:
                     matches.append(m)
             scan = FileScan(sha256, COMPLETE if complete else INCOMPLETE, matches)
-            self.stats[scan.status] += 1
+        self.stats[scan.status] += 1
+        self.done.add(sha256)
         self.scans.append(scan)
         return scan
 
-    def for_event(self, event: dict) -> bool:
+    def _young(self, data: dict) -> bool:
+        """Whether the event is recent enough (``file_wait_s``) to wait for its file."""
+        try:
+            at = datetime.datetime.fromisoformat(str(data.get("time", "")))
+        except ValueError:
+            return False
+        if at.tzinfo is None:
+            at = at.replace(tzinfo=UTC)
+        return (self.now - at).total_seconds() <= self.limits.file_wait_s
+
+    def for_event(self, event: dict) -> str:
         """Scan the captured file a normalized event names, if not scanned with this set.
-        False when it still needs a scan and this run has no room left: the line should wait
-        for the next run."""
+        ``READY`` when the line may count as done; ``NO_ROOM`` when the file still needs a
+        scan and this run has no room left; ``WAIT`` when the file is not in the quarantine
+        yet and the line is recent (``file_wait_s``): the sidecars are read again (at most
+        ``SIDECAR_READS_MAX`` times a run) and the line waits for a later run, so its record
+        is not written before the file is scanned. An older line whose file never appeared
+        is counted as ``not_found``."""
         sha = event.get("file_sha256") if isinstance(event, dict) else None
         if self.dir is None or not (isinstance(sha, str) and sigmamatch.SHA256_RE.fullmatch(sha)) \
                 or sha in self.done:
-            return True
+            return READY
         if self._already([sha]):
             self.done.add(sha)
-            return True
-        if not self._room():
-            return False
-        self.scan(sha, sigmamatch.event_data(event))
-        return True
+            return READY
+        data = sigmamatch.event_data(event)
+        info = self._sidecars().get(sha) or self._sidecars(again=True).get(sha)
+        if info is None:
+            if self._young(data):
+                self.stats["waiting_for_file"] += 1
+                return WAIT
+            self.stats["not_found"] += 1
+            self.done.add(sha)
+            return READY
+        if not self._room() or self.scan(sha, info, data) is None:
+            return NO_ROOM
+        return READY
 
     def sweep(self, deadline: float) -> None:
-        """Scan files of the quarantine not scanned with this set, newest first, until
-        ``max_files_per_run`` or ``deadline`` (a ``clock`` time)."""
+        """Scan files of the quarantine not scanned with this set, newest first, while
+        ``_room`` and until ``deadline`` (a ``clock`` time)."""
         index = self._sidecars()
         shas = [s for s in index if s not in self.done]
         seen = set()
@@ -607,38 +739,47 @@ class FileStage:
         for sha in shas:
             if sha in seen:
                 continue
-            if not self._room():
-                self.stats["left_for_later"] += 1
-                continue
-            if self.clock() > deadline:
+            if not self._room() or self.clock() > deadline:
                 self.stats["left_for_later"] += 1
                 continue
             info = index[sha]
             src = info["src"]
-            self.scan(sha, {"time": info["time"], "protocol": "",
-                            "src_ip": src if sigmamatch._is_address(src) else ""})
+            self.scan(sha, info, {"time": info["time"], "protocol": "",
+                                  "src_ip": src if sigmamatch._is_address(src) else ""})
 
     def for_text(self, event: dict) -> list[sigmamatch.RuleMatch]:
         """The YARA matches of a normalized event's text fields (``TEXT_FIELDS``), each
         scanned on its own up to ``max_event_chars``: one match per rule (kind ``event``),
-        and one ``incomplete`` match when a scan was cut short. Nothing with
+        and one ``incomplete`` match when a scan timed out or failed. Best effort: once this
+        run has spent ``text_budget_s`` on text, or for a source set aside, the text is not
+        scanned (counted as ``texts_skipped``) and the line is not held. Nothing with
         ``scan_events`` off."""
         if not self.limits.scan_events or not isinstance(event, dict):
             return []
         data = sigmamatch.event_data(event)
         if not data:
             return []
+        fields = [v for name in TEXT_FIELDS if isinstance(v := data.get(name), str) and v]
+        if not fields:
+            return []
+        if self.text_spent >= self.limits.text_budget_s:
+            self.stats["texts_skipped"] += 1
+            return []
         metas: list[sigmamatch.RuleMeta] = []
-        complete = True
-        for name in TEXT_FIELDS:
-            value = data.get(name)
-            if not isinstance(value, str) or not value:
-                continue
+        complete, skipped = True, False
+        began = self.clock()
+        deadline = began + self.limits.text_budget_s - self.text_spent
+        for value in fields:
             found, done = self.rules.scan(
-                value[:self.limits.max_event_chars].encode("utf-8", "replace"), text=True)
+                value[:self.limits.max_event_chars].encode("utf-8", "replace"), text=True,
+                deadline=deadline)
             self.stats["texts"] += 1
             complete = complete and done
+            skipped = skipped or self.rules.last_skipped
             metas += [m for m in found if m not in metas]
+        self.text_spent += self.clock() - began
+        if skipped:
+            self.stats["texts_skipped"] += 1
         out = [m for meta in metas if (m := sigmamatch.make_match(
             meta, data, kind="event", fmt=FORMAT)) is not None]
         if not complete:
@@ -653,5 +794,9 @@ class FileStage:
         return {"rules": self.rules.rule_count, "files_scanned": len(self.scans),
                 "matches": sum(len(s.matches) for s in self.scans),
                 **{k: self.stats.get(k, 0) for k in (*SCAN_STATUSES, "not_found",
-                                                      "left_for_later", "texts",
-                                                      "text_matches", "texts_incomplete")}}
+                                                      "left_for_later", "waiting_for_file",
+                                                      "texts", "text_matches",
+                                                      "texts_incomplete", "texts_skipped")},
+                "sources_set_aside": sorted(self.rules.set_aside),
+                "text_budget_spent": self.text_spent >= self.limits.text_budget_s,
+                "file_budget_spent": self.file_spent >= self.limits.file_budget_s}

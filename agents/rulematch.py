@@ -75,6 +75,7 @@ TRIAGE_CURSOR_FILE = "triage_cursor.json"        # agents.rotation.TRIAGE_CURSOR
 STORE_FILE = "rulematches.sqlite"
 CORRELATION_FILE = "rulecorr_state.json"
 PENDING_FILE = "rulematch_pending.json"
+YARA_RUN_FILE = "yara_last_run.json"
 MAX_PENDING_FILE = 4 * 1024 * 1024
 DEFAULT_MAX_RUN_SECONDS = 60.0
 DEFAULT_MAX_PENDING = 200
@@ -200,7 +201,11 @@ class RulesSettings:
             scan_timeout_s=num("yara_scan_timeout_s", y.scan_timeout_s, 1, 600),
             max_files_per_run=num("yara_max_files_per_run", y.max_files_per_run, 1, 100_000),
             max_matches_per_pattern=num("yara_max_matches_per_pattern",
-                                        y.max_matches_per_pattern, 1, 10_000))
+                                        y.max_matches_per_pattern, 1, 10_000),
+            text_budget_s=num("yara_text_budget_s", y.text_budget_s, 0.1, 3_600, float),
+            file_budget_s=num("yara_file_budget_s", y.file_budget_s, 1, 3_600, float),
+            source_timeouts=num("yara_source_timeouts", y.source_timeouts, 1, 1_000),
+            file_wait_s=num("yara_file_wait_s", y.file_wait_s, 0, 86_400, float))
         return cls(feeds=feed_settings, enabled=raw in ("true", "yes", "on", "1"),
                    yara=yara, quarantine_dir=Path(quarantine_dir) if quarantine_dir else None,
                    max_lines_per_run=num("max_lines_per_run", DEFAULT_MAX_LINES, 1,
@@ -677,6 +682,40 @@ def save_pending(path, entries: list[dict]) -> None:
                                           separators=(",", ":")).encode())
 
 
+# ---- what the last run's YARA scanning left undone -----------------------------------------
+
+YARA_RUN_COUNTS = ("texts_skipped", "texts_incomplete", "left_for_later", "waiting_for_file")
+YARA_RUN_FLAGS = ("text_budget_spent", "file_budget_spent")
+_SOURCE_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+
+
+def _yara_run_note(yara: dict, now: datetime.datetime) -> dict:
+    """What ``rules status`` shows of the last run's YARA scanning: when, what was not
+    scanned and why, and the sources set aside. Counts and source ids only."""
+    return {"at": now.isoformat(timespec="seconds"),
+            **{k: int(yara.get(k, 0)) for k in YARA_RUN_COUNTS},
+            **{k: bool(yara.get(k)) for k in YARA_RUN_FLAGS},
+            "sources_set_aside": [s for s in yara.get("sources_set_aside", [])
+                                  if isinstance(s, str) and _SOURCE_ID_RE.fullmatch(s)][:100]}
+
+
+def load_yara_run(state_dir) -> Optional[dict]:
+    """The last run's ``_yara_run_note``, or None when there is none or it is malformed.
+    Never raises."""
+    raw, _note = _read_private_json(Path(state_dir) / YARA_RUN_FILE, 64 * 1024)
+    if not isinstance(raw, dict) or not isinstance(raw.get("at"), str) or len(raw["at"]) > 40:
+        return None
+    aside = raw.get("sources_set_aside")
+    try:
+        return {"at": raw["at"],
+                **{k: max(0, int(raw.get(k, 0))) for k in YARA_RUN_COUNTS},
+                **{k: raw.get(k) is True for k in YARA_RUN_FLAGS},
+                "sources_set_aside": [s for s in (aside if isinstance(aside, list) else [])
+                                      if isinstance(s, str) and _SOURCE_ID_RE.fullmatch(s)][:100]}
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
 def _record_at(log_path, offset: int) -> Optional[dict]:
     """The log record whose line starts at ``offset``, or None."""
     for line_start, _end, rec in iter_records(log_path, offset):
@@ -707,7 +746,8 @@ def _file_stage(settings: RulesSettings, state_dir: Path, yara_rules,
     if not yara_rules.rule_count:
         return None
     return yaramatch.FileStage(yara_rules, settings.quarantine_dir,
-                               MatchReader(store_path(state_dir)), limits=settings.yara)
+                               MatchReader(store_path(state_dir)), limits=settings.yara,
+                               now=now)
 
 
 def run(settings: RulesSettings, state_dir, log_path, *, rules=None, dry_run: bool = False,
@@ -794,11 +834,13 @@ def run(settings: RulesSettings, state_dir, log_path, *, rules=None, dry_run: bo
             summary["more_pending"] = summary["time_bound"] = True
             break
         # A captured file the line names is scanned before the line counts as done; with no
-        # room left this run, the line waits.
-        if files is not None and rec and not files.for_event(normevent.normalize(rec)) \
-                and summary["lines"]:
-            summary["more_pending"] = True
-            break
+        # room left this run, the line waits, and so does a recent line whose file is not in
+        # the quarantine yet (even a first line: that wait is bounded by yara_file_wait_s).
+        if files is not None and rec:
+            ready = files.for_event(normevent.normalize(rec))
+            if ready == yaramatch.WAIT or (ready == yaramatch.NO_ROOM and summary["lines"]):
+                summary["more_pending"] = True
+                break
         summary["lines"] += 1
         end = line_end
         if rec is None:
@@ -856,6 +898,12 @@ def run(settings: RulesSettings, state_dir, log_path, *, rules=None, dry_run: bo
         summary["error"] = f"rule match store not written ({type(exc).__name__})"
         log.error("rules: %s; the cursor stays where it was", summary["error"])
         return summary
+    if files is not None:
+        try:
+            _write_private(Path(state_dir) / YARA_RUN_FILE, json.dumps(
+                _yara_run_note(summary["yara"], now), separators=(",", ":")).encode())
+        except OSError as exc:      # only what status shows: the run goes on
+            log.warning("rules: %s not written (%s)", YARA_RUN_FILE, type(exc).__name__)
     if corr_state is not None:
         try:
             save_correlation_state(correlation_path(state_dir), corr_state)
@@ -941,7 +989,8 @@ def status(settings: RulesSettings, state_dir, log_path, *, rules=None,
         "incomplete_last_day": incomplete, "pending": len(pending),
         "yara_rules": yara_rules.rule_count,
         "quarantine": settings.quarantine_dir is not None,
-        "files_scanned_last_day": reader.files_scanned_since(now.timestamp() - 86400)}
+        "files_scanned_last_day": reader.files_scanned_since(now.timestamp() - 86400),
+        "yara_last_run": load_yara_run(state_dir)}
 
 
 def status_text(out: dict) -> str:
@@ -960,6 +1009,18 @@ def status_text(out: dict) -> str:
                  + (" (" + ", ".join(f"{k}: {n}" for k, n in sorted(scanned.items())) + ")"
                     if scanned else "")
                  + ("" if out.get("quarantine", True) else "; no quarantine to scan"))
+    last = out.get("yara_last_run")
+    if last:
+        aside = last.get("sources_set_aside") or []
+        lines.append(
+            f"last YARA run ({last.get('at', '-')}): "
+            f"{last.get('texts_skipped', 0)} events not scanned as text"
+            + (" (text time budget spent)" if last.get("text_budget_spent") else "")
+            + f", {last.get('texts_incomplete', 0)} text scans timed out"
+            + f", {last.get('left_for_later', 0)} files left for the next run"
+            + (" (file time budget spent)" if last.get("file_budget_spent") else "")
+            + f", {last.get('waiting_for_file', 0)} lines waiting for their file"
+            + (f"; set aside after repeated timeouts: {', '.join(aside)}" if aside else ""))
     for s in out.get("sources", []):
         left = Counter(s.get("left_out") or {})
         if s.get("format") == yaramatch.FORMAT:

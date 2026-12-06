@@ -423,7 +423,11 @@ def test_hostile_files_in_the_quarantine_never_stop_the_stage(tmp_path):
     assert scans == {good: yaramatch.COMPLETE, big: yaramatch.UNREADABLE,
                      link_sha: yaramatch.UNREADABLE, fifo_sha: yaramatch.UNREADABLE,
                      cut_sha: yaramatch.MISMATCH}
-    assert [r[4] for r in _yara_rows(state)] == [good]
+    rows = _yara_rows(state)
+    assert [r[4] for r in rows if r[2] == "file"] == [good]
+    # Every file not read gets one incomplete row, so its record shows it was not scanned.
+    assert sorted(r[4] for r in rows if r[2] == "incomplete") == \
+        sorted([big, link_sha, fifo_sha, cut_sha])
 
 
 def test_yara_alone_runs_and_reports_with_no_sigma_source(tmp_path):
@@ -732,6 +736,166 @@ def test_a_marker_in_a_rule_or_a_file_never_leaves_the_matcher(tmp_path, caplog,
         assert secret not in caplog.text
     o, e = capfd.readouterr()
     assert marker not in o + e and content_marker not in o + e
+
+
+# ---- review fixes: time budgets, silent misses, references, late files, loss counts --------
+
+SLOW_TEXT = ("rule Slow_Text { strings: $a = \"a\" condition: $a and for all i in (0..filesize) : "
+             "(for all j in (0..filesize) : (for all k in (0..filesize) : (uint8(i) != 256))) }\n")
+SLOW_FILE = ("rule Slow_File { condition: for all i in (0..filesize) : "
+             "(for all j in (0..filesize) : (uint8(i) != 256)) }\n")
+
+
+def _sources(*pairs, limits: Limits | None = None) -> YaraRules:
+    limits = limits or Limits()
+    return YaraRules([compiled(text, limits=limits, source_id=sid) for sid, text in pairs],
+                     limits)
+
+
+def test_a_source_that_keeps_timing_out_on_text_is_set_aside_for_the_run(tmp_path):
+    log, state, q = _stage(tmp_path)
+    write_log(log, [_command(DROPPER_CMD + " " + "a" * 3000, task=f"t{i}",
+                             minutes=0.1 + i / 100) for i in range(5)])
+    rules = _sources(("slow-src", SLOW_TEXT), ("good-src", DROPPER))
+    began = time.monotonic()
+    out = rulematch.run(_settings(q, yara=Limits(text_budget_s=600)), state, log,
+                        rules=_no_sigma(), yara_rules=rules, now=LATER)
+    # Two 1-second timeouts set the slow source aside; before, five lines cost ten.
+    assert time.monotonic() - began < 30.0
+    assert rules.stats["timeouts"] == 2
+    y = out["yara"]
+    assert y["sources_set_aside"] == ["slow-src"]
+    assert out["lines"] == 5 and not out["more_pending"]
+    # The other source still matched every line; the three lines scanned without the slow
+    # source are counted.
+    rows = _yara_rows(state)
+    assert sum(1 for r in rows if r[1] == "Example_Dropper") == 5
+    assert y["texts_skipped"] == 3 and y["texts_incomplete"] == 2
+    status = rulematch.status(_settings(q), state, log, rules=_no_sigma(), yara_rules=rules,
+                              now=LATER)
+    assert status["yara_last_run"]["sources_set_aside"] == ["slow-src"]
+    assert "set aside after repeated timeouts: slow-src" in rulematch.status_text(status)
+
+
+def test_the_text_time_budget_stops_text_scanning_without_holding_lines(tmp_path):
+    log, state, q = _stage(tmp_path)
+    write_log(log, [_command("a" * 3000, task=f"t{i}", minutes=0.1 + i / 100)
+                    for i in range(10)])
+    rules = _sources(("slow-1", SLOW_TEXT), ("slow-2", SLOW_TEXT), ("slow-3", SLOW_TEXT))
+    began = time.monotonic()
+    out = rulematch.run(_settings(q, yara=Limits(text_budget_s=1.5, source_timeouts=100)),
+                        state, log, rules=_no_sigma(), yara_rules=rules, now=LATER)
+    # Before, ten lines against three slow sources took thirty seconds. Now the first line
+    # spends the budget (two timeouts: the third source is past the deadline).
+    assert time.monotonic() - began < 30.0
+    assert rules.stats["timeouts"] == 2
+    y = out["yara"]
+    assert y["text_budget_spent"] and y["texts_skipped"] == 10
+    assert out["lines"] == 10 and not out["more_pending"]
+    status = rulematch.status(_settings(q), state, log, rules=_no_sigma(), yara_rules=rules,
+                              now=LATER)
+    assert status["yara_last_run"]["texts_skipped"] == 10
+    assert "(text time budget spent)" in rulematch.status_text(status)
+
+
+def test_the_file_time_budget_leaves_files_for_a_later_run(tmp_path):
+    log, state, q = _stage(tmp_path)
+    shas = {put_capture(q, bytes([i]) * 200_000) for i in range(3)}
+    write_log(log, [_command("ls")])
+    rules = ruleset(SLOW_FILE, limits=Limits(scan_timeout_s=1))
+    s = _settings(q, yara=Limits(scan_timeout_s=1, file_budget_s=0.5, source_timeouts=100))
+    out = rulematch.run(s, state, log, rules=_no_sigma(), yara_rules=rules, now=LATER)
+    y = out["yara"]
+    assert y["file_budget_spent"] and y["files_scanned"] == 1 and y["left_for_later"] == 2
+    # Each later run scans the next file: none is skipped for good.
+    for _ in range(2):
+        rulematch.run(s, state, log, rules=_no_sigma(), yara_rules=rules, now=LATER)
+    assert {sha for sha, _status in _scans(state)} == shas
+
+
+def test_a_rule_name_a_match_cannot_carry_is_left_out_and_counted():
+    src = compiled(rule("A" * 200), DROPPER)
+    assert src.rule_count == 1
+    assert src.left_out == {yaramatch.RULE_NAME: 1}
+    rules = YaraRules([src])
+    assert [m.rule_id for m in rules.scan(MATCHING)[0]] == ["Example_Dropper"]
+
+
+def test_a_rule_resting_on_a_private_rule_counts_on_text():
+    rules = ruleset(
+        'private rule Dropper_Text { strings: $a = "example-dropper-v1" condition: $a }\n'
+        "rule Uses_Private { condition: Dropper_Text }\n"
+        "rule Size_Only { condition: filesize < 100000 }\n"
+        "rule Always { condition: true }\n")
+    found, complete = rules.scan(DROPPER_CMD.encode(), text=True)
+    assert complete and [m.rule_id for m in found] == ["Uses_Private"]
+    assert rules.scan(b"echo hello", text=True) == ([], True)
+
+
+def test_a_line_whose_file_is_stored_after_the_sidecars_were_read_is_scanned(tmp_path):
+    q = tmp_path / "quarantine"
+    put_capture(q, CLEAN)
+    stage = yaramatch.FileStage(ruleset(DROPPER), q, MatchReader(store_path(tmp_path / "s")),
+                                now=LATER)
+    assert len(stage._sidecars()) == 1                  # read before the upload is stored
+    sha = put_capture(q, MATCHING)
+    event = {"file_sha256": sha, "time": LATER.isoformat(), "protocol": "ftp",
+             "src_ip": SRC}
+    assert stage.for_event(event) == yaramatch.READY
+    assert [s.sha256 for s in stage.scans] == [sha] and stage.scans[0].matches
+
+
+def test_a_recent_line_waits_for_its_file_and_an_old_one_does_not(tmp_path):
+    log, state, q = _stage(tmp_path)
+    q.mkdir()
+    sha = hashlib.sha256(MATCHING).hexdigest()
+    write_log(log, ftp_upload(ip=SRC, sha=sha))
+    soon = T0 + datetime.timedelta(minutes=1)
+    out = rulematch.run(_settings(q), state, log, rules=_no_sigma(), yara_rules=ruleset(DROPPER),
+                        now=soon)
+    # The STOR line waits (the login before it is done); triage waits with it.
+    assert out["lines"] == 1 and out["more_pending"] and out["yara"]["waiting_for_file"] == 1
+    assert rulematch.triage_bound(state, log) < log.stat().st_size
+    put_capture(q, MATCHING)
+    out = rulematch.run(_settings(q), state, log, rules=_no_sigma(), yara_rules=ruleset(DROPPER),
+                        now=soon)
+    assert out["lines"] == 1 and out["yara"]["complete"] == 1
+    assert [r[1] for r in _yara_rows(state)] == ["Example_Dropper"]
+    # A file that never appears: past yara_file_wait_s the line goes on, counted.
+    log2, state2, q2 = _stage(tmp_path / "old")
+    q2.mkdir()
+    write_log(log2, ftp_upload(ip=SRC, sha="e" * 64))
+    out = rulematch.run(_settings(q2), state2, log2, rules=_no_sigma(),
+                        yara_rules=ruleset(DROPPER), now=LATER)
+    assert out["lines"] == 2 and out["yara"]["not_found"] == 1
+
+
+def test_unused_strings_and_commented_includes_are_not_rule_errors():
+    unused = compiled(rule("Has_Unused", strings='    $a = "x"\n    $b = "y"\n', condition="$a"),
+                      DROPPER)
+    assert unused.rule_count == 1 and unused.left_out == {yaramatch.UNUSED_STRING: 1}
+    commented = compiled('/*\ninclude "other.yar"\n*/\n// include "more.yar"\n' + DROPPER)
+    assert commented.rule_count == 1 and not commented.left_out
+    real = compiled('include "other.yar"\n' + DROPPER)
+    assert real.rule_count == 0 and real.left_out == {yaramatch.INCLUDE: 1}
+
+
+def test_budget_settings_from_config():
+    import configparser
+
+    cfg = configparser.ConfigParser()
+    cfg.read_string("[rules]\nyara_text_budget_s = 2.5\nyara_file_budget_s = 9\n"
+                    "yara_source_timeouts = 4\nyara_file_wait_s = 30\n")
+    y = RulesSettings.from_config(cfg, "/nonexistent/state", "/nonexistent/det").yara
+    assert (y.text_budget_s, y.file_budget_s, y.source_timeouts, y.file_wait_s) == \
+        (2.5, 9.0, 4, 30.0)
+    # Per-run bounds: a change does not rescan every file.
+    assert ruleset(DROPPER).set_digest == ruleset(DROPPER, limits=y).set_digest
+    for bad in ("yara_text_budget_s = 0", "yara_source_timeouts = 0"):
+        cfg = configparser.ConfigParser()
+        cfg.read_string("[rules]\n" + bad + "\n")
+        with pytest.raises(rulematch.ConfigError):
+            RulesSettings.from_config(cfg, "/nonexistent/state", "/nonexistent/det")
 
 
 # ---- speed -------------------------------------------------------------------------------

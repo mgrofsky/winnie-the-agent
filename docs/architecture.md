@@ -630,8 +630,14 @@ SHA-256, the rule set's digest and how the scan ended (`complete`, `incomplete`,
 record expires with the retention. A store from before the `sha256` column gains it on
 first open. The same rule sets also scan each new line's normalized `command` and
 `http_body`, each capped at `yara_max_event_chars` with its own short timeout; a rule counts
-there only when one of its strings matched, and the matches are stored like Sigma's, kind
-`event` (or `incomplete`) on the line, with format `yara`.
+there when one of its strings matched or it matches the text but not as many zero bytes,
+and the matches are stored like Sigma's, kind `event` (or `incomplete`) on the line, with
+format `yara`. Per call, file scanning and text scanning each have a time budget
+(`yara_file_budget_s`, `yara_text_budget_s`) and a source that times out
+`yara_source_timeouts` times is set aside; files left over wait for a later call, text left
+over is not scanned. A line naming a file not yet in the quarantine rereads the sidecars and,
+if it is recent (`yara_file_wait_s`), waits. What the last call left undone is kept in
+`yara_last_run.json` for `rules status`.
 
 Triage reads the store read-only: an SSH session's matches by its connection id; a
 campaign's by the connection ids it kept, and, when it counted connections it did not keep
