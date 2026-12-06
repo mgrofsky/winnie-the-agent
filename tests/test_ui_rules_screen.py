@@ -70,9 +70,20 @@ def real_shipped():
     return load_indicators(), load_rules(), {"indicators": True, "behaviours": True}
 
 
+def sources_on(tree, text="[catalog.lab-sigma]\nenabled = true\n"):
+    """Feed settings with the operator file ``text`` (lab-sigma on by default)."""
+    s = lab_feed_settings(tree, True)
+    s.operator_file.parent.mkdir(parents=True, exist_ok=True)
+    s.operator_file.write_text(text, encoding="utf-8")
+    return s
+
+
 def make_api(tree, *, shipped=real_shipped, **kw):
-    kw.setdefault("feed_settings", lab_feed_settings(tree, True))
-    return Api(tree.api_paths(), cache_seconds=0, operator=OPERATOR, now=lambda: NOW,
+    if "feed_settings" not in kw:
+        kw["feed_settings"] = sources_on(tree)
+    kw.setdefault("suricata_on", True)
+    kw.setdefault("cache_seconds", 0)
+    return Api(tree.api_paths(), operator=OPERATOR, now=lambda: NOW,
                shipped_rules=shipped, **kw)
 
 
@@ -177,15 +188,43 @@ def test_a_switch_writes_the_choices_file_and_audits(tree):
     assert (sq["on"], sq["chosen"], sq["default_on"]) == (False, False, True)
     (record,) = [a for a in _rule_audit(tree)]
     assert record["rule"] == {"action": "off", "kind": "indicator", "id": SQLMAP,
-                              "default_on": True, "by": "ui:" + OPERATOR}
+                              "default_on": True, "choice": "stored", "by": "ui:" + OPERATOR}
     assert api.post("/api/rules/switch", {"kind": "indicator", "id": SQLMAP, "on": False}
                     )[1]["changed"] is False
     assert len(_rule_audit(tree)) == 1
-    # Back on: an explicit choice, so it stays on even if the shipped default changes.
+    # Back to the shipped default: the choice is removed, so a later change of the default
+    # is followed. The audit record still records the action.
     assert api.post("/api/rules/switch", {"kind": "indicator", "id": SQLMAP, "on": True}
-                    )[0] == 200
-    assert dict(rulechoices.load(path).indicators) == {SQLMAP: True}
-    assert [a["rule"]["action"] for a in _rule_audit(tree)] == ["off", "on"]
+                    )[1]["changed"] is True
+    assert dict(rulechoices.load(path).indicators) == {}
+    assert [(a["rule"]["action"], a["rule"]["choice"]) for a in _rule_audit(tree)] == [
+        ("off", "stored"), ("on", "removed")]
+    sq = by_id(rules(api))[("indicator", SQLMAP)]
+    assert (sq["on"], sq["chosen"]) == (True, None)
+    assert api.post("/api/rules/switch", {"kind": "indicator", "id": SQLMAP, "on": True}
+                    )[1]["changed"] is False
+    assert len(_rule_audit(tree)) == 2
+
+
+def test_a_stale_choice_equal_to_the_default_is_removed_by_the_switch(tree):
+    rulechoices.write(choices_file(tree), rulechoices.Choices().with_choice(
+        "indicators", SQLMAP, True))
+    api = make_api(tree)
+    assert api.post("/api/rules/switch", {"kind": "indicator", "id": SQLMAP, "on": True}
+                    )[1]["changed"] is True
+    assert dict(rulechoices.load(choices_file(tree)).indicators) == {}
+
+
+def test_a_shipped_off_rule_turned_off_again_drops_its_choice(tree):
+    shipped = load_rules()
+    held = shipped.rules[0].model_copy(update={"enabled": False})
+    rs = type(shipped)([held, *shipped.rules[1:]], shipped.errors, shipped.inactive)
+    api = make_api(tree, shipped=lambda: (load_indicators(), rs,
+                                          {"indicators": True, "behaviours": True}))
+    api.post("/api/rules/switch", {"kind": "behaviour", "id": held.id, "on": True})
+    assert dict(rulechoices.load(choices_file(tree)).behaviours) == {held.id: True}
+    api.post("/api/rules/switch", {"kind": "behaviour", "id": held.id, "on": False})
+    assert dict(rulechoices.load(choices_file(tree)).behaviours) == {}
 
 
 def _rule_audit(tree) -> list:
@@ -319,12 +358,113 @@ def test_the_bulk_action_refuses_a_list_that_changed_since_the_preview(tree):
 def test_the_bulk_action_with_nothing_covered_changes_nothing(tree):
     scenario(tree)
     api = make_api(tree)
-    body = preview(api, source="example-other")
+    body = preview(api, source="suricata")          # two chain records, under the minimum
     assert body["rules"] == []
-    assert api.post("/api/rules/bulk_off", {"source": "example-other",
+    assert api.post("/api/rules/bulk_off", {"source": "suricata",
                                             "preview_hash": body["preview_hash"]}
                     ) == rulescreen.NOTHING
     assert not choices_file(tree).exists()
+
+
+def _refused_source(api, source) -> None:
+    status, body = api.get("/api/rules/covered", {"source": source, "min_records": "1"})
+    assert (status, body) == (400, {"error": rulescreen.SOURCE_OFF, "field": "source"})
+    status, body = api.post("/api/rules/bulk_off", {"source": source, "min_records": 1,
+                                                    "preview_hash": "0" * 64})
+    assert (status, body["error"]) == (400, rulescreen.SOURCE_OFF)
+
+
+@pytest.mark.parametrize("operator", [
+    "[catalog.lab-sigma]\nenabled = false\n",                       # switched off
+    "",                                                             # never turned on
+])
+def test_a_source_that_is_off_is_neither_offered_nor_applied(tree, operator):
+    scenario(tree)
+    api = make_api(tree, feed_settings=sources_on(tree, operator))
+    assert rules(api)["sources"] == ["suricata"]
+    _refused_source(api, "lab-sigma")
+    assert not choices_file(tree).exists() and _rule_audit(tree) == []
+
+
+def test_suricata_counts_only_while_its_section_is_on(tree):
+    scenario(tree)
+    api = make_api(tree, suricata_on=False)
+    assert rules(api)["sources"] == ["lab-sigma"]
+    _refused_source(api, "suricata")
+
+
+def test_a_removed_or_unreadable_source_is_refused(tree):
+    scenario(tree)
+    _refused_source(make_api(tree), "example-gone")          # no such source configured
+    broken = sources_on(tree, "[catalog.lab-sigma]\nenabled = maybe\n")
+    api = make_api(tree, feed_settings=broken, suricata_on=False)
+    assert rules(api)["sources"] == []
+    _refused_source(api, "lab-sigma")
+
+
+def test_a_cut_window_is_shown_by_the_preview_and_refused_by_the_apply(tree, monkeypatch):
+    scenario(tree)
+    api = make_api(tree)
+    full = preview(api, source="lab-sigma", min_records=2)
+    assert full["records_cut"] is False and full["records_read"] > 4
+    monkeypatch.setattr(rulescreen, "MAX_RECORDS", 4)
+    cut = preview(api, source="lab-sigma", min_records=2)
+    assert (cut["records_cut"], cut["records_read"]) == (True, 4)
+    assert api.post("/api/rules/bulk_off", {"source": "lab-sigma", "min_records": 2,
+                                            "preview_hash": cut["preview_hash"]}
+                    ) == rulescreen.WINDOW_CUT
+    assert not choices_file(tree).exists() and _rule_audit(tree) == []
+
+
+def test_the_time_bound_cuts_the_window_by_the_injected_clock(tree):
+    scenario(tree)
+    ticks = iter(range(0, 10 ** 6))
+    api = make_api(tree, clock=lambda: float(next(ticks)))   # one second a read
+    body = preview(api, source="lab-sigma", min_records=1)
+    assert body["records_cut"] is True and body["records_read"] < 10
+    assert api.post("/api/rules/bulk_off", {"source": "lab-sigma", "min_records": 1,
+                                            "preview_hash": body["preview_hash"]}
+                    ) == rulescreen.WINDOW_CUT
+
+
+def test_the_apply_reads_the_records_again_not_the_cached_read(tree):
+    scenario(tree)
+    api = make_api(tree, cache_seconds=3600, clock=lambda: 0.0)
+    body = preview(api, source="lab-sigma", min_records=2)
+    _write(tree, 1, "late", beh=CHAIN)              # a chain record no source covers
+    assert api.post("/api/rules/bulk_off", {"source": "lab-sigma", "min_records": 2,
+                                            "preview_hash": body["preview_hash"]}
+                    ) == rulescreen.CHANGED
+    assert not choices_file(tree).exists()
+
+
+INACTIVE = "example-waiting-rule"
+
+
+def _with_inactive(enabled: bool):
+    shipped = load_rules()
+    waiting = {"id": INACTIVE, "kind": "paths", "file": "data/example.txt",
+               "state": "missing", "reason": "the file is missing", "fix": "run x",
+               "enabled": enabled}
+    rs = type(shipped)(shipped.rules, shipped.errors, [*shipped.inactive, waiting])
+    return lambda: (load_indicators(), rs, {"indicators": True, "behaviours": True})
+
+
+def test_an_inactive_rule_shows_its_files_own_default(tree):
+    off = by_id(rules(make_api(tree, shipped=_with_inactive(False))))[("behaviour", INACTIVE)]
+    assert (off["on"], off["default_on"], off["inactive"]) == (False, False,
+                                                               "the file is missing")
+    on = by_id(rules(make_api(tree, shipped=_with_inactive(True))))[("behaviour", INACTIVE)]
+    assert (on["on"], on["default_on"]) == (True, True)
+
+
+def test_an_inactive_rule_is_left_out_of_the_bulk_action(tree):
+    scenario(tree)
+    _write(tree, 3, "wait", beh=INACTIVE, rules=[_match(RULE_A, TITLE_A)])
+    api = make_api(tree, shipped=_with_inactive(True))
+    assert by_id(rules(api))[("behaviour", INACTIVE)]["records"] == 3
+    listed = preview(api, source="lab-sigma", min_records=1)["rules"]
+    assert INACTIVE not in {r["id"] for r in listed} and listed
 
 
 def test_fetched_rule_text_never_reaches_an_answer(tree):

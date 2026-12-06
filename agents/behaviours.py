@@ -1275,7 +1275,8 @@ _LOGGED_INACTIVE: set[tuple[str, str, str]] = set()
 def _inactive(rule: PathSet, data_dir: Path, exc: PathsFileError) -> dict:
     where = (Path(data_dir) / rule.paths_file).as_posix()
     entry = {"id": rule.id, "kind": rule.kind, "file": where, "state": exc.state,
-             "reason": exc.reason, "fix": f"run {FETCH_COMMAND}"}
+             "reason": exc.reason, "fix": f"run {FETCH_COMMAND}",
+             "enabled": bool(rule.enabled)}
     key = (rule.id, where, exc.reason)
     if key not in _LOGGED_INACTIVE and len(_LOGGED_INACTIVE) < 4 * MAX_RULES:
         _LOGGED_INACTIVE.add(key)

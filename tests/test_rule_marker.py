@@ -590,7 +590,7 @@ def _everything(tmp_path, scen: Scenario, *, show_titles: bool = True,
     # The console: every GET route, rule titles where they show.
     api = Api(tree.api_paths(), cache_seconds=0, feed_settings=fs, now=lambda: LATER,
               suricata_show_titles=alerts.show_titles if alerts else True,
-              shipped_rules=_shipped)
+              suricata_on=bool(alerts and alerts.enabled), shipped_rules=_shipped)
     (record,) = [r for r in load_records(reports)
                  if r.rule_matches and r.protocol == "redis"]
     record = _with_shipped_match(reports, record)

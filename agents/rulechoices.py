@@ -66,6 +66,14 @@ class Choices:
     def with_choice(self, kind: str, rid: str, on: bool) -> "Choices":
         return self.with_choices(kind, {rid: on})
 
+    def without_choice(self, kind: str, rid: str) -> "Choices":
+        """The choices with none for ``rid``: the rule follows its shipped default."""
+        if kind not in KINDS:
+            raise ChoicesError(f"kind must be one of {', '.join(KINDS)}")
+        kept = {k: v for k, v in self.of(kind).items() if k != rid}
+        other = {k: dict(self.of(k)) for k in KINDS if k != kind}
+        return _checked({kind: kept, **other})
+
     def with_choices(self, kind: str, changes: Mapping[str, bool]) -> "Choices":
         if kind not in KINDS:
             raise ChoicesError(f"kind must be one of {', '.join(KINDS)}")

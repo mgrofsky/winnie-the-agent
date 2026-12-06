@@ -5807,8 +5807,13 @@
         return;
       }
       const list = arr(p.rules).map(obj).filter((r) => typeof r.id === "string" && RULE_ID_RE.test(r.id));
+      const cut = p.records_cut === true;
+      const cutNote = cut ? notice("warn", "Only " + plural(p.records_read, "record", "records") +
+        " of the window were read (the reading limit was reached), so this list may be incomplete " +
+        "and cannot be applied. Preview with fewer days.") : null;
       if (!list.length) {
-        result.replaceChildren(empty("No shipped rule that is on is covered by " + str(p.source) + " with these settings."));
+        result.replaceChildren(...[cutNote, empty("No shipped rule that is on is covered by " + str(p.source) +
+          " with these settings.")].filter(Boolean));
         return;
       }
       const rows = list.map((r) => ({ cells: [el("span", null, el("strong", { text: str(r.name) || r.id }), " ",
@@ -5832,8 +5837,8 @@
           await ctx.reload();
         },
       }), "btn-small btn-danger");
-      apply.disabled = !ctx.editable;
-      result.replaceChildren(listTable, apply);
+      apply.disabled = !ctx.editable || cut;
+      result.replaceChildren(...[cutNote, listTable, apply].filter(Boolean));
     }
     return node;
   }

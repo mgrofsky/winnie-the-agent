@@ -30,6 +30,12 @@ RULE_A = "5b2f1c1e-0d6a-4c39-9a70-1f2e3d4c5b6a"          # a synthetic Sigma rul
 HOSTILE = "<img src=x onerror=\"window.__winnie_xss='rules'\"> scanner"
 
 
+def source_on(lab, on: bool = True) -> None:
+    lab.feeds.operator_file.parent.mkdir(parents=True, exist_ok=True)
+    lab.feeds.operator_file.write_text(
+        f"[catalog.lab-sigma]\nenabled = {'true' if on else 'false'}\n", encoding="utf-8")
+
+
 def plant(tree, n: int = 5, title: str = HOSTILE) -> None:
     """``n`` HTTP campaign records that matched sqlmap and lab-sigma's rule A."""
     match = RuleMatchInfo(source_id="lab-sigma", format="sigma", kind="event", rule_id=RULE_A,
@@ -88,12 +94,14 @@ def test_a_switch_turns_a_rule_off_and_on_in_the_choices_file(signed_in, lab):
     expect(row(page, SQLMAP_NAME)).to_contain_text("(shipped on)")
     switch.check()
     expect(page.locator("main")).to_contain_text(SQLMAP_NAME + " is on.")
-    assert wait_for_choice(lab.tree.state, True)
+    assert wait_for_choice(lab.tree.state, None)     # back to the default: no choice kept
+    expect(row(page, SQLMAP_NAME)).not_to_contain_text("(shipped on)")
     assert seen.problems() == []
 
 
 def test_bulk_preview_confirm_and_apply_turns_off_what_a_source_covers(signed_in, lab):
     page, seen = signed_in
+    source_on(lab)
     plant(lab.tree, title="Example scanner rule")
     open_section(page, lab.base_url, "#/rules")
     expect(page.get_by_role("switch", name=SQLMAP_NAME, exact=True)).to_be_checked()
@@ -120,6 +128,7 @@ def test_bulk_preview_confirm_and_apply_turns_off_what_a_source_covers(signed_in
 
 def test_a_preview_with_a_higher_minimum_lists_nothing(signed_in, lab):
     page, seen = signed_in
+    source_on(lab)
     plant(lab.tree, n=2, title="Example scanner rule")
     open_section(page, lab.base_url, "#/rules")
     expect(page.locator("#rules-bulk-source")).to_have_value("lab-sigma")
@@ -129,9 +138,41 @@ def test_a_preview_with_a_higher_minimum_lists_nothing(signed_in, lab):
     assert seen.problems() == []
 
 
+def test_a_cut_window_is_shown_and_cannot_be_applied(signed_in, lab, monkeypatch):
+    from agents.ui import rulescreen
+
+    page, seen = signed_in
+    source_on(lab)
+    plant(lab.tree, title="Example scanner rule")
+    monkeypatch.setattr(rulescreen, "MAX_RECORDS", 6)
+    open_section(page, lab.base_url, "#/rules")
+    expect(page.locator("#rules-bulk-source")).to_have_value("lab-sigma")
+    page.locator("#rules-bulk-min").fill("1")
+    page.get_by_role("button", name="Preview").click()
+    expect(page.locator("main")).to_contain_text("Only 6 records of the window were read")
+    expect(page.locator("main")).to_contain_text("Preview with fewer days.")
+    apply = page.get_by_role("button", name="Turn these off")
+    if apply.count():
+        expect(apply).to_be_disabled()
+    assert not rulechoices.path(lab.tree.state).exists()
+    assert seen.problems() == []
+
+
+def test_a_source_that_is_off_is_not_offered(signed_in, lab):
+    page, seen = signed_in
+    source_on(lab, False)
+    plant(lab.tree, title="Example scanner rule")
+    open_section(page, lab.base_url, "#/rules")
+    expect(row(page, SQLMAP_NAME)).to_contain_text(f"rule.lab-sigma.{RULE_A}")
+    expect(page.locator("#rules-bulk-source option")).to_have_count(0)
+    expect(page.get_by_role("button", name="Preview")).to_be_disabled()
+    assert seen.problems() == []
+
+
 def test_without_actions_the_switches_and_bulk_action_are_read_only(tmp_path, page):
     lab = start(tmp_path / "tree", actions=False)
     try:
+        source_on(lab)
         plant(lab.tree, title="Example scanner rule")
         seen = watch(page)
         page.goto(lab.sign_in_url)

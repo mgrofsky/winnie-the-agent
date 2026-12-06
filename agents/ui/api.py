@@ -1097,6 +1097,8 @@ class Api:
     # ``[suricata] show_titles``; None when ``[suricata]`` does not read, which hides every
     # rule title, as a refused ``[feeds]`` does.
     suricata_show_titles: Optional[bool] = True
+    # ``[suricata] enabled``: the built-in ``suricata`` rule source counts as on.
+    suricata_on: bool = False
     # The shipped indicator and behaviour rules for the Rules screen: a callable returning
     # (IndicatorSet or None, RuleSet or None, {"indicators": on, "behaviours": on}); None
     # reads the files under ``paths.detections``.
@@ -1132,7 +1134,9 @@ class Api:
                                   settings_error=self.feed_settings_error)
         self._rules = RulesScreen(state=p.state, reports=p.reports, records=self._dated_records,
                                   shipped=self.shipped_rules or self._shipped_rules,
-                                  by=self._by, now=self.now, clock=self.clock)
+                                  by=self._by, now=self.now, clock=self.clock,
+                                  sources_on=self._rule_sources_on,
+                                  fresh=self._records.invalidate)
         self._post_routes: dict[str, Callable[[dict], tuple[int, object]]] = {
             "rules/switch": self._rules.switch, "rules/bulk_off": self._rules.bulk_off,
             "feeds/switch": self._feeds.switch, "feeds/add": self._feeds.add,
@@ -1216,6 +1220,14 @@ class Api:
         """The records as shown (titles hidden as set), newest first, with their times."""
         recs = self._records.get()
         return [(r, recs.stamps.get(r.id)) for r in recs.newest]
+
+    def _rule_sources_on(self) -> frozenset:
+        """The rule sources that are on now: the fetched ones, and ``suricata`` when
+        ``[suricata]`` is on. Raises when the feed files are refused."""
+        from agents.feeds import rule_sources_on
+
+        fetched = rule_sources_on(self.feed_settings) if self.feed_settings else frozenset()
+        return fetched | ({"suricata"} if self.suricata_on else set())
 
     def _shipped_rules(self) -> tuple:
         from agents.behaviours import load_rules

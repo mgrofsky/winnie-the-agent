@@ -56,6 +56,9 @@ WRITE_FAILED = (500, {"error": "the rule choices file could not be written; noth
                                "changed"})
 CHANGED = (409, {"error": "the rules this would turn off have changed; preview again"})
 NOTHING = (400, {"error": "the source covers no shipped rule that is on"})
+WINDOW_CUT = (409, {"error": "the records of the window were not all read (the reading limit "
+                             "was reached); preview with fewer days"})
+SOURCE_OFF = "source must be a rule source that is on"
 
 
 @dataclass(frozen=True)
@@ -86,7 +89,8 @@ def shipped_rules(indicators=None, behaviours=None) -> list[Shipped]:
         if isinstance(item, dict) and isinstance(item.get("id"), str):
             out.append(Shipped("behaviour", item["id"], str(item.get("label", item["id"])),
                                str(item.get("kind", "")), "", str(item.get("confidence", "")),
-                               (), True, str(item.get("reason", "inactive"))[:200]))
+                               (), item.get("enabled") is not False,
+                               str(item.get("reason", "inactive"))[:200]))
     return out
 
 
@@ -117,11 +121,17 @@ class RulesScreen:
     ``records`` returns the records as the console shows them, newest first, each with its
     time (``[(record, datetime or None)]``). ``shipped`` returns (IndicatorSet or None,
     RuleSet or None, {"indicators": on, "behaviours": on}) for the configured shipped rules.
+    ``sources_on`` returns the ids of the rule sources that are on now (``suricata`` when
+    ``[suricata]`` is on); a source that is off is never offered or applied, since nothing
+    from it would fire in place of the rules it turned off. ``fresh`` makes the next
+    ``records`` call read the disk, so the bulk apply never decides from a cached read.
     """
 
     def __init__(self, *, state: Path, reports: Path, records: Callable[[], list],
                  shipped: Callable[[], tuple], by: Callable[[], str],
                  now: Callable[[], datetime.datetime], clock: Callable[[], float],
+                 sources_on: Callable[[], frozenset] = frozenset,
+                 fresh: Optional[Callable[[], None]] = None,
                  on_change: Optional[Callable[[], None]] = None) -> None:
         self.state = Path(state)
         self.reports = Path(reports)
@@ -130,6 +140,8 @@ class RulesScreen:
         self.by = by
         self.now = now
         self.clock = clock
+        self.sources_on = sources_on
+        self.fresh = fresh
         self.on_change = on_change
         self._write_lock = threading.Lock()
 
@@ -230,37 +242,46 @@ class RulesScreen:
         return 200, {"rules": items, "writable": not error, "error": error or None,
                      "sections": sections, "days": days, "max_days": MAX_DAYS,
                      "records_read": read, "records_cut": cut,
-                     "sources": sorted(sources)[:200],
+                     "sources": sorted(sources & self._sources_on())[:200],
                      "min_records": DEFAULT_MIN_RECORDS,
                      "limits": {"records": MAX_RECORDS, "listed": MAX_COVERED}}
 
     # ---- the bulk preview --------------------------------------------------------------------
 
-    def _covered(self, source: str, min_records: int, days: int) -> tuple[list[dict], str]:
-        """The shipped rules that are on and that ``source`` covers: every record of the
-        window the rule matched (at least ``min_records`` of them) also has a match of a
-        rule from ``source``. (list, hash of the list)."""
-        rules, seen, _techniques, choices, error, _sections, _read, _cut = self._rows(days)
+    def _covered(self, source: str, min_records: int,
+                 days: int) -> tuple[list[dict], str, int, bool]:
+        """The shipped rules that are on, active and covered by ``source``: every record of
+        the window the rule matched (at least ``min_records`` of them) also has a match of a
+        rule from ``source``. (list, hash of the list, records read, window cut)."""
+        rules, seen, _techniques, choices, error, _sections, read, cut = self._rows(days)
         if error:
             raise Refused(FILE_REFUSED[1]["error"], status=FILE_REFUSED[0])
         out = []
         for r in rules:
             s = seen[(r.kind, r.id)]
-            if not self._on(r, choices) or s.records < min_records:
+            if r.inactive or not self._on(r, choices) or s.records < min_records:
                 continue
             if s.by_source.get(source, 0) == s.records:
                 out.append({"kind": r.kind, "id": r.id, "name": r.name, "records": s.records})
         digest = hashlib.sha256(json.dumps(
             [source, min_records, days, [[x["kind"], x["id"], x["records"]] for x in out]],
             separators=(",", ":")).encode()).hexdigest()
-        return out, digest
+        return out, digest, read, cut
 
-    @staticmethod
-    def _source(value) -> str:
+    def _sources_on(self) -> frozenset:
+        try:
+            return frozenset(self.sources_on())
+        except Exception:  # noqa: BLE001 - unreadable feed settings: no source is on
+            log.warning("rules: the rule sources that are on could not be read")
+            return frozenset()
+
+    def _source(self, value) -> str:
         from agents.feedstore import FEED_ID_RE
 
         if not isinstance(value, str) or not FEED_ID_RE.fullmatch(value):
             raise Refused("source must be a rule source id", "source")
+        if value not in self._sources_on():
+            raise Refused(SOURCE_OFF, "source")
         return value
 
     def preview(self, query: dict) -> tuple[int, object]:
@@ -269,11 +290,12 @@ class RulesScreen:
             min_records = _bounded_int(query.get("min_records"), DEFAULT_MIN_RECORDS, 1,
                                        MAX_MIN_RECORDS, "min_records")
             days = _bounded_int(query.get("days"), DEFAULT_DAYS, 1, MAX_DAYS, "days")
-            rules, digest = self._covered(source, min_records, days)
+            rules, digest, read, cut = self._covered(source, min_records, days)
         except Refused as exc:
             return exc.answer()
         return 200, {"source": source, "min_records": min_records, "days": days,
-                     "rules": rules, "preview_hash": digest}
+                     "rules": rules, "preview_hash": digest,
+                     "records_read": read, "records_cut": cut}
 
     # ---- changes -------------------------------------------------------------------------------
 
@@ -333,12 +355,23 @@ class RulesScreen:
                 return NOT_FOUND
             with self._locked():
                 current = self._load_for_change()
-                if current.of(KINDS[kind]).get(rid) == on:
-                    return 200, {"ok": True, "kind": kind, "id": rid, "on": on,
-                                 "changed": False}
-                new = current.with_choice(KINDS[kind], rid, on)
+                chosen = current.of(KINDS[kind]).get(rid)
+                # Back to the shipped default, the choice is removed rather than written, so a
+                # later change of the default is followed.
+                if on == rule.default_on:
+                    if chosen is None:
+                        return 200, {"ok": True, "kind": kind, "id": rid, "on": on,
+                                     "changed": False}
+                    new = current.without_choice(KINDS[kind], rid)
+                else:
+                    if chosen == on:
+                        return 200, {"ok": True, "kind": kind, "id": rid, "on": on,
+                                     "changed": False}
+                    new = current.with_choice(KINDS[kind], rid, on)
                 self._commit(new, {"action": "on" if on else "off", "kind": kind, "id": rid,
-                                   "default_on": rule.default_on})
+                                   "default_on": rule.default_on,
+                                   "choice": "removed" if on == rule.default_on
+                                   else "stored"})
             return 200, {"ok": True, "kind": kind, "id": rid, "on": on, "changed": True}
         except Refused as exc:
             return exc.answer()
@@ -354,7 +387,11 @@ class RulesScreen:
             if not isinstance(given, str) or len(given) != 64:
                 raise Refused("preview_hash is required: preview first", "preview_hash")
             with self._locked():
-                rules, digest = self._covered(source, min_records, days)
+                if self.fresh is not None:
+                    self.fresh()
+                rules, digest, _read, cut = self._covered(source, min_records, days)
+                if cut:
+                    return WINDOW_CUT
                 if not secrets.compare_digest(digest, given):
                     return CHANGED
                 if not rules:
