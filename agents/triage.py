@@ -41,6 +41,7 @@ from agents.llm import (
     untrusted_block,
 )
 from agents.sessions import (
+    SQL_PROTOCOLS,
     UNVERIFIED_SOURCE,
     Campaign,
     MAX_FILE_OP_NAME,
@@ -655,7 +656,10 @@ NOT_TLDS = {"sh", "py", "pl", "txt", "log", "conf", "cfg", "tar", "gz", "tgz", "
             "x86", "arm", "arm7", "mips", "mpsl", "ppc", "m68k", "sh4", "i686", "local"}
 
 
-def extract_iocs(texts: Iterable[str]) -> list[Ioc]:
+def extract_iocs(texts: Iterable[str], sql: bool = False) -> list[Ioc]:
+    """IOCs found in ``texts``. With ``sql`` the texts are SQL statements, where a dotted
+    word is a ``schema.table`` name and a hex string is data (a stored password hash): a
+    domain is then taken only from the host of a URL, and no bare hash is taken."""
     found: dict[tuple[str, str], Ioc] = {}
 
     def add(t: IocType, v: str) -> None:
@@ -688,13 +692,15 @@ def extract_iocs(texts: Iterable[str]) -> list[Ioc]:
             except ValueError:
                 continue
             add(IocType.IPV4, m.group(0))
-        for m in HASH_RE.finditer(rest):
+        for m in () if sql else HASH_RE.finditer(rest):
             v = m.group(0).lower()
             add({64: IocType.SHA256, 40: IocType.SHA1, 32: IocType.MD5}[len(v)], v)
         for m in PATH_RE.finditer(rest):
             p = m.group(0)
             if len(p) > 1 and p not in ("/dev/null",):
                 add(IocType.FILE_PATH, p)
+        if sql:
+            continue
         path_free = PATH_RE.sub(" ", rest)
         # Tokenise first (linear), then full-match each bounded token: running DOMAIN_RE
         # with finditer over a long hostile line backtracks superlinearly.
@@ -1255,7 +1261,7 @@ def deterministic_campaign(c: Campaign, honeytokens: list[str]) -> TriageRecord:
 def _campaign_record(c: Campaign, intent, stage, skill, judgement, techniques, narrative,
                      llm_used, honeytokens, extra_iocs: Optional[list[Ioc]] = None,
                      parts: Optional[dict] = None) -> TriageRecord:
-    iocs = extract_iocs(c.post_login or c.commands)
+    iocs = extract_iocs(c.post_login or c.commands, sql=c.protocol in SQL_PROTOCOLS)
     if extra_iocs:
         iocs += extra_iocs
     return TriageRecord(
@@ -1635,7 +1641,7 @@ def triage_campaign(c: Campaign, llm: Optional[JsonLLM], honeytoken_values: dict
         return det.model_copy(update={"narrative": _model_narrative(out, det.narrative)[:600],
                                       **mark, **model_parts(out)}), not reused
     transcript = "\n".join(c.post_login or c.commands)
-    known = extract_iocs(c.post_login or c.commands)
+    known = extract_iocs(c.post_login or c.commands, sql=c.protocol in SQL_PROTOCOLS)
     extra = verify_model_iocs(out.extra_iocs, transcript, known)
     # Deterministic signals can only raise severity, never be talked down by the model.
     judgement = max(out.judgement, det.judgement, key=lambda j: JUDGEMENT_RANK[j])
