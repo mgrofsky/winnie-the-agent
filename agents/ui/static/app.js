@@ -44,7 +44,8 @@
   const COUNTRY_RE = /^[A-Z]{2}$/;
   const FRAMEWORK_RE = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}$/;
   const TECHNIQUE_RE = /^T\d{4}(\.\d{3})?$/;
-  const SIGNAL_RE = /^[a-z0-9][a-z0-9_.-]{1,63}$/;
+  // A behaviour, indicator, feed or technique id, or a Sigma rule's rule.<source>.<rule id>.
+  const SIGNAL_RE = /^(?:[a-z0-9][a-z0-9_.-]{1,63}|rule\.[a-z0-9][a-z0-9_-]{0,47}\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
   // What a record is (agents/identity.py), strongest first, with the words the console uses.
   const IDENTITIES = [["chain", "Multi-stage chain"], ["probe", "Single-GET prober"],
     ["behaviour", "Behaviour"], ["framework", "Framework-like"], ["tool", "Tool"],
@@ -1873,10 +1874,11 @@
       if (TECHNIQUE_RE.test(str(x.id))) sig.add("technique", x.id, x.id + " " + str(x.name), x.records, "", "Techniques");
     }
     const signals = arr(fx.signals).map(obj).filter((x) => SIGNAL_RE.test(str(x.id)));
-    // Behaviours, then indicators, then feed matches; a type this page does not know is
-    // listed with the indicators.
-    const group = (s) => (s.type === "behaviour" ? 0 : s.type === "feed" ? 2 : 1);
-    for (const [g, kind] of [[0, "Behaviours"], [1, "Indicators"], [2, "Feeds"]]) {
+    // Behaviours, then indicators, then feed matches, then rule matches and the ATT&CK
+    // techniques those rules name; a type this page does not know is listed with the
+    // indicators.
+    const group = (s) => (s.type === "behaviour" ? 0 : s.type === "feed" ? 2 : s.type === "rule" ? 3 : 1);
+    for (const [g, kind] of [[0, "Behaviours"], [1, "Indicators"], [2, "Feeds"], [3, "Rules"]]) {
       for (const x of signals.filter((s) => group(s) === g)) {
         sig.add("signal", x.id, str(x.label) || x.id, x.records, "", kind);
       }
@@ -1884,7 +1886,8 @@
     // An active filter keeps its option even when nothing matches it now.
     if (f.framework) sig.add("framework", f.framework, f.framework, 0, "chip-fw", "Frameworks");
     if (f.technique) sig.add("technique", f.technique, f.technique, 0, "", "Techniques");
-    if (f.signal) sig.add("signal", f.signal, f.signal, 0, "", f.signal.startsWith("feed.") || f.signal.startsWith("malware.") ? "Feeds" : "Behaviours and indicators");
+    if (f.signal) sig.add("signal", f.signal, f.signal, 0, "", f.signal.startsWith("feed.") || f.signal.startsWith("malware.") ? "Feeds"
+      : f.signal.startsWith("rule.") || f.signal.startsWith("attack.") ? "Rules" : "Behaviours and indicators");
     drawFilterBar(bar, [
       { key: "identity", name: "What this is", opts: ids.opts },
       { key: "net", name: "Network", opts: nets.opts },
@@ -2336,16 +2339,20 @@
   // A record's behaviour, indicator and feed matches from the server's "findings" object,
   // each behaviour and indicator with its confidence; an indicator match also shows where
   // its fact comes from, and a feed match the feed's name, the matched entry and the feed's
-  // date. Source URLs and feed names are shown as text, not links. Nothing when the record
-  // matched nothing.
+  // date. A Sigma rule match shows the rule's title, level, author (the Detection Rule
+  // License asks that the author goes wherever the title does) and ATT&CK techniques.
+  // Source URLs, feed names and rule titles are shown as text, not links. Nothing when the
+  // record matched nothing.
   function findingsSection(findings) {
     const f = obj(findings);
     const behaviours = arr(f.behaviours).map(obj);
     const indicators = arr(f.indicators).map(obj);
     const feeds = arr(f.feeds).map(obj);
-    if (!behaviours.length && !indicators.length && !feeds.length) return null;
+    const rules = arr(f.rules).map(obj);
+    if (!behaviours.length && !indicators.length && !feeds.length && !rules.length) return null;
     const like = arr(f.like).map(str).filter(Boolean);
-    const s = section(feeds.length ? "Behaviours, indicators and feeds" : "Behaviours and indicators");
+    const s = section(rules.length ? "Behaviours, indicators, feeds and rules"
+      : feeds.length ? "Behaviours, indicators and feeds" : "Behaviours and indicators");
     const what = identityNode(f.identity, "identity-line");
     if (what) s.body.append(el("p", null, el("strong", { text: "What this is: " }), what));
     s.body.append(el("p", { cls: "muted",
@@ -2404,6 +2411,18 @@
           el("span", { cls: "muted", text: " · feed match · " }),
           el("span", { cls: "mono", text: str(m.value) }),
           el("span", { cls: "faint", text: date ? " · feed of " + str(m.feed_date).slice(0, 10) : "" }));
+      })));
+    }
+    if (rules.length) {
+      s.body.append(el("ul", { cls: "nl-list", attrs: { "aria-label": "Rule matches" } }, rules.map((m) => {
+        const techniques = arr(m.techniques).map(str).filter((t) => TECHNIQUE_RE.test(t));
+        const count = typeof m.count === "number" ? m.count : 1;
+        return el("li", null,
+          el("strong", { cls: "wrap", text: str(m.title) }),
+          el("span", { cls: "muted", text: " · " + (m.kind === "correlation" ? "correlation rule" : "rule") +
+            (str(m.level) ? " · " + str(m.level) : "") + " · " + num(count) + " event" + (count === 1 ? "" : "s") }),
+          el("div", { cls: "faint wrap", text: "Author: " + (str(m.author) || "not given") + " · source " + str(m.source_id) }),
+          techniques.length ? el("div", { cls: "faint wrap", text: "ATT&CK: " + techniques.join(", ") }) : null);
       })));
     }
     return s.node;

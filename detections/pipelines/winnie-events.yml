@@ -18,6 +18,24 @@
 #   such a rule with this pipeline fails on purpose; run it against your own DNS logs.
 # - Values in Winnie's events have backslashes doubled and control characters written as
 #   \xNN (listeners/events.py clean()), so an indicator containing those does not match.
+#
+# Rule matching on the sensor (agents/sigmamatch.py):
+# The items whose id starts with winnie_match_ are the field map for Winnie's own matcher.
+# They map Sigma's taxonomy onto the normalized event (agents/normevent.py) and limit each
+# log source to the events that fill it. Each one carries the rule condition
+# "processing_state winnie_target = match", which only the matcher sets, so a backend
+# converting a rule with this file never applies them.
+# - process_creation / linux: SSH and Telnet commands. CommandLine is the command,
+#   Image its first word as typed, User the login name.
+# - webserver and proxy: HTTP and S3 requests (cs-method, cs-uri-stem, cs-uri-query,
+#   cs-user-agent, c-useragent, cs-host, cs-referer, sc-status, c-ip, c-uri).
+# - database: PostgreSQL, MySQL and MSSQL statements.
+# - authentication: login attempts on every protocol (user, source address, outcome).
+# - redis and postfix: the products the detect agent's behaviour drafts name.
+# - product winnie: the normalized field names as they are, for rules written for this
+#   sensor; no other limit.
+# A rule with any other log source, or one that names a field outside the normalized
+# event, is not applicable: the matcher counts it and does not evaluate it.
 name: winnie-events
 priority: 20
 transformations:
@@ -77,5 +95,179 @@ transformations:
       sensor_protocol: smtp
       event: command
     rule_conditions:
+      - type: logsource
+        product: postfix
+  # ---- the matcher's field map (inert outside agents/sigmamatch.py) ----
+  - id: winnie_match_process_creation_fields
+    type: field_name_mapping
+    mapping:
+      CommandLine: command
+      Image: command_image
+      User: username
+    rule_conditions:
+      - type: processing_state
+        key: winnie_target
+        val: match
+      - type: logsource
+        category: process_creation
+        product: linux
+  - id: winnie_match_process_creation
+    type: add_condition
+    conditions:
+      protocol:
+        - ssh
+        - telnet
+      event: command
+    rule_conditions:
+      - type: processing_state
+        key: winnie_target
+        val: match
+      - type: logsource
+        category: process_creation
+        product: linux
+  - id: winnie_match_webserver_fields
+    type: field_name_mapping
+    mapping:
+      cs-method: http_method
+      cs-uri-stem: http_path
+      cs-uri-query: http_query
+      cs-uri: http_uri
+      cs-user-agent: http_user_agent
+      cs-host: http_host
+      cs-referer: http_referer
+      sc-status: http_status
+      c-ip: src_ip
+    rule_conditions:
+      - type: processing_state
+        key: winnie_target
+        val: match
+      - type: logsource
+        category: webserver
+  - id: winnie_match_webserver
+    type: add_condition
+    conditions:
+      protocol:
+        - http
+        - s3
+      event: command
+    rule_conditions:
+      - type: processing_state
+        key: winnie_target
+        val: match
+      - type: logsource
+        category: webserver
+  - id: winnie_match_proxy_fields
+    type: field_name_mapping
+    mapping:
+      c-uri: http_uri
+      c-uri-stem: http_path
+      c-uri-query: http_query
+      c-useragent: http_user_agent
+      cs-method: http_method
+      cs-host: http_host
+      cs-referer: http_referer
+      sc-status: http_status
+      c-ip: src_ip
+    rule_conditions:
+      - type: processing_state
+        key: winnie_target
+        val: match
+      - type: logsource
+        category: proxy
+  - id: winnie_match_proxy
+    type: add_condition
+    conditions:
+      protocol:
+        - http
+        - s3
+      event: command
+    rule_conditions:
+      - type: processing_state
+        key: winnie_target
+        val: match
+      - type: logsource
+        category: proxy
+  - id: winnie_match_database_fields
+    type: field_name_mapping
+    mapping:
+      Query: statement
+      query: statement
+      Statement: statement
+    rule_conditions:
+      - type: processing_state
+        key: winnie_target
+        val: match
+      - type: logsource
+        category: database
+  - id: winnie_match_database
+    type: add_condition
+    conditions:
+      protocol:
+        - postgres
+        - mysql
+        - mssql
+      event: command
+    rule_conditions:
+      - type: processing_state
+        key: winnie_target
+        val: match
+      - type: logsource
+        category: database
+  - id: winnie_match_authentication_fields
+    type: field_name_mapping
+    mapping:
+      User: username
+      UserName: username
+      TargetUserName: username
+      IpAddress: src_ip
+      SourceIp: src_ip
+      Outcome: auth_outcome
+      EventOutcome: auth_outcome
+    rule_conditions:
+      - type: processing_state
+        key: winnie_target
+        val: match
+      - type: logsource
+        category: authentication
+  - id: winnie_match_authentication
+    type: add_condition
+    conditions:
+      event: auth_attempt
+    rule_conditions:
+      - type: processing_state
+        key: winnie_target
+        val: match
+      - type: logsource
+        category: authentication
+  - id: winnie_match_redis
+    type: add_condition
+    conditions:
+      protocol: redis
+      event: command
+    rule_conditions:
+      - type: processing_state
+        key: winnie_target
+        val: match
+      - type: logsource
+        product: redis
+  - id: winnie_match_postfix_message
+    type: map_string
+    mapping:
+      Relay access denied: SMTP relay attempt
+    rule_conditions:
+      - type: processing_state
+        key: winnie_target
+        val: match
+      - type: logsource
+        product: postfix
+  - id: winnie_match_postfix
+    type: add_condition
+    conditions:
+      protocol: smtp
+      event: command
+    rule_conditions:
+      - type: processing_state
+        key: winnie_target
+        val: match
       - type: logsource
         product: postfix

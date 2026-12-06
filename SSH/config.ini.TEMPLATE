@@ -616,6 +616,65 @@ stale_hours = 48
 # sources from the console). Folders written in operator_file by hand are kept.
 #rules_dir = /srv/winnie-rules
 
+# Sigma rule matching (python -m agents rules match|status; run-all runs it before triage).
+# The Sigma rules of the rule sources that are on in [feeds] (none while [feeds] enabled is
+# off) are matched against each new event log line, through the field map in
+# detections/pipelines/winnie-events.yml. Matches are kept in rulematches.sqlite in the
+# agents' state directory for [agents] record_retention_days, and triage lists them on the
+# record (rule_matches): source, rule id, title, author, level and ATT&CK techniques. No rule
+# text, pattern or matched value is kept. Rules are untrusted data: each file is parsed on
+# its own within the bounds below, and one that fails is left out and counted.
+#[rules]
+#enabled = false
+# Work per call: log lines and bytes read (the rest waits for the next call).
+#max_lines_per_run = 20000
+#max_bytes_per_run = 33554432
+# Matches kept; the oldest go first.
+#max_stored = 100000
+# One rule file: size, YAML nesting depth and nodes (anchors and aliases are refused).
+#max_file_bytes = 1048576
+#max_yaml_depth = 32
+#max_yaml_nodes = 100000
+# Rules read per source and loaded in all.
+#max_rules_per_source = 5000
+#max_rules = 20000
+# One rule: value comparisons (detection items and values as written, and again each time
+# its condition names a detection; modifiers expanded), regular expressions (|re), and the
+# characters of one compiled pattern. Building a rule's matcher costs about the square of
+# its comparisons, so these stay low; a rule over one is left out.
+#max_rule_values = 256
+#max_rule_patterns = 32
+#max_pattern_length = 1024
+# Matcher memory budget in comparisons squared (a loaded rule keeps about 25 bytes per unit,
+# so about 50 MB and 100 MB), per source and over every source.
+#max_matcher_cost_per_source = 2000000
+#max_matcher_cost = 4000000
+# Compiled pattern size (RE2 program instructions) per source and over every source.
+#max_pattern_size_per_source = 2000000
+#max_pattern_size = 4000000
+# Seconds to load one source; past it the rules compiled so far are used and the source is
+# reported as loaded only in part.
+#load_time_s = 30
+# Time one event may spend in the matcher, in milliseconds. An event cut short is queued
+# (at most max_pending) and tried again at the next call with retry_time_ms; cut short again,
+# it is stored as "rule matching did not finish".
+#event_time_ms = 50
+#retry_time_ms = 1000
+#max_pending = 200
+# A text field longer than this is matched as its first and last halves.
+#max_field_chars = 2048
+# Seconds one call may spend; past it the cursor is saved at the last line finished and the
+# rest waits for the next call, so triage always gets its turn.
+#max_run_seconds = 60
+# Correlation rules (event_count, value_count, temporal, temporal_ordered) are counted per
+# source address, in state kept in memory and in rulecorr_state.json (mode 0600) between
+# runs. Addresses tracked (the one seen longest ago goes first), rule matches kept for one
+# address across its rules and groups (the oldest go first), and the longest time span a
+# correlation rule may have in seconds (one over it is left out).
+#correlation_max_sources = 1000
+#correlation_max_events = 100
+#correlation_max_timespan = 86400
+
 # Where source addresses are: country, region, city and network owner (AS number), shown in
 # the console and the digest and stored on each triage record. Read from MaxMind-format
 # .mmdb files on disk (MaxMind GeoLite2 City / ASN or DB-IP Lite City / ASN) with the

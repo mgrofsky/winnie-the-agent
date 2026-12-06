@@ -117,11 +117,11 @@ def redis_takeover(ip=SRC):
                              "signal": "redis_takeover"})]
 
 
-def triage(tmp_path, events, matcher=None, name="reports", bazaar=None):
+def triage(tmp_path, events, matcher=None, name="reports", bazaar=None, rule_matches=None):
     log = write_log(tmp_path / f"{name}.jsonl", events)
     reports = tmp_path / name
     run_triage(log, reports, None, now=LATER, state_dir=tmp_path / f"{name}-state",
-               feeds=matcher, bazaar=bazaar)
+               feeds=matcher, bazaar=bazaar, rule_matches=rule_matches)
     return reports
 
 
@@ -644,14 +644,14 @@ def feedparse_result():
 
 # ---- display only --------------------------------------------------------------------------
 
-def _outputs(tmp_path, name, matcher, events=None, bazaar=None):
+def _outputs(tmp_path, name, matcher, events=None, bazaar=None, rule_matches=None):
     """Triage the same campaigns, then run the response engine, approve its queued
     blocklist entry, and write the STIX bundle and OTX candidates, all at fixed times."""
     from agents.playbooks import Playbook, load_playbooks
     from agents.respond import approve, list_queue, run_respond
     from test_respond import SEED, FakeConnectors
 
-    reports = triage(tmp_path, events or redis_takeover(), matcher, name, bazaar)
+    reports = triage(tmp_path, events or redis_takeover(), matcher, name, bazaar, rule_matches)
     state = tmp_path / f"{name}-state"
     shipped, errors = load_playbooks()
     assert errors == []

@@ -1,7 +1,8 @@
-"""The Sigma drafts converted to queries: detections/pipelines/winnie-events.yml with two
-published pySigma backends (Elasticsearch Lucene, OpenSearch Lucene). Conversion only: no
-search engine runs here. The versions are pinned in pyproject.toml and checked below, so the
-table in docs/portable-formats.md stays true."""
+"""The Sigma drafts converted to queries: detections/pipelines/winnie-events.yml with a
+published pySigma backend (Elasticsearch Lucene). Conversion only: no search engine runs
+here. The versions are pinned in pyproject.toml and checked below, so the table in
+docs/portable-formats.md stays true. The same file holds the field map of Winnie's own
+matcher (agents/sigmamatch.py); those items never apply in a conversion."""
 
 from __future__ import annotations
 
@@ -12,11 +13,8 @@ from pathlib import Path
 import pytest
 import yaml
 
-pytest.importorskip("sigma", reason="pySigma (dev dependency) not installed")
 elasticsearch = pytest.importorskip("sigma.backends.elasticsearch",
                                     reason="pysigma-backend-elasticsearch not installed")
-opensearch = pytest.importorskip("sigma.backends.opensearch",
-                                 reason="pysigma-backend-opensearch not installed")
 
 from sigma.collection import SigmaCollection  # noqa: E402
 from sigma.exceptions import SigmaTransformationError  # noqa: E402
@@ -26,10 +24,8 @@ from agents.detect import HIGH_SIGNAL_RULES, IOC_RULES, build_drafts  # noqa: E4
 from agents.triage import Ioc, TriageRecord  # noqa: E402
 
 PIPELINE = Path(__file__).resolve().parents[1] / "detections" / "pipelines" / "winnie-events.yml"
-BACKENDS = {"elasticsearch-lucene": elasticsearch.LuceneBackend,
-            "opensearch-lucene": opensearch.OpensearchLuceneBackend}
-TESTED_VERSIONS = {"pysigma": "1.5.1", "pysigma-backend-elasticsearch": "2.1.1",
-                   "pysigma-backend-opensearch": "2.0.3"}
+BACKENDS = {"elasticsearch-lucene": elasticsearch.LuceneBackend}
+TESTED_VERSIONS = {"pysigma": "2.4.0", "pysigma-backend-elasticsearch": "2.2.0"}
 URL = "http://198.51.100.9/bins/x*y?.sh"
 
 
@@ -100,7 +96,7 @@ def test_golden_queries(backend):
 def test_attacker_wildcards_stay_literal_in_the_query():
     # The URL's * and ? arrive escaped in the Lucene query: only the two wildcards that
     # |contains adds are left unescaped.
-    (query,) = convert("opensearch-lucene", every_draft()["ioc-url"])
+    (query,) = convert("elasticsearch-lucene", every_draft()["ioc-url"])
     value = query.split("data.input:", 1)[1]
     assert value.startswith("*") and value.endswith("*")
     inner = value[1:-1]
@@ -108,17 +104,42 @@ def test_attacker_wildcards_stay_literal_in_the_query():
     assert inner.replace("\\*", "").replace("\\?", "").count("*") == 0
 
 
+def _fields(items) -> set:
+    fields = set()
+    for t in items:
+        fields.update(t.get("mapping", {}).values() if t["type"] == "field_name_mapping" else ())
+        fields.update(t.get("conditions", {}) if t["type"] == "add_condition" else ())
+    return fields
+
+
 def test_the_pipeline_names_only_fields_winnie_writes():
+    from agents import sigmamatch
     from listeners.events import ListenerEvent
 
     doc = yaml.safe_load(PIPELINE.read_text())
-    fields = set()
-    for t in doc["transformations"]:
-        fields.update(t.get("mapping", {}).values() if t["type"] == "field_name_mapping" else ())
-        fields.update(t.get("conditions", {}) if t["type"] == "add_condition" else ())
+    match = [t for t in doc["transformations"] if t["id"].startswith(sigmamatch.MATCH_PREFIX)]
+    raw = [t for t in doc["transformations"] if t not in match]
+    # The conversion half names the raw log's fields.
+    fields = _fields(raw)
     top = {f for f in fields if "." not in f}
     assert top <= set(ListenerEvent.model_fields)
     assert fields - top == {"data.input"}
+    # The matcher half names the normalized event's fields (and the ones derived from them),
+    # and every one of its items waits for the state only the matcher sets.
+    assert match and _fields(match) <= sigmamatch.FIELDS
+    assert {"command_image", "http_uri", "auth_outcome"} <= _fields(match)
+    for t in match:
+        assert {"type": "processing_state", "key": sigmamatch.STATE_KEY,
+                "val": sigmamatch.STATE_VALUE} in t["rule_conditions"], t["id"]
+
+
+def test_the_matcher_items_never_apply_in_a_conversion():
+    rule = ("title: t\nid: 6b1d6b8e-3f0e-4c44-9a3c-6f6d0c2b9e51\nlogsource:\n"
+            "  category: webserver\ndetection:\n  sel:\n    cs-uri-stem: /admin\n"
+            "  condition: sel\n")
+    (query,) = convert("elasticsearch-lucene", rule)
+    assert "http_path" not in query and "protocol" not in query
+    assert query == "cs-uri-stem:\\/admin"
     # The values the pipeline relies on are the ones the front-ends write.
     root = Path(__file__).resolve().parents[1] / "listeners"
     assert 'data={"input": line' in (root / "telnet.py").read_text()

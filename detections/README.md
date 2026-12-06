@@ -11,7 +11,19 @@ Nothing here is deployed, sent, or enforced automatically.
   match literally. Read each one before use. `date` is when a rule was first drafted and
   `modified` when it last changed; a rule already in `approved/` is not drafted again.
   Log sources, the pipeline in `pipelines/winnie-events.yml` and what was tested are in
-  [docs/portable-formats.md](../docs/portable-formats.md).
+  [docs/portable-formats.md](../docs/portable-formats.md). Before a draft is written, the
+  sensor's own matcher runs it against the events it was drafted from; a draft that matches
+  none of them is not written, and one the sensor cannot evaluate (a DNS rule) is written
+  unchecked. `python -m agents detect` reports the three counts.
+- `pipelines/winnie-events.yml`: one pySigma processing pipeline with two halves. The items
+  without the `winnie_match_` prefix convert a rule into a query on the raw event log, for a
+  search engine elsewhere. The `winnie_match_` items are the field map of the sensor's own
+  matcher (`agents/sigmamatch.py`, see
+  [Rule matching](../docs/operations.md#rule-matching)): which log sources the sensor fills,
+  the protocols and events each one covers, and the Sigma field names mapped to the
+  normalized event's fields. They wait for a state only the matcher sets, so they never
+  apply in a conversion. Change the map here; a test checks every field it names is one the
+  sensor writes.
 - `provenance.json`: the triage record ids each pending draft was built from. The
   `publish_detection` action uses it to pick the drafts for a record.
 - `blocklist-candidates.csv`: `ip, sessions, attempts, first_seen, last_seen, judgement,

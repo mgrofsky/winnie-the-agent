@@ -550,6 +550,74 @@ exchange stage of `ship` and `run-all`, in the process with egress (see
 [operations.md](operations.md#malwarebazaar-lookups)); triage only reads its answer file, so
 a file shows an answer on records written after the answer arrived.
 
+With `[rules] enabled`, a record also carries the Sigma rules that matched its events:
+
+| Field | What it holds | Cap |
+|---|---|---|
+| `rule_matches` | per rule source, rule and kind: `source_id`, `format` (`sigma`), `kind` (`event`, `correlation`, or `incomplete` with no source or rule: matching did not finish), `rule_id` (the rule's UUID), `title`, `author`, `level`, `techniques` (ATT&CK ids from the rule's tags), `time` and `session` (the first matching event's time and connection) and `count` | 50; titles and authors of 200 printable characters |
+
+The rule match stage (`agents/rulematch.py`, `python -m agents rules match`, and the first
+stage of `run-all`) reads the event log from its own cursor
+(`<state dir>/rulematch_cursor.json`), normalizes each line (`agents/normevent.py`) and
+matches it with `agents/sigmamatch.py`: pySigma's rule parser and compiled matcher, the
+field map of `detections/pipelines/winnie-events.yml`, RE2 for regular expressions and a
+time budget per event. The matches go to `<state dir>/rulematches.sqlite`, a SQLite file of
+mode 0600: one row per event and rule (keyed by a digest of the log line, the source, the
+rule and the kind, so a line read twice adds nothing), indexed by connection id and by
+source address and time, capped at `[rules] max_stored` rows and expiring with
+`[agents] record_retention_days`. The cursor is saved after the rows are stored. A row holds
+the rule's labels and the event's time, protocol, connection and source address, never rule
+text or a matched value.
+
+The loaded rules are indexed by the protocol and event kind their log source can describe,
+so an event is tried only against rules that could match it, and string fields over
+`[rules] max_field_chars` are matched as their first and last halves. Loading bounds each
+rule (values as written and comparisons in its parsed condition, `|re` patterns, pattern
+length), the matcher's build cost (the square of its comparisons, the shape of pySigma's
+memory use) per source and in all, the compiled RE2 program size per source and in all,
+and the wall-clock time per source, before the matcher for a rule is built. An event
+not finished in `event_time_ms` is queued in `<state dir>/rulematch_pending.json` (mode
+0600; its line offset and digest and the event's time, protocol, connection and address)
+and finished at the next call with `retry_time_ms`; cut short again, its line gone or the
+queue full, it is stored as a row of kind `incomplete`. One call stops after
+`max_run_seconds` before its next line and saves the cursor at the last line finished. Write
+order: store, correlation state, queue, cursor.
+
+Triage reads no further than the stage has finished (`rulematch.triage_bound`: the match
+cursor, validated against the log, and the first queued line), passed to `parse_log` as its
+end offset; while lines wait, `pending` judges what has finished by the time of the last
+line read, so an item the bound splits is not written early. A record is written once, so
+this, and not a later rewrite, is what keeps every match on its record. The stage's first
+call starts at triage's cursor; a run whose stage failed does not hold triage. Since
+rotation needs triage's cursor at the end of the log, it also waits for matching.
+
+Correlation rules (`event_count`, `value_count`, `temporal`, `temporal_ordered`) are
+evaluated by Winnie's own code over state per source (an IPv4 address, an IPv4-mapped
+IPv6 address taken as its IPv4 address, or an IPv6 /64);
+pySigma only parses them. The
+state is held in memory within `[rules] correlation_max_sources` sources and
+`correlation_max_events` rule matches per source, and carried between runs in
+`<state dir>/rulecorr_state.json` (mode 0600, written to a temporary file and renamed, a
+link at the path refused, read back only under 64 MiB). Each entry is the correlation's
+key (a digest of its definition), a digest of its group-by values, the event time, which
+referenced rule matched, a digest of the counted value and a digest of the log line;
+sources are kept as written. The write order is store, state file, cursor: a stop between
+them reads the lines again, and the store and the state each count a line once. A
+malformed or oversized file starts empty and says so; a link at the path is not followed,
+and the stage reports an error and keeps its cursor until it is removed. A state that would
+not fit under 64 MiB loses the addresses seen longest ago at save. Entries of a correlation
+no longer loaded, or changed, are dropped. A correlation match is a row of kind `correlation`
+with the time, connection and address of the event that met it.
+
+Triage reads the store read-only: an SSH session's matches by its connection id; a
+campaign's by the connection ids it kept, and, when it counted connections it did not keep
+and its source is proven, by its source address (or IPv6 /64) and protocol within its
+window. Rule matches are shown on the record page, in the digest and as console signals
+(`rule.<source id>.<rule id>` and `attack.<technique id>`, and `rule.incomplete` for events
+whose matching did not finish), each title with its author.
+They never feed `judgement`, blocklists, playbooks, OTX, STIX or sightings, and the key is
+written only when there is a match.
+
 The `service_chain` and `client_mix` rules read `<state dir>/chain_ledger.json`, which
 triage updates from every line it reads and saves before its cursor moves: per source and
 minute, the destination ports, and short hashes of HTTP paths, of requests carrying an

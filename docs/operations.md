@@ -1775,7 +1775,8 @@ A rule source is a feed that brings detection rules instead of a list: kind `sig
 rules, `.yml` and `.yaml`), `yara` (`.yar` and `.yara`) or `stix` (STIX 2.1 bundles,
 `.json`). The rules are data the operator fetches from a provider of their choice with their
 own key, or keeps in a local folder; they are stored on the sensor and never shown or sent
-anywhere. A rule source is added, switched, keyed and tested like any other feed, in
+anywhere. Sigma rules are matched against the sensor's own events when
+[rule matching](#rule-matching) is on. A rule source is added, switched, keyed and tested like any other feed, in
 `feeds.toml` or on the Feeds screen, and takes one of three formats:
 
 - `file`: the download is one rule file.
@@ -1906,6 +1907,233 @@ fetch = false
 enabled = true
 lookup = false
 ```
+
+## Rule matching
+
+The Sigma rules of the rule sources that are on are matched against what this sensor
+observed: one normalized event at a time (the record `agents/normevent.py` builds from each
+log line), per source address. This is not a SIEM: there is no log store, search or query
+language, and a rule only ever sees this sensor's own events. A match is shown beside a
+record for context and never changes its judgement, the blocklist, playbooks or any
+export.
+
+### Turning it on
+
+1. Turn on `[feeds] enabled` and at least one rule source of kind `sigma` (for example
+   `sigmahq-core`, or your own rules as a `folder` source; see [Rule sources](#rule-sources)).
+2. Turn on rule matching in `config.ini`:
+
+   ```ini
+   [rules]
+   enabled = true
+   ```
+
+3. `python -m agents rules match` matches the log lines written since the last call, and
+   `run-all` does the same before triage, so the records it writes carry their matches.
+
+With `[rules]` off (the default) nothing is loaded or stored, and triage looks nothing up.
+
+**Triage waits for matching.** With `[rules]` on, triage (in `run-all` and in `triage`)
+reads only the log lines the stage has finished: up to its cursor, and not past the first
+event queued for another try. When the stage stops at `max_lines_per_run`,
+`max_bytes_per_run` or `max_run_seconds`, or queues an event, triage writes the records it
+can and the rest wait for the next run, so no record is written before its matches are
+stored. A session or campaign split by that point waits for its other lines: while lines
+wait, triage judges what has finished by the time of the last line it read, not the clock.
+The triage result says how many bytes wait (`held_bytes`); the stage's `lag_bytes` says why.
+- The first call of the stage starts where triage stands. Lines before it belong only to
+  records already written, so they are not matched (no back-fill) and triage is not held
+  behind them.
+- A run whose match stage fails (a store error, a broken rule set) does not hold triage:
+  triage reads on and logs a warning, and records written in that run may lack matches. A
+  broken stage never stops triage.
+- `triage --dry-run` and `run-all --dry-run` are not held.
+- Run `triage` alone only alongside the stage (`run-all`, or `rules match` before it):
+  without it triage waits.
+
+### The field map
+
+Sigma rules name the fields of the log they were written for. The map from those names to
+the normalized event's fields lives in `detections/pipelines/winnie-events.yml`, in the
+items whose id starts with `winnie_match_`. Each log source the sensor fills is limited to
+the protocols and events that carry it, so a rule is only ever tried on events it could
+describe:
+
+| Log source | Events | Sigma fields | Event fields |
+|---|---|---|---|
+| `category: process_creation`, `product: linux` | SSH and Telnet commands | `CommandLine`, `Image` (the first word), `User` | `command`, `command_image`, `username` |
+| `category: webserver` | HTTP and S3 requests | `cs-method`, `cs-uri-stem`, `cs-uri-query`, `cs-uri`, `cs-user-agent`, `cs-host`, `cs-referer`, `sc-status`, `c-ip` | `http_method`, `http_path`, `http_query`, `http_uri`, `http_user_agent`, `http_host`, `http_referer`, `http_status`, `src_ip` |
+| `category: proxy` | HTTP and S3 requests | `c-uri`, `c-uri-stem`, `c-uri-query`, `c-useragent`, `cs-method`, `cs-host`, `cs-referer`, `sc-status`, `c-ip` | as for `webserver` |
+| `category: database` | PostgreSQL, MySQL and MSSQL statements | `Query`, `query`, `Statement` | `statement` |
+| `category: authentication` | login attempts on any protocol | `User`, `UserName`, `TargetUserName`, `IpAddress`, `SourceIp`, `Outcome`, `EventOutcome` | `username`, `src_ip`, `auth_outcome` (`success` or `failure`) |
+| `product: redis` | Redis commands | keywords | the command text |
+| `product: postfix` | SMTP commands | keywords; `Relay access denied` reads as the sensor's `SMTP relay attempt` | the message |
+| `product: winnie` | every event | the normalized event's own field names | as named |
+
+A keyword (a value with no field) is looked for in the event's text fields, not in its
+protocol, event name, session, sensor or time. `product: winnie` is for rules written for
+this sensor: they name the event fields directly, such as `http_x_forwarded_for|cidr`.
+
+### Rules that are not applicable
+
+A rule is loaded only when its log source is one of the above and every field it names
+(negated ones and field references included) is in the map. Any other rule is counted as
+not applicable and left alone: a Windows or cloud rule, a DNS or file event rule, or one
+that names a field the sensor never writes. A field that is never there would make a `not`
+over it always true, so such a rule is never half applied.
+
+What is matched, and the bounds (`[rules]` in `config.ini`):
+
+- Regular expressions run on RE2, which has no backtracking: a pattern RE2 cannot run
+  (backreferences, lookarounds) leaves its rule out, counted as not supported.
+- An event is tried only against the rules of the log sources that can describe it: by its
+  protocol and its kind (a command, a login attempt). `product: winnie` rules are tried on
+  every event.
+- A text field longer than `max_field_chars` (2,048) is matched as its first and last
+  halves, so the time a rule takes does not grow with what a visitor sends. Something in the
+  middle of a longer field is not seen by the rules.
+- Each event has a time budget, `event_time_ms` (50). An event whose rules did not all run
+  in it is never dropped silently: it is queued in `<state-dir>/rulematch_pending.json`
+  (owner only; at most `max_pending`, 200) and finished at the start of the next call with
+  `retry_time_ms` (1,000). If it is cut short again, or its line is gone (the log was
+  replaced), or the queue is full, it is stored as a match of kind `incomplete`, titled
+  "rule matching did not finish", with no source or rule. The queue holds where the line
+  is, its digest, and the event's time, protocol, connection and address, never its text.
+- A rule file over `max_file_bytes` (1 MiB), nesting deeper than `max_yaml_depth` (32) or
+  with more than `max_yaml_nodes` (100,000) nodes is left out, and so is any file with a
+  YAML anchor or alias. At most `max_rules_per_source` (5,000) rules are read per source and
+  `max_rules` (20,000) in all.
+- One rule is left out, counted by reason, when it has more than `max_rule_values` (256)
+  detection items and values (modifier expansions counted out), has more than
+  `max_rule_patterns` (32) `|re` regular expressions, or has a pattern longer than
+  `max_pattern_length` (1,024) characters. The value cap is checked again on the rule's
+  parsed condition, where a detection named twice in the condition counts twice.
+- Building a rule's matcher costs about the square of its comparisons in memory (about
+  25 bytes each; one hostile rule of 20,000 values used about 4.5 GB), so each rule is
+  charged that square against `max_matcher_cost_per_source` (2,000,000, about 50 MB) and
+  `max_matcher_cost` (4,000,000, about 100 MB, over every source); a rule past either is
+  left out as `over the matcher budget`.
+- Compiled patterns are budgeted by their RE2 program size: `max_pattern_size_per_source`
+  (2,000,000 instructions) per source and `max_pattern_size` (4,000,000) over every source;
+  a rule past either is left out as `over the pattern budget`.
+- Loading one source may take `load_time_s` (30 seconds); past it the rules compiled so far
+  are used and `rules status` shows the source as loaded only in part.
+- One call stops after `max_run_seconds` (60), before its next line: the cursor is saved at
+  the last line finished, the result says `time_bound` and the lag, and the rest waits for
+  the next call, so `run-all` always gets to triage.
+- Collection actions (`action: global` and the like) and rules without a UUID `id` or a
+  title are left out, and so are correlation rules in a form not evaluated here (see
+  [Correlation rules](#correlation-rules)), counted as such.
+- Each call reads at most `max_lines_per_run` (20,000) lines and `max_bytes_per_run`
+  (32 MiB) of the log; the rest waits for the next call, and the result says how far
+  behind the log the stage is (`lag_bytes`). Triage waits with it (see above).
+- The store keeps at most `max_stored` (100,000) matches and none older than
+  `[agents] record_retention_days`.
+
+### Correlation rules
+
+A Sigma correlation rule counts the matches of the rules it refers to. Here it counts them
+per source only: the events of one source, as this sensor saw them, never across sources
+and never from any other log. A source is an IPv4 address (an IPv4-mapped IPv6 address,
+`::ffff:192.0.2.1`, counts as its IPv4 address), or an IPv6 address's /64: one
+network can hold many addresses, and counting them apart would let it fill
+`correlation_max_sources` and push every other source out. The match still records the
+full address. A rule's `group-by` splits one source's matches further (by connection, say).
+Evaluated:
+
+- `event_count`, `value_count`, `temporal` and `temporal_ordered`, with the conditions
+  `gte`, `gt` and `eq`. `temporal` compares the number of its rules seen with its condition
+  (by default, all of them); `temporal_ordered` is evaluated only with its default
+  condition, every rule in turn. A correlation is met by the match that brings its count in its
+  `timespan` to the condition; it is not met again for that address and group until a
+  `timespan` has passed. `eq` is met when the count reaches the number.
+- Group-by and counted field names go through the field map of each rule the correlation
+  refers to; a name that is not mapped, that the rules map differently, or a referenced rule
+  that is not applicable makes the correlation not applicable.
+- `generate: false`, Sigma's default, means the referenced rules are not reported on their
+  own, only the correlation; `generate: true` reports both. A correlation that is left out
+  silences nothing.
+
+Left out, counted as `correlation form not supported`: `lt`, `lte` and `neq` (true before
+enough events arrive, so they can only be decided when a window closes), `value_sum`,
+`value_avg`, `value_median` and `value_percentile`, extended (boolean) conditions, aliases,
+a `temporal_ordered` rule with any other condition, a correlation of a correlation, and one
+referring to more than 32 rules. A correlation that
+needs more matches than `correlation_max_events` or spans more than
+`correlation_max_timespan` is counted as `correlation over a bound`.
+
+The state, per source address, is bounded and carried between runs in
+`<state-dir>/rulecorr_state.json` (owner only):
+
+- `correlation_max_sources` (1,000): sources (addresses, or IPv6 /64s) tracked; the one
+  seen longest ago goes first.
+- `correlation_max_events` (100): rule matches kept for one source, across its rules and
+  groups; the oldest go first.
+- `correlation_max_timespan` (86,400 seconds): the longest `timespan` a correlation may have.
+
+Group values, counted values and log lines are kept as digests, never as text. A stop
+between storing the matches and saving the state or the cursor reads the lines again
+without counting them twice. A malformed or oversized state file starts empty, says so in
+the stage's result and the log, and is replaced on the next save; a state that would not fit
+under 64 MiB loses the addresses seen longest ago when it is saved. A link at the path is
+not followed: the stage reports an error and keeps its cursor until the link is removed.
+Events without a time or a source address are not counted.
+
+One address's `correlation_max_events` is shared by every correlation rule and group: if a
+single event matches as many correlated rules as that bound, older matches are evicted
+before any rule can reach its count (`events_evicted` in the stage's result shows it).
+
+### Commands
+
+```sh
+python -m agents rules match            # match the new log lines, store the matches
+python -m agents rules match --dry-run  # match, store nothing, leave the cursor
+python -m agents rules status           # per source: loaded, not applicable, left out, matches
+```
+
+`rules status` lists, per rule source, the rules and correlation rules loaded, the rules
+not applicable, the rules left out by reason, the matches of the last day, whether the
+source is stale or was loaded only in part; and the stage's lag behind the log in bytes, the
+events whose matching did not finish in the last day and the events waiting to be tried
+again. No rule text, pattern or matched value is printed, logged or stored.
+
+The stage keeps its place in `<state-dir>/rulematch_cursor.json`, the same kind of cursor the
+triage and export readers use, so a rotated, truncated or rewritten log is read again from
+its start. The matches go to `<state-dir>/rulematches.sqlite` (owner only), one row per event
+and rule, and the cursor is saved only after they are stored: a line read twice stores
+nothing new. The store, its journal, WAL and shared-memory files are checked through one
+open handle on the state directory, and a link at any of them is refused.
+
+Known limits:
+
+- Two byte-identical log lines are one line to the stage: they store one row per rule, and
+  a correlation counts them once.
+- Lines written to a log after the stage's last call and before the log is rotated are not
+  matched: the stage reads the new log from its start and never goes back to the old one.
+  Since triage reads no further than the stage, a rotation the rotation check allows
+  (triage's cursor at the end of the log) comes after the stage has finished the log too;
+  a log rotated without that check, or in a run whose stage failed, can still lose them.
+
+### What a match looks like
+
+- **On the record.** Triage adds `rule_matches` to a record: per rule, its source id, rule
+  id, title, author, level, ATT&CK technique ids, the kind (`event`, `correlation`, or
+  `incomplete` for events whose matching did not finish), the first matching event's time
+  and connection, and the count. An SSH session gets the
+  matches of its connection; a campaign those of the connections it kept, and, when it
+  counted more than it kept, those of its source address (or IPv6 /64) and protocol within
+  its window. At most 50 rules per record.
+- **On the record page** they are listed under "Rule matches" with the title, the level, the
+  count, the author and the ATT&CK techniques.
+- **In the digest** each is a line such as
+  `rule Redis dump directory changed (by Example Author): high, 2 events`.
+- **In the console** each rule is a signal, `rule.<source id>.<rule id>`, labelled with its
+  title and author, and each technique such a rule names is a signal, `attack.<id>` (lower
+  case), both under the Rules heading of the Records screen's Signals filter. Events whose
+  matching did not finish are their own signal, `rule.incomplete`, and a digest line
+  `rule matching did not finish, N events`.
+- Rule authors are credited wherever a rule's title is shown, as the Detection Rule License
+  that SigmaHQ's rules carry asks.
 
 ## MalwareBazaar lookups
 

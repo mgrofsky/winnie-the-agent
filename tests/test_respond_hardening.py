@@ -599,9 +599,11 @@ def test_detect_drafts_record_their_provenance(tmp_path):
     from agents.detect import run_detect
 
     url = "http://198.51.100.9/bins/mirai.x86"
+    # SSH sessions: a URL draft is a shell-command rule, checked against these sessions'
+    # commands before it is written.
     write(tmp_path / "reports",
-          rec(rid="d1", ip="198.51.100.1", kind="session", iocs=[("url", url)]),
-          rec(rid="d2", ip="198.51.100.2", kind="session", iocs=[("url", url)]))
+          rec(rid="d1", ip="198.51.100.1", kind="session", protocol="ssh", iocs=[("url", url)]),
+          rec(rid="d2", ip="198.51.100.2", kind="session", protocol="ssh", iocs=[("url", url)]))
     run_detect(tmp_path / "reports", tmp_path / "det")
     pending = tmp_path / "det" / "pending"
     rules = {p.name: yaml.safe_load(p.read_text()) for p in pending.glob("*.yml")}
@@ -613,7 +615,8 @@ def test_detect_drafts_record_their_provenance(tmp_path):
     assert related[signal_name] == ["d1", "d2"]
     # The rule itself carries no provenance: only keys the Sigma specification defines.
     assert all("related_records" not in r for r in rules.values())
-    rec_d1 = rec(rid="d1", ip="198.51.100.1", kind="session", iocs=[("url", url)])
+    rec_d1 = rec(rid="d1", ip="198.51.100.1", kind="session", protocol="ssh",
+                 iocs=[("url", url)])
     assert sorted(matching_detections(rec_d1, tmp_path / "det")) == sorted([ioc_name, signal_name])
 
 
