@@ -1948,8 +1948,8 @@ The triage result says how many bytes wait (`held_bytes`); the stage's `lag_byte
 - A run whose match stage fails (a store error, a broken rule set) does not hold triage:
   triage reads on and logs a warning, and records written in that run may lack matches. A
   broken stage never stops triage.
-- A run that skipped matching because the match loop held the stage keeps triage held while
-  the loop's heartbeat is fresh and not failing; otherwise triage reads on with a warning
+- A run that skipped matching because the match loop held the stage past
+  `stage_lock_wait_s` is treated the same way: triage reads on with a warning
   ([The match loop](#the-match-loop)).
 - `triage --dry-run` and `run-all --dry-run` are not held.
 - Run `triage` alone only alongside the stage (`run-all`, or `rules match` before it):
@@ -2211,7 +2211,11 @@ front-ends read. A turn may do this and nothing else:
   for a source seen over SIP (its address may come over UDP, which only triage checks), and
   nothing at all while `[respond] enabled` is off. `plant_token` needs the sensor seed.
 - One (source, rule, playbook) is applied once per `loop_action_ttl_hours` (24 by default),
-  and a playbook at most `max_runs_per_day` times a day.
+  and a playbook at most `max_runs_per_day` times a day by the loop's own count (the hourly
+  run keeps its own).
+
+Rules and playbooks are read again every minute. `[respond]` (including `never_act_on`)
+and the loop's own keys are read at start: restart the loop after changing them.
 
 The loop leaves a note for each playbook it applied (`<state-dir>/matchloop_notes.json`,
 kept 7 days). The hourly run still writes the record with its rule matches, runs every
@@ -2232,9 +2236,9 @@ second one exits with "another match loop holds ...". The loop never takes the r
 `run-all` holds. Each turn holds the stage lock (`<state-dir>/rulematch.lock`) that
 `run-all` and `rules match` also take around the stage. `run-all` waits up to
 `[rules] stage_lock_wait_s` (30 s) for a turn to finish; past that it skips matching for
-that run, logs a warning, and reports `"status": "busy"` for the stage. Triage then stays
-held at the stage's cursor while the loop's heartbeat is fresh and not failing, and reads
-on with a warning when it is not.
+that run, logs a warning, and reports `"status": "busy"` for the stage. As for a failed
+stage, triage is then not held: it reads on and logs a warning, and records written in that
+run may lack matches the loop stores a moment later.
 
 **Restarts.** The stage keeps its cursor; the loop keeps a checkpoint in the order matches
 were stored and a ledger of what it applied (`<state-dir>/matchloop_actions.json`). After a

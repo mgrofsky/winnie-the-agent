@@ -608,8 +608,7 @@ written by rename. A stop before the ledger is saved applies the same steps agai
 next turn, which leaves the same per-source state. Lock order is the run lock, then the
 stage lock, then the per-source state lock; the loop never takes the run lock.
 `run-all` waits `[rules] stage_lock_wait_s` for the stage lock and otherwise skips the stage
-(`"status": "busy"`); triage then stays held while the loop's heartbeat is fresh and not
-failing.
+(`"status": "busy"`); as for a failed stage, triage is then not held.
 
 Correlation rules (`event_count`, `value_count`, `temporal`, `temporal_ordered`) are
 evaluated by Winnie's own code over state per source (an IPv4 address, an IPv4-mapped

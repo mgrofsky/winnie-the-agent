@@ -199,13 +199,28 @@ def test_matches_from_before_the_loop_first_ran_are_left_to_the_hourly_run(env):
     assert env.entry() is None
 
 
-def test_source_gates_hold(env):
+def test_source_gates_hold(env, monkeypatch):
+    sip = {"title": "SIP register", "id": str(uuid.uuid5(uuid.NAMESPACE_URL, "winnie-test-sip")),
+           "level": "high", "logsource": {"product": "winnie"},
+           "detection": {"sel": {"protocol": "sip"}, "condition": "sel"}}
+    env.rules = _rules(sip)
+    sip_ip = "198.51.100.90"
+    events = [_event(ip=OTHER, task="o1"), _event(ip="192.0.2.5", task="d1"),
+              trap_event("sip", "register", sip_ip, "s1", data={"user": "1001"})]
     loop = env.loop(respond_settings=RespondSettings(never_act_on=(OTHER,)))
-    _append(env.log, _event(ip=OTHER, task="o1"), _event(ip="192.0.2.5", task="d1"),
-            trap_event("sip", "register", IP, "s1", data={"input": "CONFIG SET dir x"}))
+    _append(env.log, *events)
     loop.turn()
     assert ss.load(env.source_state).entries == {}
-    assert matchloop.read_heartbeat(env.state, env.clock.now())["last_turn"]["refused"] >= 2
+    last = matchloop.read_heartbeat(env.state, env.clock.now())["last_turn"]
+    assert (last["matches"], last["refused"]) == (3, 3)
+    # The SIP refusal is the protocol gate, not another one: without it the source is acted on.
+    monkeypatch.setattr(matchloop, "UDP_PROTOCOLS", frozenset())
+    env2 = Env(env.root / "nogate")
+    env2.rules = env.rules
+    loop = env2.loop()
+    _append(env2.log, events[2])
+    loop.turn()
+    assert env2.entry(sip_ip) is not None
 
 
 def test_respond_off_or_a_proxy_means_no_action(env):
@@ -351,7 +366,7 @@ def test_run_all_waits_a_bounded_time_then_skips_matching(env):
     assert 3.0 <= clock.t <= 3.3
 
 
-def test_run_all_with_the_loop_holding_the_stage(env, tmp_path, monkeypatch):
+def test_run_all_with_the_loop_holding_the_stage(env, tmp_path, caplog):
     from agents import __main__ as cli
 
     cfg = tmp_path / "config.ini"
@@ -364,8 +379,18 @@ def test_run_all_with_the_loop_holding_the_stage(env, tmp_path, monkeypatch):
     with rulematch.stage_lock(env.state):
         out = cli._run(args)
     assert out["rules"]["status"] == "busy" and "error" not in out["rules"]
-    # No healthy loop heartbeat: triage is not held, and says so.
-    assert "triage" in out
+    # As for a failed stage: triage reads on (nothing held back) and says so.
+    assert "error" not in out["triage"]
+    assert not out["triage"].get("held_bytes")
+    assert "stage was busy" in caplog.text
+    assert not rulematch.store_path(env.state).exists()       # nothing was matched
+    # With the stage free, the same run runs the stage (no rule source is on here).
+    env2 = Env(tmp_path / "free")
+    _append(env2.log, _event())
+    args2 = [a.replace(str(env.log), str(env2.log)).replace(str(env.state), str(env2.state))
+             .replace(str(env.reports), str(env2.reports)) for a in args]
+    free = cli._run(args2)["rules"]
+    assert free.get("status") != "busy" and free["lines"] == 1
 
 
 # ---- the outer loop ----------------------------------------------------------------------------

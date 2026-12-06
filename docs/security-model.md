@@ -514,7 +514,8 @@ authentication only and are never rendered into a prompt.
     secret. The response engine's gates hold: no non-global or `never_act_on` source, no
     action while the last response run suspected a proxy, none for a SIP source (whose
     address may come over UDP and is checked only by triage), nothing while `[respond]` is
-    off, and one (source, rule, playbook) at most once a day. Its heartbeat, notes and
+    off, and one (source, rule, playbook) at most once per `[rules]
+    loop_action_ttl_hours`. Its heartbeat, notes and
     ledger hold rule ids, source ids and counts, never rule text. It takes its own instance
     lock and the stage lock, never the run lock; every writer of the per-source state and
     the honeytoken registry holds that file's lock, so the loop and the hourly run never

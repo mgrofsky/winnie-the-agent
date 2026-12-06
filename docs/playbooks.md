@@ -151,8 +151,9 @@ playbook only when its `[when]` uses rule conditions and otherwise only `protoco
 only the local steps whose `only_if` uses the same conditions. In the example above the loop
 applies the tarpit and the tag; the block request waits for the hourly run, where triage's
 judgement decides it and a person approves it. The loop applies one (source, rule,
-playbook) once per day, counts toward `max_runs_per_day`, and leaves a note the hourly run
-shows as `loop_applied_at` on the playbook's run.
+playbook) at most once per `[rules] loop_action_ttl_hours` (24 by default), and a playbook
+at most `max_runs_per_day` times a day by its own count, kept apart from the hourly run's.
+It leaves a note the hourly run shows as `loop_applied_at` on the playbook's run.
 
 ## Actions and tiers
 
@@ -485,6 +486,8 @@ another fails; failures are reported in the JSON summary on stderr and in the ex
 writes (`triage`, `respond`, `digest`, `tune` including `--rollback`, `detect`, `ship` and
 `run-all`) holds an exclusive lock (`agents.lock` in the state directory)
 for the whole run; a second run started while one is in progress exits at once with a
-`run_lock` error and status 2. Dry runs write nothing and take no lock. The `approve`,
+`run_lock` error and status 2. Dry runs write nothing and take no lock. The match loop
+(`match --follow`) runs beside these without the run lock: it shares only the rule match
+stage's lock and the per-source state's lock with them. The `approve`,
 `reject`, `queue`, `unblock` and `enforce` commands must use the same `--state-dir` and
 `--reports-dir` as the runs that queued the items.
