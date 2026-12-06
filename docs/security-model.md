@@ -451,24 +451,44 @@ authentication only and are never rendered into a prompt.
     Python source for each rule, with the rule's values written as quoted literals
     (`repr`), and runs it with `exec`; a flaw in that quoting would let a rule file run
     code in the agents process. Take rule sources only from providers you trust that far.
+  - *Resource use by a rule file.* Building a rule's matcher costs about the square of its
+    comparisons in memory, so one rule is refused past a count of values (as written and
+    as its condition uses them), of `|re` patterns and a pattern length before its matcher
+    is built; each rule's matcher is charged that square against a budget per source and
+    in all, so many rules just under the cap cannot add up; compiled patterns are budgeted
+    by RE2 program size per source and in all, and a source's load has a wall-clock bound. A heavy
+    rule cannot be interrupted while it runs, so these load-time caps are what bound the
+    time per event.
   - *Patterns.* Regular expressions run on RE2 (linear time, a memory cap per pattern, its
     own error logging off so a refused pattern is never written out). A pattern RE2 cannot
     run leaves its rule out. Each event has a time budget across its rules, and one rule's
     error never stops the others.
   - *Attacker text.* Events come from the log as normalized fields of fixed types; strings
-    are clipped and other types left out before any rule sees them.
+    are clipped and other types left out before any rule sees them, and a long field is
+    matched as its first and last parts only, so padding does not raise the cost per rule.
+    An event the time budget cuts short is not dropped: it is tried again with a larger
+    budget at the next call and otherwise stored as `incomplete`, so padding cannot hide an
+    event, only mark it. One call has a wall-clock bound, so the stage cannot hold up
+    triage.
   - *What is kept.* The store, the records, the logs, the status and the console hold a
     match's rule labels (title, author, level, ATT&CK ids), the event's time, protocol,
     connection and source address, and counts. Rule text, patterns and matched values are
     never stored, printed or logged; errors carry the exception type only. Titles and
     authors are cut, cleaned of control characters and shown as text.
-  - *Correlation state.* Correlation rules are counted per source address in memory bounded
-    by address count, matches per address and the longest time span, and carried between
+  - *Correlation state.* Correlation rules are counted per source (an IPv4 address, an
+    IPv4-mapped IPv6 address as its IPv4 address, or an IPv6 /64, so one network cannot pose as many sources and push the others out) in memory
+    bounded by source count, matches per source and the longest time span, and carried between
     runs in `rulecorr_state.json` (mode 0600, atomic replace, a link refused, a size cap on
     read). It holds addresses, times and digests (of the correlation's definition, its
     group values, counted values and log lines), never a value an attacker sent. A
     malformed or oversized file starts empty and says so; a link at the path is not
     followed, and the stage reports an error and keeps its cursor until it is removed.
+  - *State directory.* The match store, its journal, WAL and shared-memory files, the
+    correlation state and the retry queue live in the agents' state directory. The store's
+    entries are checked through one open handle on the directory and a link at any of them
+    is refused; the other files are written atomically and refuse links. These checks hold
+    only if the state directory is writable by the agents user alone: anyone else who can
+    write there can swap an entry between the check and SQLite's open.
   - *Matches are display only*, like feed matches: they never change a judgement, a block,
     a playbook or an export.
   - *Detection drafts.* The detect agent checks each Sigma rule it drafts with the same

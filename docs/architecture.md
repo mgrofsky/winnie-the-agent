@@ -554,7 +554,7 @@ With `[rules] enabled`, a record also carries the Sigma rules that matched its e
 
 | Field | What it holds | Cap |
 |---|---|---|
-| `rule_matches` | per rule source, rule and kind: `source_id`, `format` (`sigma`), `kind` (`event` or `correlation`), `rule_id` (the rule's UUID), `title`, `author`, `level`, `techniques` (ATT&CK ids from the rule's tags), `time` and `session` (the first matching event's time and connection) and `count` | 50; titles and authors of 200 printable characters |
+| `rule_matches` | per rule source, rule and kind: `source_id`, `format` (`sigma`), `kind` (`event`, `correlation`, or `incomplete` with no source or rule: matching did not finish), `rule_id` (the rule's UUID), `title`, `author`, `level`, `techniques` (ATT&CK ids from the rule's tags), `time` and `session` (the first matching event's time and connection) and `count` | 50; titles and authors of 200 printable characters |
 
 The rule match stage (`agents/rulematch.py`, `python -m agents rules match`, and the first
 stage of `run-all`) reads the event log from its own cursor
@@ -569,15 +569,31 @@ source address and time, capped at `[rules] max_stored` rows and expiring with
 the rule's labels and the event's time, protocol, connection and source address, never rule
 text or a matched value.
 
+The loaded rules are indexed by the protocol and event kind their log source can describe,
+so an event is tried only against rules that could match it, and string fields over
+`[rules] max_field_chars` are matched as their first and last halves. Loading bounds each
+rule (values as written and comparisons in its parsed condition, `|re` patterns, pattern
+length), the matcher's build cost (the square of its comparisons, the shape of pySigma's
+memory use) per source and in all, the compiled RE2 program size per source and in all,
+and the wall-clock time per source, before the matcher for a rule is built. An event
+not finished in `event_time_ms` is queued in `<state dir>/rulematch_pending.json` (mode
+0600; its line offset and digest and the event's time, protocol, connection and address)
+and finished at the next call with `retry_time_ms`; cut short again, its line gone or the
+queue full, it is stored as a row of kind `incomplete`. One call stops after
+`max_run_seconds` before its next line and saves the cursor at the last line finished. Write
+order: store, correlation state, queue, cursor.
+
 Correlation rules (`event_count`, `value_count`, `temporal`, `temporal_ordered`) are
-evaluated by Winnie's own code over state per source address; pySigma only parses them. The
-state is held in memory within `[rules] correlation_max_sources` addresses and
-`correlation_max_events` rule matches per address, and carried between runs in
+evaluated by Winnie's own code over state per source (an IPv4 address, an IPv4-mapped
+IPv6 address taken as its IPv4 address, or an IPv6 /64);
+pySigma only parses them. The
+state is held in memory within `[rules] correlation_max_sources` sources and
+`correlation_max_events` rule matches per source, and carried between runs in
 `<state dir>/rulecorr_state.json` (mode 0600, written to a temporary file and renamed, a
 link at the path refused, read back only under 64 MiB). Each entry is the correlation's
 key (a digest of its definition), a digest of its group-by values, the event time, which
 referenced rule matched, a digest of the counted value and a digest of the log line;
-addresses are kept as written. The write order is store, state file, cursor: a stop between
+sources are kept as written. The write order is store, state file, cursor: a stop between
 them reads the lines again, and the store and the state each count a line once. A
 malformed or oversized file starts empty and says so; a link at the path is not followed,
 and the stage reports an error and keeps its cursor until it is removed. A state that would
@@ -589,7 +605,8 @@ Triage reads the store read-only: an SSH session's matches by its connection id;
 campaign's by the connection ids it kept, and, when it counted connections it did not keep
 and its source is proven, by its source address (or IPv6 /64) and protocol within its
 window. Rule matches are shown on the record page, in the digest and as console signals
-(`rule.<source id>.<rule id>` and `attack.<technique id>`), each title with its author.
+(`rule.<source id>.<rule id>` and `attack.<technique id>`, and `rule.incomplete` for events
+whose matching did not finish), each title with its author.
 They never feed `judgement`, blocklists, playbooks, OTX, STIX or sightings, and the key is
 written only when there is a match.
 

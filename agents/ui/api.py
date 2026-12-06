@@ -213,8 +213,9 @@ VIEW_HASH_RE = re.compile(r"[0-9a-f]{64}")
 FRAMEWORK_RE = re.compile(FRAMEWORK_PATTERN)
 TECHNIQUE_ID_RE = re.compile(TECHNIQUE_RE)
 # A behaviour, indicator, feed or technique id, or a rule's ``rule.<source id>.<rule id>``.
-RULE_SIGNAL_PATTERN = (r"^rule\.[a-z0-9][a-z0-9_-]{0,47}\."
-                       r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+RULE_SIGNAL_PATTERN = (r"^(?:rule\.[a-z0-9][a-z0-9_-]{0,47}\."
+                       r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+                       r"|rule\.incomplete)$")
 SIGNAL_RE = re.compile(f"(?:{SIGNAL_ID_PATTERN})|(?:{RULE_SIGNAL_PATTERN})")
 # Signals on the Records list: technique ids on one item, and the facet entries served.
 SUMMARY_TECHNIQUES = 6
@@ -625,8 +626,14 @@ RULE_SIGNAL_PREFIX = "rule."
 ATTACK_SIGNAL_PREFIX = "attack."
 
 
+RULE_INCOMPLETE_SIGNAL = "rule.incomplete"
+
+
 def rule_signal_id(source_id: str, rule_id: str) -> str:
-    """The Signals id of a Sigma rule's matches: ``rule.<source id>.<rule id>``."""
+    """The Signals id of a Sigma rule's matches: ``rule.<source id>.<rule id>``; for
+    events whose matching did not finish (no source or rule), ``rule.incomplete``."""
+    if not source_id and not rule_id:
+        return RULE_INCOMPLETE_SIGNAL
     return f"{RULE_SIGNAL_PREFIX}{source_id}.{rule_id}"
 
 

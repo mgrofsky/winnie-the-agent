@@ -79,6 +79,16 @@ def test_the_record_page_lists_the_rule_matches_with_their_authors(api, tree):
     assert body["record"]["rule_matches"][0]["rule_id"] == ui_fixture.RULE_A
 
 
+def test_an_incomplete_match_is_its_own_signal_through_the_api(api, tree):
+    ids = ui_fixture.add_rule_records(tree, incomplete=True)
+    facets = {f["id"]: f for f in ok(api, "/api/records")["facets"]["signals"]}
+    assert facets["rule.incomplete"]["records"] == 1
+    body = ok(api, "/api/records", signal="rule.incomplete", per=200)
+    assert [i["id"] for i in body["items"]] == [ids["rule_a"]]
+    body = ok(api, f"/api/records/{ids['rule_a']}")
+    assert "rule matching did not finish, 1 event" in body["findings"]["lines"]
+
+
 def test_a_record_without_rule_matches_is_served_as_before(api, tree):
     ui_fixture.add_rule_records(tree)
     body = ok(api, f"/api/records/{tree.ids['session_a']}")

@@ -303,6 +303,31 @@ def test_the_address_bound_evicts_the_address_seen_longest_ago(stage):
     assert list(json.loads(correlation_path(state).read_text())["sources"]) == [A]
 
 
+def test_one_ipv6_64_cannot_evict_other_addresses(stage):
+    log, state = stage
+    limits = Limits(correlation_max_sources=2)
+    c = corr("event_count", ["wget"], condition={"gte": 2})
+    spray = [line(10 + i, "wget s", ip=f"2001:db8:0:1::{i + 1:x}", minutes=1 + i / 10)
+             for i in range(20)]
+    write_log(log, [line(0, "wget a", ip=A), *spray, line(40, "wget b", ip=A, minutes=5)])
+    out = run(settings(limits), state, log, rules=rules(WGET, c, limits=limits), now=NOW)
+    met = {r[1] for r in corr_rows(state)}
+    # The /64 is one source for correlation state, so A keeps its entries and is met; the
+    # match still records the full address.
+    assert A in met and "2001:db8:0:1::2" in met
+    assert out["correlation_state"]["sources_evicted"] == 0
+    assert set(json.loads(correlation_path(state).read_text())["sources"]) == {
+        A, "2001:db8:0:1::/64"}
+
+
+def test_the_correlation_source_of_each_address_form():
+    cs = sigmamatch.correlation_source
+    assert cs("192.0.2.1") == "192.0.2.1"
+    assert cs("::ffff:192.0.2.1") == "192.0.2.1"      # a dual-stack listener's IPv4 peer
+    assert cs("2001:db8:0:1::5") == "2001:db8:0:1::/64"
+    assert cs("2001:db8:0:1:ffff:ffff:ffff:ffff") == "2001:db8:0:1::/64"
+
+
 def test_the_entry_bound_evicts_the_oldest_entries(stage):
     log, state = stage
     limits = Limits(correlation_max_events=3)

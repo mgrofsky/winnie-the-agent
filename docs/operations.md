@@ -1968,12 +1968,41 @@ What is matched, and the bounds (`[rules]` in `config.ini`):
 
 - Regular expressions run on RE2, which has no backtracking: a pattern RE2 cannot run
   (backreferences, lookarounds) leaves its rule out, counted as not supported.
-- Each event has a time budget, `event_time_ms` (50); its remaining rules are skipped and
-  the event is counted as cut short.
+- An event is tried only against the rules of the log sources that can describe it: by its
+  protocol and its kind (a command, a login attempt). `product: winnie` rules are tried on
+  every event.
+- A text field longer than `max_field_chars` (2,048) is matched as its first and last
+  halves, so the time a rule takes does not grow with what a visitor sends. Something in the
+  middle of a longer field is not seen by the rules.
+- Each event has a time budget, `event_time_ms` (50). An event whose rules did not all run
+  in it is never dropped silently: it is queued in `<state-dir>/rulematch_pending.json`
+  (owner only; at most `max_pending`, 200) and finished at the start of the next call with
+  `retry_time_ms` (1,000). If it is cut short again, or its line is gone (the log was
+  replaced), or the queue is full, it is stored as a match of kind `incomplete`, titled
+  "rule matching did not finish", with no source or rule. The queue holds where the line
+  is, its digest, and the event's time, protocol, connection and address, never its text.
 - A rule file over `max_file_bytes` (1 MiB), nesting deeper than `max_yaml_depth` (32) or
   with more than `max_yaml_nodes` (100,000) nodes is left out, and so is any file with a
   YAML anchor or alias. At most `max_rules_per_source` (5,000) rules are read per source and
   `max_rules` (20,000) in all.
+- One rule is left out, counted by reason, when it has more than `max_rule_values` (256)
+  detection items and values (modifier expansions counted out), has more than
+  `max_rule_patterns` (32) `|re` regular expressions, or has a pattern longer than
+  `max_pattern_length` (1,024) characters. The value cap is checked again on the rule's
+  parsed condition, where a detection named twice in the condition counts twice.
+- Building a rule's matcher costs about the square of its comparisons in memory (about
+  25 bytes each; one hostile rule of 20,000 values used about 4.5 GB), so each rule is
+  charged that square against `max_matcher_cost_per_source` (2,000,000, about 50 MB) and
+  `max_matcher_cost` (4,000,000, about 100 MB, over every source); a rule past either is
+  left out as `over the matcher budget`.
+- Compiled patterns are budgeted by their RE2 program size: `max_pattern_size_per_source`
+  (2,000,000 instructions) per source and `max_pattern_size` (4,000,000) over every source;
+  a rule past either is left out as `over the pattern budget`.
+- Loading one source may take `load_time_s` (30 seconds); past it the rules compiled so far
+  are used and `rules status` shows the source as loaded only in part.
+- One call stops after `max_run_seconds` (60), before its next line: the cursor is saved at
+  the last line finished, the result says `time_bound` and the lag, and the rest waits for
+  the next call, so `run-all` always gets to triage.
 - Collection actions (`action: global` and the like) and rules without a UUID `id` or a
   title are left out, and so are correlation rules in a form not evaluated here (see
   [Correlation rules](#correlation-rules)), counted as such.
@@ -1986,9 +2015,13 @@ What is matched, and the bounds (`[rules]` in `config.ini`):
 ### Correlation rules
 
 A Sigma correlation rule counts the matches of the rules it refers to. Here it counts them
-per source address only: the events of one address, as this sensor saw them, never across
-addresses and never from any other log. A rule's `group-by` splits one address's matches
-further (by connection, say). Evaluated:
+per source only: the events of one source, as this sensor saw them, never across sources
+and never from any other log. A source is an IPv4 address (an IPv4-mapped IPv6 address,
+`::ffff:192.0.2.1`, counts as its IPv4 address), or an IPv6 address's /64: one
+network can hold many addresses, and counting them apart would let it fill
+`correlation_max_sources` and push every other source out. The match still records the
+full address. A rule's `group-by` splits one source's matches further (by connection, say).
+Evaluated:
 
 - `event_count`, `value_count`, `temporal` and `temporal_ordered`, with the conditions
   `gte`, `gt` and `eq`. `temporal` compares the number of its rules seen with its condition
@@ -2014,8 +2047,9 @@ needs more matches than `correlation_max_events` or spans more than
 The state, per source address, is bounded and carried between runs in
 `<state-dir>/rulecorr_state.json` (owner only):
 
-- `correlation_max_sources` (1,000): addresses tracked; the one seen longest ago goes first.
-- `correlation_max_events` (100): rule matches kept for one address, across its rules and
+- `correlation_max_sources` (1,000): sources (addresses, or IPv6 /64s) tracked; the one
+  seen longest ago goes first.
+- `correlation_max_events` (100): rule matches kept for one source, across its rules and
   groups; the oldest go first.
 - `correlation_max_timespan` (86,400 seconds): the longest `timespan` a correlation may have.
 
@@ -2039,22 +2073,32 @@ python -m agents rules match --dry-run  # match, store nothing, leave the cursor
 python -m agents rules status           # per source: loaded, not applicable, left out, matches
 ```
 
-`rules status` lists, per rule source, the rules and correlation rules loaded, the rules not applicable, the rules
-left out by reason, the matches of the last day and whether the source is stale, and the
-stage's lag behind the log in bytes. No rule text, pattern or matched value is printed,
-logged or stored.
+`rules status` lists, per rule source, the rules and correlation rules loaded, the rules
+not applicable, the rules left out by reason, the matches of the last day, whether the
+source is stale or was loaded only in part; and the stage's lag behind the log in bytes, the
+events whose matching did not finish in the last day and the events waiting to be tried
+again. No rule text, pattern or matched value is printed, logged or stored.
 
 The stage keeps its place in `<state-dir>/rulematch_cursor.json`, the same kind of cursor the
 triage and export readers use, so a rotated, truncated or rewritten log is read again from
 its start. The matches go to `<state-dir>/rulematches.sqlite` (owner only), one row per event
 and rule, and the cursor is saved only after they are stored: a line read twice stores
-nothing new.
+nothing new. The store, its journal, WAL and shared-memory files are checked through one
+open handle on the state directory, and a link at any of them is refused.
+
+Known limits:
+
+- Two byte-identical log lines are one line to the stage: they store one row per rule, and
+  a correlation counts them once.
+- Lines written to a log after the stage's last call and before the log is rotated are not
+  matched: the stage reads the new log from its start and never goes back to the old one.
 
 ### What a match looks like
 
 - **On the record.** Triage adds `rule_matches` to a record: per rule, its source id, rule
-  id, title, author, level, ATT&CK technique ids, the kind (`event` or `correlation`), the
-  first matching event's time and connection, and the count. An SSH session gets the
+  id, title, author, level, ATT&CK technique ids, the kind (`event`, `correlation`, or
+  `incomplete` for events whose matching did not finish), the first matching event's time
+  and connection, and the count. An SSH session gets the
   matches of its connection; a campaign those of the connections it kept, and, when it
   counted more than it kept, those of its source address (or IPv6 /64) and protocol within
   its window. At most 50 rules per record.
@@ -2064,7 +2108,9 @@ nothing new.
   `rule Redis dump directory changed (by Example Author): high, 2 events`.
 - **In the console** each rule is a signal, `rule.<source id>.<rule id>`, labelled with its
   title and author, and each technique such a rule names is a signal, `attack.<id>` (lower
-  case), both under the Rules heading of the Records screen's Signals filter.
+  case), both under the Rules heading of the Records screen's Signals filter. Events whose
+  matching did not finish are their own signal, `rule.incomplete`, and a digest line
+  `rule matching did not finish, N events`.
 - Rule authors are credited wherever a rule's title is shown, as the Detection Rule License
   that SigmaHQ's rules carry asks.
 

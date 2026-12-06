@@ -147,6 +147,28 @@ def test_infos_are_aggregated_validated_and_capped():
         RuleMatchInfo(**{**good, "level": "urgent"})
 
 
+def test_an_incomplete_match_is_kept_and_shown_as_its_own_signal(tmp_path):
+    from agents.ui.api import SIGNAL_RE, rule_signal_id
+
+    m = sigmamatch.incomplete_match({"time": "2026-11-01T12:00:00+00:00", "protocol": "ssh",
+                                     "session": "c1", "src_ip": "198.51.100.7"}).as_dict()
+    good = {"source_id": "s", "format": "sigma", "kind": "event", "rule_id": REDIS_ID,
+            "title": "t", "author": "", "level": "low", "techniques": [], "time": "",
+            "session": "x"}
+    infos = rule_match_infos([m, m, good])
+    assert [(i.kind, i.count) for i in infos] == [("incomplete", 2), ("event", 1)]
+    # The ids go with the kind.
+    for bad in ({**m, "kind": "event"}, {**good, "source_id": "", "rule_id": ""},
+                {**m, "title": "something else"}):
+        with pytest.raises(ValueError):
+            RuleMatchInfo(**{k: v for k, v in bad.items() if k not in ("protocol", "src_ip")})
+    assert rule_signal_id("", "") == "rule.incomplete"
+    assert SIGNAL_RE.fullmatch("rule.incomplete")
+    (record,) = load_records(triage(tmp_path, redis_takeover()))
+    lines = findings_lines(record.model_copy(update={"rule_matches": infos}))
+    assert f"{sigmamatch.INCOMPLETE_TITLE}, 2 events" in lines
+
+
 def test_a_rule_match_changes_nothing_but_the_new_field(tmp_path):
     reader = _store(tmp_path, redis_takeover())
     plain = _outputs(tmp_path, "plain", None)

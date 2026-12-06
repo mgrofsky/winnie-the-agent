@@ -94,7 +94,10 @@ TECHNIQUE_RE = re.compile(r"T\d{4}(\.\d{3})?")
 PROTOCOL_RE = re.compile(r"[a-z0-9]{1,16}")
 TIME_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|[+-]\d{2}:\d{2})?")
 LEVELS = ("informational", "low", "medium", "high", "critical")
-KINDS = ("event", "correlation")
+KINDS = ("event", "correlation", "incomplete")
+# An event whose matching did not finish, even when tried again: stored so it is never
+# silent, with no source or rule.
+INCOMPLETE_TITLE = "rule matching did not finish"
 TITLE_MAX = 200
 AUTHOR_MAX = 200
 SESSION_MAX = 128
@@ -118,11 +121,17 @@ PIPELINE_ERROR = "field map error"
 UNSUPPORTED = "not supported by the matcher"
 CORRELATION = "correlation form not supported"
 OVER_BOUND = "correlation over a bound"
+TOO_MANY_VALUES = "rule over the value cap"
+TOO_MANY_PATTERNS = "rule over the pattern cap"
+PATTERN_TOO_LONG = "pattern too long"
+OVER_PATTERN_BUDGET = "over the pattern budget"
+OVER_MATCHER_BUDGET = "over the matcher budget"
 OVER_SOURCE_CAP = "over the source's rule cap"
 OVER_TOTAL_CAP = "over the rule cap"
 REASONS = (FILE_TOO_LARGE, NOT_UTF8, NOT_YAML, YAML_ALIAS, YAML_DEPTH, YAML_NODES, NOT_A_RULE,
            COLLECTION_ACTION, INVALID_RULE, NO_ID, DUPLICATE_ID, PIPELINE_ERROR, UNSUPPORTED,
-           CORRELATION, OVER_BOUND, OVER_SOURCE_CAP, OVER_TOTAL_CAP)
+           CORRELATION, OVER_BOUND, TOO_MANY_VALUES, TOO_MANY_PATTERNS, PATTERN_TOO_LONG,
+           OVER_PATTERN_BUDGET, OVER_MATCHER_BUDGET, OVER_SOURCE_CAP, OVER_TOTAL_CAP)
 
 # Correlation rules evaluated here, and the conditions that can be decided as events arrive.
 # "lt", "lte" and "neq" are true before enough events have arrived, so they could only be
@@ -147,7 +156,26 @@ class Limits:
     max_yaml_nodes: int = 100_000
     max_rules_per_source: int = 5_000
     max_rules: int = 20_000
+    # One rule: value comparisons (detection items and values as written, and again as its
+    # conditions use them, modifiers expanded), regular expressions (|re), and the length of
+    # one compiled pattern. Building a matcher costs about the square of its comparisons.
+    max_rule_values: int = 256
+    max_rule_patterns: int = 32
+    max_pattern_length: int = 1_024
+    # The matcher memory budget, in comparisons squared (a loaded rule keeps about 25 bytes
+    # per unit), per source and over every source.
+    max_matcher_cost_per_source: int = 2_000_000
+    max_matcher_cost: int = 4_000_000
+    # Compiled pattern size (RE2 program instructions) per source and over every source.
+    max_pattern_size_per_source: int = 2_000_000
+    max_pattern_size: int = 4_000_000
+    # Wall-clock time to load one source; past it the rules compiled so far are kept.
+    load_time_s: float = 30.0
     event_time_ms: int = 50
+    # A string field longer than this is matched as its first and last halves.
+    max_field_chars: int = 2_048
+    # An event cut short by event_time_ms is tried again at the next run with this budget.
+    retry_time_ms: int = 1_000
     # Correlation state, per source address: addresses tracked, rule matches kept for one
     # address (across its groups and rules), and the longest time span a rule may have.
     correlation_max_sources: int = 1_000
@@ -216,6 +244,45 @@ def yaml_documents(data: bytes, limits: Limits) -> list:
 
 # ---- pySigma, loaded on first use -------------------------------------------------------------
 
+class _PatternOver(Exception):
+    """A pattern bound was reached; ``_PatternMeter.refusal`` says which."""
+
+
+class _PatternMeter:
+    """The pattern bounds of one source as it is compiled: the length of each pattern (a
+    regular expression or a wildcard value); per source, the compiled size (RE2 program
+    instructions)."""
+
+    def __init__(self, limits: Limits, re2_error: type[Exception]) -> None:
+        self.limits = limits
+        self.error = re2_error
+        self.source_size = 0
+        self.start_rule()
+
+    def start_rule(self) -> None:
+        self.size = 0
+        self.refusal = ""
+
+    def _refuse(self, reason: str) -> None:
+        self.refusal = self.refusal or reason
+        # The engine's own error type, so pySigma's parser reports it as an invalid pattern;
+        # the matcher compiler lets it through. Either way ``refusal`` names the bound.
+        raise self.error(reason)
+
+    def before(self, pattern: str) -> None:
+        if len(pattern) > self.limits.max_pattern_length:
+            self._refuse(PATTERN_TOO_LONG)
+
+    def after(self, size: int) -> None:
+        self.size += max(0, int(size))
+        if self.source_size + self.size > self.limits.max_pattern_size_per_source:
+            self._refuse(OVER_PATTERN_BUDGET)
+
+    def commit(self) -> int:
+        """Charge the rule just compiled to the source; returns its size."""
+        self.source_size += self.size
+        return self.size
+
 class _Sigma:
     """pySigma's classes, the RE2 policy and the matcher pipeline, built once."""
 
@@ -235,35 +302,52 @@ class _Sigma:
         from sigma.policy.regex_engine import RegexEngine
         from sigma.processing.pipeline import ProcessingPipeline
         from sigma.rule import SigmaDetection, SigmaRule
-        from sigma.types import SigmaFieldReference
+        from sigma.conditions import (
+            ConditionFieldEqualsValueExpression,
+            ConditionValueExpression,
+        )
+        from sigma.types import SigmaExpansion, SigmaFieldReference, SigmaRegularExpression
 
         class QuietRE2(RegexEngine):
             """pySigma's RE2 engine with error logging off and a memory bound per pattern:
-            RE2 otherwise writes a pattern it refuses to the process's standard error."""
+            RE2 otherwise writes a pattern it refuses to the process's standard error. While
+            ``meter`` is set, each pattern is checked against its bounds and charged."""
 
             def __init__(self) -> None:
                 self._options = re2.Options()
                 self._options.log_errors = False
                 self._options.max_mem = RE2_MAX_MEM
+                self.meter: Optional[_PatternMeter] = None
 
             def compile(self, pattern: str, flags: int = 0):
+                meter = self.meter
+                if meter is not None:
+                    meter.before(str(pattern))
                 inline = "".join(v for k, v in ((re.IGNORECASE, "i"), (re.MULTILINE, "m"),
                                                 (re.DOTALL, "s")) if int(flags) & int(k))
                 if inline:
                     pattern = f"(?{inline})" + pattern
-                return re2.compile(pattern, self._options)
+                compiled = re2.compile(pattern, self._options)
+                if meter is not None:
+                    meter.after(compiled.programsize)
+                return compiled
 
             @property
             def error(self) -> type[Exception]:
                 return re2.error
 
+        self.re2_error = re2.error
         self.Event, self.EventLogSource = Event, EventLogSource
         self.SigmaRule, self.SigmaCorrelationRule = SigmaRule, SigmaCorrelationRule
         self.SigmaExtendedCorrelationCondition = SigmaExtendedCorrelationCondition
         self.reference_key, self.required_state_entries = reference_key, required_state_entries
         self.SigmaDetection, self.SigmaFieldReference = SigmaDetection, SigmaFieldReference
+        self.SigmaExpansion = SigmaExpansion
+        self.SigmaRegularExpression = SigmaRegularExpression
+        self.condition_leaves = (ConditionFieldEqualsValueExpression, ConditionValueExpression)
         self.SigmaRuleMatcher = SigmaRuleMatcher
-        self.policy = SigmaPolicy(regex_engine=QuietRE2(), **POLICY_LIMITS)
+        self.engine = QuietRE2()
+        self.policy = SigmaPolicy(regex_engine=self.engine, **POLICY_LIMITS)
         self.compiler = MatchCompiler(policy=self.policy)
         text = PIPELINE_FILE.read_text(encoding="utf-8")
         self.pipeline_digest = hashlib.sha256(text.encode()).hexdigest()
@@ -271,8 +355,9 @@ class _Sigma:
         items = [t for t in doc.get("transformations", [])
                  if str(t.get("id", "")).startswith(MATCH_PREFIX)]
         # The routing items: the add_condition item of each log source the sensor fills,
-        # and the protocols it limits that log source to (None: any protocol).
+        # and the protocols and events it limits that log source to (None: any).
         self.routes: dict[str, Optional[frozenset]] = {}
+        self.route_events: dict[str, Optional[frozenset]] = {}
         # The field name items: Sigma name -> event field, for a correlation's group-by and
         # field reference, which name the fields of the rules it refers to.
         self.mappings: dict[str, dict[str, str]] = {}
@@ -284,6 +369,9 @@ class _Sigma:
                 proto = (t.get("conditions") or {}).get("protocol")
                 self.routes[t["id"]] = None if proto is None else frozenset(
                     [proto] if isinstance(proto, str) else proto)
+                event = (t.get("conditions") or {}).get("event")
+                self.route_events[t["id"]] = None if event is None else frozenset(
+                    [event] if isinstance(event, str) else event)
         state = {"id": MATCH_PREFIX + "target", "type": "set_state", "key": STATE_KEY,
                  "val": STATE_VALUE}
         self.pipeline = ProcessingPipeline.from_dict(
@@ -365,7 +453,12 @@ class RuleMatch:
     src_ip: str
 
     def __post_init__(self) -> None:
-        if not (SOURCE_ID_RE.fullmatch(self.source_id) and RULE_ID_RE.fullmatch(self.rule_id)
+        incomplete = self.kind == "incomplete"
+        if incomplete and (self.source_id or self.rule_id or self.title != INCOMPLETE_TITLE
+                           or self.author or self.level or self.techniques):
+            raise ValueError("rule match does not validate")
+        if not ((incomplete or (SOURCE_ID_RE.fullmatch(self.source_id)
+                                and RULE_ID_RE.fullmatch(self.rule_id)))
                 and self.format == FORMAT and self.kind in KINDS
                 and (self.level == "" or self.level in LEVELS)
                 and len(self.techniques) <= TECHNIQUES_MAX
@@ -392,6 +485,15 @@ def _is_address(value: str) -> bool:
     except ValueError:
         return False
     return True
+
+
+INCOMPLETE_META = RuleMeta(source_id="", rule_id="", title=INCOMPLETE_TITLE, author="",
+                           level="", techniques=())
+
+
+def incomplete_match(data: dict) -> Optional[RuleMatch]:
+    """The match that stands for an event whose matching did not finish."""
+    return _match(INCOMPLETE_META, data, kind="incomplete")
 
 
 def _match(meta: RuleMeta, data: dict, kind: str = "event") -> Optional[RuleMatch]:
@@ -445,6 +547,23 @@ def event_data(event: object) -> dict:
     return out
 
 
+FIELD_SEAM = " … "
+
+
+def bounded_fields(data: dict, cap: int) -> dict:
+    """The event as the matcher sees it: a string field over ``cap`` characters keeps its
+    first and last halves joined by `` … ``, so the time a rule takes does not grow with
+    what a visitor sends."""
+    if cap <= 0:
+        return data
+    out = dict(data)
+    for key, value in data.items():
+        if isinstance(value, str) and len(value) > cap:
+            head = (cap + 1) // 2
+            out[key] = value[:head] + FIELD_SEAM + value[len(value) - (cap - head):]
+    return out
+
+
 def keyword_text(data: dict) -> str:
     """The text a keyword is searched in: the event's text fields, one per line."""
     return "\n".join(v for k, v in data.items()
@@ -473,6 +592,9 @@ class _Compiled:
     # The correlation rules of the source that refer to this rule. Set when the source is
     # compiled; which of them are in force is decided by ``SigmaRules``.
     correlations: list = field(default_factory=list)
+    pattern_size: int = 0             # RE2 program instructions of its patterns
+    events: Optional[frozenset] = None   # None: events of every kind
+    cost: int = 0                     # its value comparisons, squared (matcher memory)
 
 
 @dataclass(frozen=True)
@@ -509,9 +631,13 @@ class CompiledSource:
     key: tuple = ()
     # While compiling: loaded rules by id and name, and the ids and names of rules that are
     # not applicable or are correlations.
+    load_cut_short: bool = False   # the load time bound stopped reading the source
+    matcher_cost: int = 0          # the loaded rules' costs (``_Compiled.cost``)
     by_key: dict = field(default_factory=dict, repr=False)
     na_keys: set = field(default_factory=set, repr=False)
     corr_keys: set = field(default_factory=set, repr=False)
+    limits: Limits = field(default_factory=Limits, repr=False)
+    meter: Optional[_PatternMeter] = field(default=None, repr=False)
 
     @property
     def loaded(self) -> int:
@@ -538,17 +664,67 @@ def _fields_of(sig: _Sigma, rule) -> set:
     return out
 
 
-def _route(sig: _Sigma, rule, applied: set) -> tuple[bool, Optional[frozenset]]:
-    """Whether a log source item serves the rule, and the protocols its events may have."""
-    routes = [sig.routes[i] for i in applied if i in sig.routes]
-    if not routes:
+def _values(sig: _Sigma, value) -> int:
+    if isinstance(value, sig.SigmaExpansion):
+        return sum(_values(sig, v) for v in value.values)
+    return 1
+
+
+def _value_count(sig: _Sigma, rule) -> tuple[int, int]:
+    """A rule's detection items plus their values as written (modifier expansions counted
+    out), and its regular expressions."""
+    total = regexes = 0
+
+    def walk(det) -> None:
+        nonlocal total, regexes
+        for item in det.detection_items:
+            if isinstance(item, sig.SigmaDetection):
+                walk(item)
+                continue
+            total += 1 + sum(_values(sig, v) for v in item.value)
+            regexes += sum(isinstance(v, sig.SigmaRegularExpression) for v in item.value)
+
+    for det in rule.detection.detections.values():
+        walk(det)
+    return total, regexes
+
+
+def _leaf_count(sig: _Sigma, rule, cap: int) -> int:
+    """The value comparisons the matcher builds: the leaves of the rule's condition trees,
+    with a detection counted again each time a condition names it. Stops past ``cap``."""
+    total = 0
+    for condition in rule.detection.parsed_condition:
+        stack = [condition.parsed]
+        while stack:
+            node = stack.pop()
+            if node is None:
+                continue
+            if isinstance(node, sig.condition_leaves):
+                total += _values(sig, node.value)
+                if total > cap:
+                    return total
+            else:
+                stack.extend(getattr(node, "args", None) or ())
+    return total
+
+
+def _route(sig: _Sigma, rule, applied: set
+           ) -> tuple[bool, Optional[frozenset], Optional[frozenset]]:
+    """Whether a log source item serves the rule, and the protocols and events its events
+    may have (None: any)."""
+    ids = [i for i in applied if i in sig.routes]
+    if not ids:
         product = getattr(rule.logsource, "product", None)
-        return (str(product).lower() == WINNIE_PRODUCT if product else False), None
+        return (str(product).lower() == WINNIE_PRODUCT if product else False), None, None
     protocols: Optional[frozenset] = None
-    for r in routes:
-        if r is not None:
-            protocols = r if protocols is None else protocols & r
-    return True, protocols
+    events: Optional[frozenset] = None
+    for i in ids:
+        p, e = sig.routes[i], sig.route_events.get(i)
+        if p is not None:
+            protocols = p if protocols is None else protocols & p
+        if e is not None:
+            events = e if events is None else events & e
+    return True, protocols, events
 
 
 def _rule_keys(rule, rule_id: str) -> set:
@@ -570,13 +746,27 @@ def compile_document(sig: _Sigma, source_id: str, doc: object,
     if "detection" not in doc or "logsource" not in doc:
         out.left_out[NOT_A_RULE] += 1
         return
+    meter = out.meter
+    if meter is not None:
+        meter.start_rule()
     try:
         rule = sig.SigmaRule.from_dict(doc, collect_errors=True, policy=sig.policy)
     except Exception:  # noqa: BLE001 - a hostile document never stops the load
-        out.left_out[INVALID_RULE] += 1
+        out.left_out[(meter and meter.refusal) or INVALID_RULE] += 1
         return
     if rule.errors:
+        out.left_out[(meter and meter.refusal) or INVALID_RULE] += 1
+        return
+    try:
+        values, regexes = _value_count(sig, rule)
+    except Exception:  # noqa: BLE001
         out.left_out[INVALID_RULE] += 1
+        return
+    if values > out.limits.max_rule_values:
+        out.left_out[TOO_MANY_VALUES] += 1
+        return
+    if regexes > out.limits.max_rule_patterns:
+        out.left_out[TOO_MANY_PATTERNS] += 1
         return
     rule_id = str(rule.id) if isinstance(rule.id, uuid.UUID) else ""
     title = clean_label(rule.title, TITLE_MAX)
@@ -592,7 +782,7 @@ def compile_document(sig: _Sigma, source_id: str, doc: object,
     except Exception:  # noqa: BLE001 - the type only; the message quotes the rule
         out.left_out[PIPELINE_ERROR] += 1
         return
-    routed, protocols = _route(sig, rule, applied)
+    routed, protocols, events = _route(sig, rule, applied)
     try:
         names = _fields_of(sig, rule)
     except Exception:  # noqa: BLE001
@@ -602,11 +792,29 @@ def compile_document(sig: _Sigma, source_id: str, doc: object,
         out.not_applicable += 1
         out.na_keys.update(_rule_keys(rule, rule_id))
         return
+    # What building the matcher will cost: about the square of its comparisons, kept in
+    # memory for as long as the rule is loaded.
+    try:
+        leaves = _leaf_count(sig, rule, out.limits.max_rule_values)
+    except Exception:  # noqa: BLE001 - a condition that cannot be parsed
+        out.left_out[INVALID_RULE] += 1
+        return
+    if leaves > out.limits.max_rule_values:
+        out.left_out[TOO_MANY_VALUES] += 1
+        return
+    cost = leaves * leaves
+    if out.matcher_cost + cost > out.limits.max_matcher_cost_per_source:
+        out.left_out[OVER_MATCHER_BUDGET] += 1
+        return
+    if meter is not None:
+        meter.start_rule()           # the parser's checks of its patterns are not charged
     try:
         matcher = sig.SigmaRuleMatcher(rule, sig.compiler)
     except Exception:  # noqa: BLE001 - RE2 refused a pattern, or an unsupported item
-        out.left_out[UNSUPPORTED] += 1
+        out.left_out[(meter and meter.refusal) or UNSUPPORTED] += 1
         return
+    pattern_size = meter.commit() if meter is not None else 0
+    out.matcher_cost += cost
     meta = RuleMeta(source_id=source_id, rule_id=rule_id, title=title,
                     author=clean_label(rule.author, AUTHOR_MAX), level=_level(rule),
                     techniques=_techniques(rule.tags))
@@ -614,7 +822,8 @@ def compile_document(sig: _Sigma, source_id: str, doc: object,
     for item_id in sorted(applied):
         fieldmap.update(sig.mappings.get(item_id, {}))
     seen.add(rule_id)
-    compiled = _Compiled(meta, matcher, protocols, fieldmap)
+    compiled = _Compiled(meta, matcher, protocols, fieldmap, pattern_size=pattern_size,
+                         events=events, cost=cost)
     out.rules.append(compiled)
     for key in _rule_keys(rule, rule_id):
         out.by_key.setdefault(key, compiled)
@@ -733,19 +942,33 @@ def _compile_documents(sig: _Sigma, out: CompiledSource, docs: Iterable[object],
     to them by id or name anywhere in the source."""
     seen: set = set()
     deferred: list = []
-    for doc in docs:
-        out.documents += 1
-        if out.documents > limits.max_rules_per_source:
-            out.left_out[OVER_SOURCE_CAP] += 1
-            continue
-        if isinstance(doc, dict) and "correlation" in doc:
-            deferred.append(doc)
-            out.corr_keys.update(_correlation_doc_keys(doc))
-            continue
-        compile_document(sig, out.source_id, doc, out, seen)
-    for doc in deferred:
-        compile_correlation(sig, out.source_id, doc, out, seen, limits)
-    out.by_key, out.na_keys, out.corr_keys = {}, set(), set()
+    out.limits = limits
+    out.meter = _PatternMeter(limits, sig.re2_error)
+    sig.engine.meter = out.meter
+    began = time.monotonic()
+    try:
+        for doc in docs:
+            if time.monotonic() - began > limits.load_time_s:
+                # The rules compiled so far are kept; the source is reported cut short.
+                out.load_cut_short = True
+                log.warning("rules: source %s loaded only in part: load time bound",
+                            out.source_id)
+                break
+            out.documents += 1
+            if out.documents > limits.max_rules_per_source:
+                out.left_out[OVER_SOURCE_CAP] += 1
+                continue
+            if isinstance(doc, dict) and "correlation" in doc:
+                deferred.append(doc)
+                out.corr_keys.update(_correlation_doc_keys(doc))
+                continue
+            compile_document(sig, out.source_id, doc, out, seen)
+        for doc in deferred:
+            compile_correlation(sig, out.source_id, doc, out, seen, limits)
+    finally:
+        sig.engine.meter = None
+        out.meter = None
+        out.by_key, out.na_keys, out.corr_keys = {}, set(), set()
     return out
 
 
@@ -787,18 +1010,34 @@ class SigmaRules:
         self.cut: dict[str, int] = {}       # rules over the overall cap, per source
         self.status = status if status is not None else []
         self.stats: Counter = Counter()
-        self._by_protocol: dict[str, list[_Compiled]] = {}
-        self._any: list[_Compiled] = []
+        # Rules by the protocol and event kind they can apply to (None: any), so an event is
+        # tried only against rules that could match it.
+        self._index: dict[tuple, list[_Compiled]] = {}
         # Correlation rules whose referenced rules were all kept, by source; and how many
         # were dropped because a rule they refer to is over the overall cap.
         self.correlations: dict[str, list[_Correlation]] = {}
         self.correlations_cut: dict[str, int] = {}
+        # Rules over the overall pattern and matcher budgets, per source and reason.
+        self.cut_budget: dict[str, Counter] = {}
         total = 0
+        size = cost = 0
         for src in sorted(sources, key=lambda s: s.source_id):
             room = max(0, self.limits.max_rules - total)
             kept = src.rules[:room]
             if len(src.rules) > room:
                 self.cut[src.source_id] = len(src.rules) - room
+            within = []
+            for r in kept:
+                reason = OVER_PATTERN_BUDGET if size + r.pattern_size > \
+                    self.limits.max_pattern_size else OVER_MATCHER_BUDGET if \
+                    cost + r.cost > self.limits.max_matcher_cost else ""
+                if reason:
+                    self.cut_budget.setdefault(src.source_id, Counter())[reason] += 1
+                    continue
+                size += r.pattern_size
+                cost += r.cost
+                within.append(r)
+            kept = within
             total += len(kept)
             self.sources.append(src)
             kept_ids = {r.meta.rule_id for r in kept}
@@ -807,11 +1046,9 @@ class SigmaRules:
             if len(corrs) < len(src.correlations):
                 self.correlations_cut[src.source_id] = len(src.correlations) - len(corrs)
             for r in kept:
-                if r.protocols is None:
-                    self._any.append(r)
-                else:
-                    for p in r.protocols:
-                        self._by_protocol.setdefault(p, []).append(r)
+                for p in (r.protocols if r.protocols is not None else (None,)):
+                    for e in (r.events if r.events is not None else (None,)):
+                        self._index.setdefault((p, e), []).append(r)
         self._active = {c.key: c for cs in self.correlations.values() for c in cs}
         # Rules not reported on their own: those a correlation in force refers to with
         # ``generate: false`` (pySigma disables a referenced rule's output the same way).
@@ -821,7 +1058,8 @@ class SigmaRules:
 
     @property
     def rule_count(self) -> int:
-        return sum(s.loaded for s in self.sources) - sum(self.cut.values())
+        return sum(s.loaded for s in self.sources) - sum(self.cut.values()) \
+            - sum(sum(c.values()) for c in self.cut_budget.values())
 
     @property
     def correlation_count(self) -> int:
@@ -835,9 +1073,11 @@ class SigmaRules:
         """The loaded correlation rules, by state key."""
         return dict(self._active)
 
-    def candidates(self, protocol: str) -> Iterator[_Compiled]:
-        yield from self._by_protocol.get(protocol, ())
-        yield from self._any
+    def candidates(self, protocol: str, event: Optional[str] = None) -> Iterator[_Compiled]:
+        """The rules an event of this protocol and kind is tried against."""
+        keys = dict.fromkeys(((protocol, event), (protocol, None), (None, event), (None, None)))
+        for key in keys:
+            yield from self._index.get(key, ())
 
     def match_event(self, normalized_event: object) -> list[RuleMatch]:
         """The rules this one normalized event (``agents.normevent.normalize``) matches,
@@ -852,22 +1092,32 @@ class SigmaRules:
         kind ``correlation``. ``line`` names the log line the event came from (a digest), so
         a line read again is not counted twice. A rule whose correlation says ``generate:
         false`` is not reported on its own. Never raises."""
+        return self.match_detail(normalized_event, state, line)[0]
+
+    def match_detail(self, normalized_event: object,
+                     state: Optional["CorrelationState"] = None, line: str = "",
+                     time_ms: Optional[int] = None) -> tuple[list[RuleMatch], bool]:
+        """As ``match``, and whether every candidate rule was tried: False when the time
+        budget (``time_ms``, else ``event_time_ms``) ran out first."""
         data = event_data(normalized_event)
-        if not data or (not self._any and not self._by_protocol):
-            return []
+        if not data or not self._index:
+            return [], True
         sig = _Sigma.get()
+        seen = bounded_fields(data, self.limits.max_field_chars)
         ev = sig.Event(timestamp=event_time(data),
                        logsource=sig.EventLogSource(product=WINNIE_PRODUCT),
-                       data=data, raw=keyword_text(data))
+                       data=seen, raw=keyword_text(seen))
         self.stats["events"] += 1
-        budget = self.limits.event_time_ms / 1000.0
+        budget = (self.limits.event_time_ms if time_ms is None else time_ms) / 1000.0
         start = time.monotonic()
         out: list[RuleMatch] = []
+        complete = True
         correlate = state is not None and bool(self._active) and \
             correlation_point(data) is not None
-        for r in self.candidates(data["protocol"]):
+        for r in self.candidates(data["protocol"], data.get("event")):
             if time.monotonic() - start > budget:
                 self.stats["events_cut_short"] += 1
+                complete = False
                 break
             try:
                 hit = r.matcher.matches(ev)
@@ -898,7 +1148,7 @@ class SigmaRules:
             for m in found:
                 if len(out) < MAX_MATCHES_PER_EVENT:
                     out.append(m)
-        return out
+        return out, complete
 
     def source_status(self) -> list[dict]:
         """Per source: rules and correlation rules loaded, left out by reason, not
@@ -909,11 +1159,17 @@ class SigmaRules:
             cut = self.cut.get(src.source_id, 0) + self.correlations_cut.get(src.source_id, 0)
             if cut:
                 left[OVER_TOTAL_CAP] = cut
-            out.append({"source_id": src.source_id, "rules": src.loaded - self.cut.get(
-                src.source_id, 0),
+            budget = self.cut_budget.get(src.source_id, Counter())
+            for reason, n in budget.items():
+                left[reason] = left.get(reason, 0) + n
+            entry = {"source_id": src.source_id, "rules": src.loaded - self.cut.get(
+                src.source_id, 0) - sum(budget.values()),
                 "correlations": len(self.correlations.get(src.source_id, ())),
                 "left_out": {k: left[k] for k in REASONS if left.get(k)},
-                "not_applicable": src.not_applicable})
+                "not_applicable": src.not_applicable}
+            if src.load_cut_short:
+                entry["load_cut_short"] = True
+            out.append(entry)
         return out
 
 
@@ -929,14 +1185,36 @@ def _digest(value: object) -> str:
                           ).hexdigest()[:STATE_DIGEST_LEN]
 
 
+def correlation_source(src: str) -> str:
+    """The source a correlation counts an address under: an IPv4 address itself, an IPv6
+    address its /64 (one network cannot pose as many sources and evict the others)."""
+    ip = ipaddress.ip_address(src)
+    if ip.version == 6 and ip.ipv4_mapped is not None:
+        return str(ip.ipv4_mapped)            # a dual-stack socket's form of an IPv4 client
+    if ip.version == 6:
+        return str(ipaddress.ip_network(f"{ip}/64", strict=False))
+    return str(ip)
+
+
+def _is_correlation_source(value: str) -> bool:
+    try:
+        if "/" in value:
+            net = ipaddress.ip_network(value)
+            return net.version == 6 and net.prefixlen == 64 and str(net) == value
+        ip = ipaddress.ip_address(value)
+        return ip.version == 4 and str(ip) == value
+    except ValueError:
+        return False
+
+
 def correlation_point(data: dict) -> Optional[tuple[str, float]]:
-    """The source address and time (seconds) a correlation counts an event at; None when
-    the event has no valid address or time."""
+    """The source (``correlation_source``) and time (seconds) a correlation counts an event
+    at; None when the event has no valid address or time."""
     src = data.get("src_ip")
     if not isinstance(src, str) or not _is_address(src) or "time" not in data:
         return None
     try:
-        return str(ipaddress.ip_address(src)), event_time(data).timestamp()
+        return correlation_source(src), event_time(data).timestamp()
     except (ValueError, OverflowError, OSError):
         return None
 
@@ -1045,8 +1323,8 @@ class CorrelationState:
                     not isinstance(raw.get("sources"), dict):
                 raise ValueError
             for src, entry in list(raw["sources"].items())[-limits.correlation_max_sources:]:
-                if not isinstance(src, str) or not _is_address(src) or \
-                        str(ipaddress.ip_address(src)) != src or not isinstance(entry, dict):
+                if not isinstance(src, str) or not _is_correlation_source(src) or \
+                        not isinstance(entry, dict):
                     raise ValueError
                 entries = [_valid_entry(e) for e in entry.get("e", [])]
                 fired = entry.get("f", {})

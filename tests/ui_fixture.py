@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from agents import triage  # noqa: E402
+from agents import sigmamatch, triage  # noqa: E402
 from agents.addresses import public_for_tests  # noqa: E402
 from agents.playbooks import Playbook  # noqa: E402
 from agents.respond import approve, queue_enforce_action, reject  # noqa: E402
@@ -319,7 +319,8 @@ RULE_B = "7c3e2d2f-1e7b-4d4a-8b81-2a3f4e5d6c7b"
 
 
 def add_rule_records(tree: Tree, title: str = "Example download rule",
-                     author: str = "Example Author") -> dict[str, str]:
+                     author: str = "Example Author",
+                     incomplete: bool = False) -> dict[str, str]:
     """Write two SSH campaign records with Sigma rule matches beside ``build_tree``'s five,
     through ``triage.with_rule_matches`` as triage keeps them, and return their ids by name.
     ``rule_a`` matched ``RULE_A`` (titled ``title``, by ``author``, ATT&CK T1105) twice and
@@ -349,10 +350,14 @@ def add_rule_records(tree: Tree, title: str = "Example download rule",
 
     a = match(RULE_A, title, author, ["T1105"], "c1")
     b = match(RULE_B, "Example persistence rule", "", ["T1053.003"], "c2")
+    found_a = [a, a, b]
+    if incomplete:            # ``rule_a`` also has an event whose matching did not finish
+        found_a.append({**match("", sigmamatch.INCOMPLETE_TITLE, "", [], "c1"),
+                        "source_id": "", "kind": "incomplete", "level": ""})
     records = {
         "rule_a": triage.with_rule_matches(
             _record("campaign-ssh-198_51_100_91-rules", "campaign", "ssh", "198.51.100.91",
-                    at(16), "MALICIOUS"), Reader([a, a, b]), Item("198.51.100.91")),
+                    at(16), "MALICIOUS"), Reader(found_a), Item("198.51.100.91")),
         "rule_b": triage.with_rule_matches(
             _record("campaign-ssh-198_51_100_92-rules", "campaign", "ssh", "198.51.100.92",
                     at(18), "SUSPICIOUS"), Reader([a]), Item("198.51.100.92")),

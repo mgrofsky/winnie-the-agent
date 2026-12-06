@@ -408,11 +408,12 @@ RULE_TITLE_MAX = sigmamatch.TITLE_MAX
 
 
 class RuleMatchInfo(Strict):
-    source_id: str = Field(max_length=48, pattern=r"^[a-z0-9][a-z0-9_-]{0,47}$")
+    # Kind "incomplete" stands for events whose matching did not finish: no source or rule.
+    source_id: str = Field(max_length=48, pattern=r"^([a-z0-9][a-z0-9_-]{0,47})?$")
     format: Literal["sigma"]
-    kind: Literal["event", "correlation"]
-    rule_id: str = Field(pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-"
-                                 r"[0-9a-f]{12}$")
+    kind: Literal["event", "correlation", "incomplete"]
+    rule_id: str = Field(pattern=r"^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-"
+                                 r"[0-9a-f]{12})?$")
     title: str = Field(min_length=1, max_length=RULE_TITLE_MAX)
     author: str = Field(default="", max_length=sigmamatch.AUTHOR_MAX)
     level: Literal["", "informational", "low", "medium", "high", "critical"] = ""
@@ -435,6 +436,14 @@ class RuleMatchInfo(Strict):
         if v and not sigmamatch.TIME_RE.fullmatch(v):
             raise ValueError("not an ISO time")
         return v
+
+    @model_validator(mode="after")
+    def _ids(self) -> "RuleMatchInfo":
+        incomplete = self.kind == "incomplete"
+        if incomplete != (not self.source_id and not self.rule_id) or \
+                (incomplete and self.title != sigmamatch.INCOMPLETE_TITLE):
+            raise ValueError("source and rule ids go with the kind")
+        return self
 
 
 def rule_match_infos(matches: Iterable[dict]) -> list[RuleMatchInfo]:
@@ -2218,8 +2227,9 @@ def findings_lines(r: TriageRecord) -> list[str]:
     out += [f"feed {m.feed_name}: {m.value}" + (f", feed of {m.feed_date[:10]}"
                                                  if m.feed_date else "")
             for m in r.feed_matches]
-    out += [f"rule {m.title}" + (f" (by {m.author})" if m.author else "")
-            + (f": {m.level}" if m.level else "") + f", {_plural(m.count, 'event')}"
+    out += [(f"rule {m.title}" + (f" (by {m.author})" if m.author else "")
+             + (f": {m.level}" if m.level else "") if m.kind != "incomplete"
+             else m.title) + f", {_plural(m.count, 'event')}"
             for m in r.rule_matches]
     return out
 

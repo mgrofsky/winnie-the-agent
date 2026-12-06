@@ -17,6 +17,13 @@ carried between calls in ``rulecorr_state.json`` (mode 0600, atomic, no links, a
 on read). Write order: store, state, cursor; a stop between them reads the lines again and
 neither the store nor the state counts a line twice. A dry run writes neither.
 
+An event whose matching ``event_time_ms`` cut short is queued in ``rulematch_pending.json``
+(its line's offset and digest, and the fields an ``incomplete`` match records) and finished
+at the start of the next call with ``retry_time_ms``; cut short again, its line gone or the
+queue full, it is stored as a match of kind ``incomplete``. One call stops after
+``max_run_seconds`` before its next line, with the cursor at the last line finished. Write
+order: store, correlation state, queue, cursor.
+
 ``python -m agents rules match`` runs it by hand and ``run-all`` runs it before triage;
 ``python -m agents rules status`` shows per source the rules loaded, left out by reason,
 not applicable, the matches of the last day, and the cursor lag. Nothing here prints,
@@ -35,7 +42,9 @@ import ipaddress
 import json
 import logging
 import os
+import re
 import sqlite3
+import stat
 import time
 import urllib.parse
 from collections import Counter
@@ -53,6 +62,10 @@ SECTION = "rules"
 CURSOR_FILE = "rulematch_cursor.json"
 STORE_FILE = "rulematches.sqlite"
 CORRELATION_FILE = "rulecorr_state.json"
+PENDING_FILE = "rulematch_pending.json"
+MAX_PENDING_FILE = 4 * 1024 * 1024
+DEFAULT_MAX_RUN_SECONDS = 60.0
+DEFAULT_MAX_PENDING = 200
 # The correlation state file written and read back at most (an entry is about 110 bytes, so
 # the default bounds need about 11 MB); past it at save, the addresses seen longest ago go.
 MAX_CORRELATION_FILE = 64 * 1024 * 1024
@@ -82,6 +95,11 @@ class RulesSettings:
     max_stored: int = DEFAULT_MAX_STORED
     retention_days: float = DEFAULT_RETENTION_DAYS
     limits: sigmamatch.Limits = field(default_factory=sigmamatch.Limits)
+    # Wall-clock time one call may spend matching; past it the cursor is saved at the last
+    # line finished, so triage always gets its turn.
+    max_run_seconds: float = DEFAULT_MAX_RUN_SECONDS
+    # Events cut short by the time bound, queued to be finished at the next call.
+    max_pending: int = DEFAULT_MAX_PENDING
 
     @classmethod
     def from_config(cls, config, state_dir, detections_dir) -> "RulesSettings":
@@ -125,7 +143,21 @@ class RulesSettings:
             max_rules_per_source=num("max_rules_per_source", d.max_rules_per_source, 1,
                                      50_000),
             max_rules=num("max_rules", d.max_rules, 1, 100_000),
+            max_rule_values=num("max_rule_values", d.max_rule_values, 1, 10_000),
+            max_rule_patterns=num("max_rule_patterns", d.max_rule_patterns, 1, 1_000),
+            max_pattern_length=num("max_pattern_length", d.max_pattern_length, 16, 65_536),
+            max_matcher_cost_per_source=num("max_matcher_cost_per_source",
+                                            d.max_matcher_cost_per_source, 1_000,
+                                            100_000_000),
+            max_matcher_cost=num("max_matcher_cost", d.max_matcher_cost, 1_000, 400_000_000),
+            max_pattern_size_per_source=num("max_pattern_size_per_source",
+                                            d.max_pattern_size_per_source, 1_000,
+                                            100_000_000),
+            max_pattern_size=num("max_pattern_size", d.max_pattern_size, 1_000, 400_000_000),
+            load_time_s=num("load_time_s", d.load_time_s, 1, 3_600, float),
             event_time_ms=num("event_time_ms", d.event_time_ms, 1, 10_000),
+            max_field_chars=num("max_field_chars", d.max_field_chars, 64, 65_536),
+            retry_time_ms=num("retry_time_ms", d.retry_time_ms, 1, 60_000),
             correlation_max_sources=num("correlation_max_sources",
                                         d.correlation_max_sources, 1, 100_000),
             correlation_max_events=num("correlation_max_events", d.correlation_max_events,
@@ -138,7 +170,10 @@ class RulesSettings:
                    max_bytes_per_run=num("max_bytes_per_run", DEFAULT_MAX_BYTES, 65_536,
                                          1024 * 1024 * 1024),
                    max_stored=num("max_stored", DEFAULT_MAX_STORED, 100, 5_000_000),
-                   retention_days=max(0.0, retention), limits=limits)
+                   retention_days=max(0.0, retention), limits=limits,
+                   max_run_seconds=num("max_run_seconds", DEFAULT_MAX_RUN_SECONDS, 1, 86_400,
+                                       float),
+                   max_pending=num("max_pending", DEFAULT_MAX_PENDING, 1, 100_000))
 
 
 # ---- the store -----------------------------------------------------------------------------
@@ -202,6 +237,38 @@ def _match_from_row(row: Iterable) -> Optional[dict]:
     return m.as_dict()
 
 
+STORE_SIDE_FILES = ("-journal", "-wal", "-shm")
+
+
+def _check_store_entries(path: Path, *, create: bool) -> None:
+    """Open the store's directory once and check its entries there: the store and its
+    journal, WAL and shared-memory files must not be links (``OSError`` if one is). With
+    ``create`` the store is created, mode 0600, without following a link. The directory is
+    then checked to be the one the path still names, so SQLite opens the files checked.
+    The state directory must be writable only by the agents user: between this check and
+    SQLite's open, only that user can change the entries."""
+    dir_fd = os.open(path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        for name in (path.name, *(path.name + s for s in STORE_SIDE_FILES)):
+            try:
+                st = os.lstat(name, dir_fd=dir_fd)
+            except FileNotFoundError:
+                continue
+            if stat.S_ISLNK(st.st_mode):
+                raise OSError(f"{name} is a link")
+            if name == path.name and not stat.S_ISREG(st.st_mode):
+                raise OSError(f"{name} is not a file")
+        if create:
+            fd = os.open(path.name, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0),
+                         0o600, dir_fd=dir_fd)
+            os.close(fd)
+        here, there = os.fstat(dir_fd), os.stat(path.parent)
+        if (here.st_dev, here.st_ino) != (there.st_dev, there.st_ino):
+            raise OSError("the state directory changed while the store was opened")
+    finally:
+        os.close(dir_fd)
+
+
 class MatchStore:
     """The SQLite store at ``<state dir>/rulematches.sqlite`` (mode 0600). A link at the path
     is refused."""
@@ -212,11 +279,8 @@ class MatchStore:
 
     @contextlib.contextmanager
     def _open(self):
-        if self.path.is_symlink():
-            raise OSError(f"{self.path.name} is a link")
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(self.path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
-        os.close(fd)
+        _check_store_entries(self.path, create=True)
         con = sqlite3.connect(str(self.path), timeout=BUSY_TIMEOUT, isolation_level=None)
         try:
             con.executescript(_SCHEMA)
@@ -280,7 +344,8 @@ class MatchReader:
         if not self.path.is_file() or self.path.is_symlink():
             return []
         try:
-            uri = "file:" + urllib.parse.quote(str(self.path.resolve())) + "?mode=ro"
+            _check_store_entries(self.path, create=False)
+            uri ="file:" + urllib.parse.quote(str(self.path.resolve())) + "?mode=ro"
             con = sqlite3.connect(uri, uri=True, timeout=BUSY_TIMEOUT)
         except Exception:  # noqa: BLE001 - an unreadable store answers with nothing
             return []
@@ -345,8 +410,14 @@ class MatchReader:
     def counts_since(self, cutoff: float) -> dict[str, int]:
         """Matches per source with an event time at or after ``cutoff``."""
         return {sid: n for sid, n in self._query(
-            "SELECT source_id, COUNT(*) FROM matches WHERE ts >= ? GROUP BY source_id",
-            (cutoff,)) if isinstance(sid, str)}
+            "SELECT source_id, COUNT(*) FROM matches WHERE ts >= ? AND kind != 'incomplete' "
+            "GROUP BY source_id", (cutoff,)) if isinstance(sid, str)}
+
+    def incomplete_since(self, cutoff: float) -> int:
+        """Events whose matching did not finish, with an event time at or after ``cutoff``."""
+        rows = self._query("SELECT COUNT(*) FROM matches WHERE ts >= ? AND kind = "
+                           "'incomplete'", (cutoff,))
+        return int(rows[0][0]) if rows and isinstance(rows[0][0], int) else 0
 
 
 # ---- correlation state ---------------------------------------------------------------------
@@ -363,23 +434,7 @@ def load_correlation_state(path, rules: "sigmamatch.SigmaRules") -> "sigmamatch.
     active = rules.active_correlations()
     if not path.exists() and not path.is_symlink():
         return sigmamatch.CorrelationState(rules.limits, active)
-    note = ""
-    raw = None
-    try:
-        if path.is_symlink():
-            raise _StateRefused("is a link")
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-        with os.fdopen(fd, "rb") as f:
-            if os.fstat(f.fileno()).st_size > MAX_CORRELATION_FILE:
-                raise _StateRefused("is too large")
-            data = f.read(MAX_CORRELATION_FILE + 1)
-        if len(data) > MAX_CORRELATION_FILE:
-            raise _StateRefused("is too large")
-        raw = json.loads(data.decode("utf-8"))
-    except _StateRefused as exc:
-        note = f"{CORRELATION_FILE} {exc}; starting empty"
-    except (OSError, ValueError, RecursionError):
-        note = f"{CORRELATION_FILE} cannot be read; starting empty"
+    raw, note = _read_private_json(path, MAX_CORRELATION_FILE)
     state = sigmamatch.CorrelationState.from_dict(raw, rules.limits, active)
     if note:
         state.note = note
@@ -392,22 +447,34 @@ class _StateRefused(Exception):
     pass
 
 
-def save_correlation_state(path, state: "sigmamatch.CorrelationState") -> None:
-    """Write the state atomically, mode 0600. A link at the path is refused (``OSError``)."""
-    path = Path(path)
+def _read_private_json(path: Path, cap: int) -> tuple[object, str]:
+    """A state file read back: (its JSON, "") or (None, why it was not used). A missing file
+    is (None, ""). A link is not followed. Never raises."""
+    if not path.exists() and not path.is_symlink():
+        return None, ""
+    try:
+        if path.is_symlink():
+            raise _StateRefused("is a link")
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        with os.fdopen(fd, "rb") as f:
+            if os.fstat(f.fileno()).st_size > cap:
+                raise _StateRefused("is too large")
+            data = f.read(cap + 1)
+        if len(data) > cap:
+            raise _StateRefused("is too large")
+        return json.loads(data.decode("utf-8")), ""
+    except _StateRefused as exc:
+        return None, f"{path.name} {exc}; starting empty"
+    except (OSError, ValueError, RecursionError):
+        return None, f"{path.name} cannot be read; starting empty"
+
+
+def _write_private(path: Path, data: bytes) -> None:
+    """Write a state file atomically, mode 0600. A link at the path is refused
+    (``OSError``)."""
     if path.is_symlink():
         raise OSError(f"{path.name} is a link")
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = state.to_dict()
-    data = json.dumps(payload, separators=(",", ":")).encode()
-    # Within the read cap, whatever the bounds: the addresses seen longest ago go first.
-    while len(data) > MAX_CORRELATION_FILE and payload["sources"]:
-        names = list(payload["sources"])
-        drop = max(1, len(names) // 10)
-        for name in names[:drop]:
-            del payload["sources"][name]
-        state.stats["sources_trimmed"] += drop
-        data = json.dumps(payload, separators=(",", ":")).encode()
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     with contextlib.suppress(FileNotFoundError):
         os.unlink(tmp)                                 # left by a run that stopped
@@ -423,6 +490,80 @@ def save_correlation_state(path, state: "sigmamatch.CorrelationState") -> None:
         with contextlib.suppress(OSError):
             os.unlink(tmp)
         raise
+
+
+def save_correlation_state(path, state: "sigmamatch.CorrelationState") -> None:
+    """Write the state atomically, mode 0600. A link at the path is refused (``OSError``)."""
+    path = Path(path)
+    payload = state.to_dict()
+    data = json.dumps(payload, separators=(",", ":")).encode()
+    # Within the read cap, whatever the bounds: the addresses seen longest ago go first.
+    while len(data) > MAX_CORRELATION_FILE and payload["sources"]:
+        names = list(payload["sources"])
+        drop = max(1, len(names) // 10)
+        for name in names[:drop]:
+            del payload["sources"][name]
+        state.stats["sources_trimmed"] += drop
+        data = json.dumps(payload, separators=(",", ":")).encode()
+    _write_private(path, data)
+
+
+# ---- events whose matching was cut short ---------------------------------------------------
+
+PENDING_VERSION = 1
+_DIGEST_RE = re.compile(r"[0-9a-f]{64}")
+
+
+def pending_path(state_dir) -> Path:
+    return Path(state_dir) / PENDING_FILE
+
+
+def _pending_entry(offset: int, digest: str, data: dict) -> dict:
+    """What the queue keeps of an event cut short: where its line is, the line's digest, and
+    the fields an ``incomplete`` match records (time, protocol, connection, address)."""
+    return {"o": offset, "d": digest, "t": data.get("time", ""), "p": data.get("protocol", ""),
+            "s": data.get("session", ""), "a": data.get("src_ip", "")}
+
+
+def _entry_data(entry: dict) -> dict:
+    return {"time": entry["t"], "protocol": entry["p"], "session": entry["s"],
+            "src_ip": entry["a"]}
+
+
+def load_pending(path, cap: int) -> tuple[list[dict], str]:
+    """The queue of events to finish, oldest first, at most ``cap``; and a note when the
+    file was not used. Never raises."""
+    raw, note = _read_private_json(Path(path), MAX_PENDING_FILE)
+    if raw is None:
+        return [], note
+    out = []
+    try:
+        if not isinstance(raw, dict) or raw.get("version") != PENDING_VERSION or \
+                not isinstance(raw.get("events"), list):
+            raise ValueError
+        for e in raw["events"]:
+            if not (isinstance(e, dict) and set(e) == {"o", "d", "t", "p", "s", "a"}
+                    and isinstance(e["o"], int) and not isinstance(e["o"], bool)
+                    and e["o"] >= 0 and isinstance(e["d"], str) and _DIGEST_RE.fullmatch(e["d"])
+                    and all(isinstance(e[k], str) for k in "tpsa")
+                    and sigmamatch.incomplete_match(_entry_data(e)) is not None):
+                raise ValueError
+            out.append(e)
+    except (ValueError, TypeError, KeyError):
+        return [], f"{PENDING_FILE} is malformed; starting empty"
+    return out[-cap:], ""
+
+
+def save_pending(path, entries: list[dict]) -> None:
+    _write_private(Path(path), json.dumps({"version": PENDING_VERSION, "events": entries},
+                                          separators=(",", ":")).encode())
+
+
+def _record_at(log_path, offset: int) -> Optional[dict]:
+    """The log record whose line starts at ``offset``, or None."""
+    for line_start, _end, rec in iter_records(log_path, offset):
+        return rec if line_start == offset and isinstance(rec, dict) else None
+    return None
 
 
 # ---- the stage -----------------------------------------------------------------------------
@@ -472,11 +613,46 @@ def run(settings: RulesSettings, state_dir, log_path, *, rules=None, dry_run: bo
     end = start
     rows: list[tuple[str, sigmamatch.RuleMatch]] = []
     began = time.monotonic()
+    deadline = began + settings.max_run_seconds
+    summary.update({"retried": 0, "incomplete": 0, "queued": 0, "time_bound": False})
+
+    def incomplete(entry: dict) -> None:
+        m = sigmamatch.incomplete_match(_entry_data(entry))
+        if m is not None:
+            rows.append((row_key(entry["d"], m), m))
+            summary["incomplete"] += 1
+
+    # Events cut short at an earlier call, finished first with a larger budget; one cut
+    # short again, or whose line is gone, is stored as an incomplete match.
+    pending, note = load_pending(pending_path(state_dir), settings.max_pending)
+    if note:
+        summary["pending_note"] = note
+        log.warning("rules: %s", note)
+    waiting: list[dict] = []
+    for i, entry in enumerate(pending):
+        if time.monotonic() > deadline:
+            waiting = pending[i:]
+            summary["time_bound"] = True
+            break
+        rec = _record_at(log_path, entry["o"])
+        if rec is not None and _line_digest(rec) == entry["d"] and rules.rule_count:
+            found, complete = rules.match_detail(
+                normevent.normalize(rec), corr_state, entry["d"][:STATE_LINE_DIGEST],
+                time_ms=settings.limits.retry_time_ms)
+            rows.extend((row_key(entry["d"], m), m) for m in found)
+            summary["retried"] += 1
+            if complete:
+                continue
+        incomplete(entry)
     for line_start, line_end, rec in iter_records(log_path, start):
         # The byte bound never stops the first line, so one long line cannot stall the stage.
         if summary["lines"] >= settings.max_lines_per_run or \
                 (summary["lines"] and line_end - start > settings.max_bytes_per_run):
             summary["more_pending"] = True
+            break
+        # The time bound stops before a line; the cursor is saved after the last one done.
+        if summary["lines"] and time.monotonic() > deadline:
+            summary["more_pending"] = summary["time_bound"] = True
             break
         summary["lines"] += 1
         end = line_end
@@ -485,14 +661,20 @@ def run(settings: RulesSettings, state_dir, log_path, *, rules=None, dry_run: bo
             continue
         if not rec or not rules.rule_count:
             continue
-        # The line's digest names its rows, and lets the correlation state count a line
-        # read again (after a stop before the cursor was saved) only once.
-        digest = _line_digest(rec) if corr_state is not None else ""
-        found = rules.match(normevent.normalize(rec), corr_state, digest[:STATE_LINE_DIGEST])
+        # The line's digest names its rows, lets the correlation state count a line read
+        # again (after a stop before the cursor was saved) only once, and finds the line
+        # again if its matching is cut short.
+        digest = _line_digest(rec)
+        event = normevent.normalize(rec)
+        found, complete = rules.match_detail(event, corr_state, digest[:STATE_LINE_DIGEST])
         summary["events"] += 1
-        if found:
-            digest = digest or _line_digest(rec)
-            rows.extend((row_key(digest, m), m) for m in found)
+        rows.extend((row_key(digest, m), m) for m in found)
+        if not complete and all(e["d"] != digest for e in waiting):
+            waiting.append(_pending_entry(line_start, digest, sigmamatch.event_data(event)))
+            summary["queued"] += 1
+            while len(waiting) > settings.max_pending:
+                incomplete(waiting.pop(0))      # the queue is full: never silent
+    summary["pending"] = len(waiting)
     summary["matches"] = len(rows)
     summary["correlation_matches"] = sum(m.kind == "correlation" for _, m in rows)
     summary["seconds"] = round(time.monotonic() - began, 3)
@@ -528,6 +710,13 @@ def run(settings: RulesSettings, state_dir, log_path, *, rules=None, dry_run: bo
             summary["error"] = f"correlation state not written ({type(exc).__name__})"
             log.error("rules: %s; the cursor stays where it was", summary["error"])
             return summary
+    try:
+        if waiting or pending or pending_path(state_dir).exists():
+            save_pending(pending_path(state_dir), waiting)
+    except OSError as exc:
+        summary["error"] = f"pending events not written ({type(exc).__name__})"
+        log.error("rules: %s; the cursor stays where it was", summary["error"])
+        return summary
     if end > start:
         cursor.set_position(end, log_path, before)
         cursor.save()
@@ -546,7 +735,10 @@ def status(settings: RulesSettings, state_dir, log_path, *, rules=None,
     state_dir = Path(state_dir)
     if rules is None:
         rules = sigmamatch.load(settings.feeds, settings.limits, now=now)
-    day = MatchReader(store_path(state_dir)).counts_since(now.timestamp() - 86400)
+    reader = MatchReader(store_path(state_dir))
+    day = reader.counts_since(now.timestamp() - 86400)
+    incomplete = reader.incomplete_since(now.timestamp() - 86400)
+    pending, _note = load_pending(pending_path(state_dir), settings.max_pending)
     by_id = {s["source_id"]: s for s in rules.source_status()}
     sources = []
     for info in rules.status:
@@ -565,7 +757,8 @@ def status(settings: RulesSettings, state_dir, log_path, *, rules=None,
             lag = max(0, log_end - cursor.start_offset(log_path))
     return {"enabled": settings.enabled, "feeds_enabled": bool(
         getattr(settings.feeds, "enabled", False)), "sources": sources, "lag_bytes": lag,
-        "rules": rules.rule_count, "correlations": rules.correlation_count}
+        "rules": rules.rule_count, "correlations": rules.correlation_count,
+        "incomplete_last_day": incomplete, "pending": len(pending)}
 
 
 def status_text(out: dict) -> str:
@@ -575,7 +768,9 @@ def status_text(out: dict) -> str:
              f"rules loaded: {out.get('rules', 0)}"
              f" (and {out.get('correlations', 0)} correlation rules)",
              f"cursor lag: {out.get('lag_bytes') if out.get('lag_bytes') is not None else '-'}"
-             " bytes"]
+             " bytes",
+             f"matching not finished: {out.get('incomplete_last_day', 0)} events in the last "
+             f"day, {out.get('pending', 0)} waiting to be tried again"]
     for s in out.get("sources", []):
         left = Counter(s.get("left_out") or {})
         lines.append(
@@ -586,7 +781,8 @@ def status_text(out: dict) -> str:
             + (" (" + ", ".join(f"{k}: {n}" for k, n in sorted(left.items())) + ")"
                if left else "")
             + f", {s.get('matches_last_day', 0)} matches in the last day"
-            + (", stale" if s.get("stale") else ""))
+            + (", stale" if s.get("stale") else "")
+            + (", loaded only in part (load time bound)" if s.get("load_cut_short") else ""))
     return "\n".join(lines)
 
 

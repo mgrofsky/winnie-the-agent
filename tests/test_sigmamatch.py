@@ -191,12 +191,17 @@ def test_a_keyword_is_searched_in_the_text_fields_and_not_the_routing_ones():
                        ev(command="id"))
 
 
-def test_a_rule_is_tried_only_on_its_log_sources_protocols():
+def test_a_rule_is_tried_only_on_its_log_sources_protocols_and_events():
     r = rule(sel(**{"CommandLine|contains": "id"}),
              {"category": "process_creation", "product": "linux"})
-    rules = matcher(r)
-    assert {c.meta.rule_id for c in rules.candidates("telnet")} == {r["id"]}
-    assert list(rules.candidates("http")) == []
+    auth = rule(sel(**{"User": "admin"}), {"category": "authentication"})
+    any_ = rule(sel(command="id"))
+    rules = matcher(r, auth, any_)
+    ids = lambda *a: {c.meta.rule_id for c in rules.candidates(*a)}  # noqa: E731
+    assert ids("telnet", "command") == {r["id"], any_["id"]}
+    assert ids("telnet", "auth_attempt") == {auth["id"], any_["id"]}
+    assert ids("http", "command") == {any_["id"]}
+    assert ids("telnet", "connect") == {any_["id"]}
 
 
 # ---- rules that cannot apply here, and files of several rules ----------------------------
@@ -287,9 +292,160 @@ def test_a_huge_list_is_refused_by_the_node_count():
     r = rule(sel(command=[f"v{i}" for i in range(5000)]))
     src = _load(_one(r), Limits(max_yaml_nodes=1000))
     assert src.left_out == {sigmamatch.YAML_NODES: 1}
-    # Under the bound it loads and matches.
+    # Under the node bound it parses, and is then left out by the value cap.
     src = _load(_one(r))
-    assert src.loaded == 1
+    assert src.left_out == {sigmamatch.TOO_MANY_VALUES: 1}
+    # Past the value cap, its matcher (5,000 squared) is over the matcher budget.
+    src = _load(_one(r), Limits(max_rule_values=6000))
+    assert src.left_out == {sigmamatch.OVER_MATCHER_BUDGET: 1}
+
+
+def _heavy(n: int) -> dict:
+    """One rule of n keywords and n regular expressions (the review's hostile file is
+    n = 10,000: about 537 KB)."""
+    return rule({"kw": [f"keyword-{i:05d}-abcdefghij" for i in range(n)],
+                 "sel": {"command|re": [f"pattern-{i:05d}-a+b*c" for i in range(n)]},
+                 "condition": "kw or sel"})
+
+
+def test_a_heavy_rule_is_refused_before_its_matcher_is_built():
+    import tracemalloc
+
+    data = _one(_heavy(10_000))
+    assert len(data) > 500_000
+    tracemalloc.start()
+    start = time.monotonic()
+    try:
+        src = _load(data)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    # The parser checks each pattern as it reads it, so the pattern cap stops it first.
+    assert src.loaded == 0 and set(src.left_out) <= {sigmamatch.TOO_MANY_VALUES,
+                                                     sigmamatch.TOO_MANY_PATTERNS}
+    assert sum(src.left_out.values()) == 1
+    # Unbounded, building it took about 8 s and 4.5 GB; refused, it is parsed only.
+    assert peak < 150 * 1024 * 1024, peak
+    assert time.monotonic() - start < 5
+
+
+def test_rule_value_and_pattern_caps():
+    keywords = rule({"kw": [f"k{i}" for i in range(300)], "condition": "kw"})
+    assert _load(_one(keywords)).left_out == {sigmamatch.TOO_MANY_VALUES: 1}
+    assert _load(_one(keywords), Limits(max_rule_values=400)).loaded == 1
+    many = rule(sel(**{"command|re": [f"a{i}b+" for i in range(40)]}))
+    assert _load(_one(many)).left_out == {sigmamatch.TOO_MANY_PATTERNS: 1}
+    assert _load(_one(many), Limits(max_rule_patterns=40)).loaded == 1
+    # A long |contains or wildcard list is bounded by the value cap, not the pattern cap.
+    wild = rule(sel(**{"command|contains": [f"w{i}" for i in range(60)]}))
+    assert _load(_one(wild)).loaded == 1
+    long = rule(sel(**{"command|re": "a" * 2000}))
+    assert _load(_one(long)).left_out == {sigmamatch.PATTERN_TOO_LONG: 1}
+    long_wild = rule(sel(**{"command|contains": "b" * 2000}))
+    assert _load(_one(long_wild)).left_out == {sigmamatch.PATTERN_TOO_LONG: 1}
+
+
+def test_a_detection_named_again_and_again_counts_each_time():
+    import tracemalloc
+
+    # 100 values, named 20 times: 2,000 comparisons from a file of 1.5 KB. Unbounded, this
+    # kept 62 MB; it is refused before its matcher is built.
+    r = rule(sel(command=[f"v{i:04d}" for i in range(100)],
+                 condition=" or ".join(["sel"] * 20)))
+    data = _one(r)
+    assert len(data) < 2_000
+    tracemalloc.start()
+    try:
+        src = _load(data)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert src.left_out == {sigmamatch.TOO_MANY_VALUES: 1}
+    assert peak < 20 * 1024 * 1024, peak
+    twice = rule(sel(command=[f"v{i:04d}" for i in range(100)], condition="sel or sel"))
+    assert _load(_one(twice)).loaded == 1
+
+
+def test_a_file_of_rules_at_the_value_cap_stops_at_the_matcher_budget():
+    import tracemalloc
+
+    # 80 rules of 250 values each: unbounded, they kept 125 MB and took 5 s to load. The
+    # matcher budget (comparisons squared, per source) stops them.
+    docs = [rule(sel(command=[f"v{i:04d}" for i in range(250)])) for _ in range(80)]
+    data = yaml.safe_dump_all(docs).encode()
+    assert len(data) < 1024 * 1024
+    tracemalloc.start()
+    try:
+        src = _load(data)
+        current, _ = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    cost = 250 ** 2                       # 250 comparisons
+    expected = Limits().max_matcher_cost_per_source // cost
+    assert src.loaded == expected and src.left_out == {
+        sigmamatch.OVER_MATCHER_BUDGET: 80 - expected}
+    assert current < 80 * 1024 * 1024, current
+    # Over every source too.
+    a = _load(yaml.safe_dump_all(docs[:20]).encode())
+    b = compile_source("b", [("x.yml", yaml.safe_dump_all(docs[20:40]).encode())], Limits())
+    rules = SigmaRules([a, b], Limits(max_matcher_cost=cost * 25))
+    assert rules.rule_count == 25
+    (sb,) = [s for s in rules.source_status() if s["source_id"] == "hostile"]
+    assert sb["left_out"] == {sigmamatch.OVER_MATCHER_BUDGET: 15}
+
+
+def test_the_pattern_budget_per_source_and_overall():
+    docs = [rule(sel(**{"command|re": f"(x{i}|y{i})" + "z{1,50}"})) for i in range(20)]
+    sizes = [r.pattern_size for r in compile_rules("s", docs).rules]
+    assert len(sizes) == 20 and all(s > 0 for s in sizes)
+    budget = sum(sizes[:5])
+    src = compile_rules("s", docs, Limits(max_pattern_size_per_source=budget))
+    assert src.loaded == 5 and src.left_out == {sigmamatch.OVER_PATTERN_BUDGET: 15}
+    a, b = compile_rules("a", docs[:10]), compile_rules("b", docs[10:])
+    rules = SigmaRules([a, b], Limits(max_pattern_size=sum(sizes[:12])))
+    assert rules.rule_count == 12
+    (sb,) = [s for s in rules.source_status() if s["source_id"] == "b"]
+    assert sb["rules"] == 2 and sb["left_out"] == {sigmamatch.OVER_PATTERN_BUDGET: 8}
+
+
+def test_a_source_over_the_load_time_bound_keeps_what_it_compiled(monkeypatch):
+    clock = iter(range(1000))
+    monkeypatch.setattr(sigmamatch.time, "monotonic", lambda: float(next(clock)))
+    docs = [rule(sel(command=f"c{i}")) for i in range(10)]
+    src = compile_rules("slow", docs, Limits(load_time_s=3.5))
+    monkeypatch.undo()
+    assert 0 < src.loaded < 10 and src.load_cut_short
+    status = SigmaRules([src]).source_status()[0]
+    assert status["load_cut_short"] is True and status["rules"] == src.loaded
+
+
+def test_a_long_field_is_matched_as_its_start_and_end():
+    data = {"command": "head-mark " + "A" * 10_000 + " tail-mark", "protocol": "ssh"}
+    seen = sigmamatch.bounded_fields(data, 100)
+    assert len(seen["command"]) == 100 + len(sigmamatch.FIELD_SEAM)
+    assert seen["command"].startswith("head-mark") and seen["command"].endswith("tail-mark")
+    assert seen["protocol"] == "ssh" and data["command"].endswith("tail-mark")
+    head = rule(sel(**{"command|startswith": "head-mark"}))
+    tail = rule(sel(**{"command|endswith": "tail-mark"}))
+    middle = rule(sel(**{"command|contains": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}))
+    m = matcher(head, tail, middle, limits=Limits(max_field_chars=64))
+    # (Fields are already clipped at the normalized event's longest, 4,096.)
+    titles = {x.title for x in m.match_event(ev(command="head-mark " + "B" * 3000
+                                                + " tail-mark"))}
+    assert titles == {head["title"], tail["title"]}
+    # What the match keeps of the event is not cut.
+    (hit,) = matcher(head).match_event(ev(command="head-mark " + "B" * 3000))
+    assert hit.session == "c0ffee01"
+
+
+def test_an_incomplete_match_has_no_source_or_rule():
+    m = sigmamatch.incomplete_match(ev())
+    assert (m.kind, m.source_id, m.rule_id, m.title) == (
+        "incomplete", "", "", sigmamatch.INCOMPLETE_TITLE)
+    with pytest.raises(ValueError):
+        sigmamatch.RuleMatch(**{**m.as_dict(), "techniques": (), "title": "other"})
+    with pytest.raises(ValueError):
+        sigmamatch.RuleMatch(**{**m.as_dict(), "techniques": (), "kind": "event"})
 
 
 def test_thousands_of_rules_stop_at_the_caps():

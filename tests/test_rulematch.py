@@ -76,6 +76,20 @@ def test_off_by_default_and_from_config():
         with pytest.raises(rulematch.ConfigError):
             RulesSettings.from_config(cfg, "/nonexistent/state", "/nonexistent/det")
     assert run(RulesSettings(), "/nonexistent", "/nonexistent.log") == {"status": "disabled"}
+    cfg = configparser.ConfigParser()
+    cfg.read_string("[rules]\nmax_rule_values = 100\nmax_rule_patterns = 8\n"
+                    "max_pattern_length = 256\nmax_pattern_size_per_source = 50000\n"
+                    "max_pattern_size = 90000\nload_time_s = 5\nmax_field_chars = 512\n"
+                    "retry_time_ms = 200\nmax_run_seconds = 30\nmax_pending = 10\n"
+                    "max_matcher_cost_per_source = 40000\nmax_matcher_cost = 80000\n")
+    s = RulesSettings.from_config(cfg, "/nonexistent/state", "/nonexistent/det")
+    lim = s.limits
+    assert (lim.max_matcher_cost_per_source, lim.max_matcher_cost) == (40000, 80000)
+    assert (lim.max_rule_values, lim.max_rule_patterns, lim.max_pattern_length,
+            lim.max_pattern_size_per_source, lim.max_pattern_size, lim.load_time_s,
+            lim.max_field_chars, lim.retry_time_ms) == (100, 8, 256, 50000, 90000, 5.0, 512,
+                                                        200)
+    assert (s.max_run_seconds, s.max_pending) == (30.0, 10)
 
 
 def test_only_new_lines_are_matched(stage):
@@ -148,6 +162,20 @@ def test_a_linked_store_is_refused(stage, tmp_path):
     assert "error" in out and target.read_bytes() == b""
 
 
+@pytest.mark.parametrize("suffix", ["-journal", "-wal", "-shm"])
+def test_a_linked_journal_or_wal_is_refused(stage, tmp_path, suffix):
+    log, state = stage
+    write_log(log, [_line(0, "wget a")])
+    target = tmp_path / ("elsewhere" + suffix)
+    target.write_bytes(b"keep")
+    (state / (rulematch.STORE_FILE + suffix)).symlink_to(target)
+    out = run(_settings(), state, log, rules=_rules(), now=NOW)
+    assert out["error"].startswith("rule match store not written (")
+    assert target.read_bytes() == b"keep"
+    assert not store_path(state).exists()
+    assert not (state / rulematch.CURSOR_FILE).exists()
+
+
 def test_work_per_call_is_bounded_and_the_lag_is_reported(stage):
     log, state = stage
     write_log(log, [_line(i, f"wget x{i}") for i in range(7)])
@@ -166,6 +194,112 @@ def test_work_per_call_is_bounded_and_the_lag_is_reported(stage):
     assert out["lines"] == 1 and out["more_pending"]
     out = run(_settings(max_bytes_per_run=65_536), state2, log2, rules=_rules(), now=NOW)
     assert out["lines"] == 1 and not out["more_pending"]
+
+
+def test_the_run_time_bound_saves_the_cursor_at_the_last_line_done(stage, monkeypatch):
+    import types
+
+    log, state = stage
+    write_log(log, [_line(i, f"wget x{i}") for i in range(6)])
+    clock = iter(range(10_000))
+    monkeypatch.setattr(rulematch, "time", types.SimpleNamespace(
+        monotonic=lambda: float(next(clock))))
+    out = run(_settings(max_run_seconds=2.5), state, log, rules=_rules(), now=NOW)
+    assert out["time_bound"] and out["more_pending"] and 0 < out["lines"] < 6
+    assert out["lag_bytes"] > 0 and out["stored"] == out["lines"]
+    done = out["lines"]
+    out = run(_settings(max_run_seconds=1000), state, log, rules=_rules(), now=NOW)
+    assert out["lines"] == 6 - done and not out["time_bound"] and out["lag_bytes"] == 0
+    assert len(_rows(state)) == 6
+
+
+def _cut_rules(n: int = 3) -> sigmamatch.SigmaRules:
+    """Rules that never finish within a zero budget."""
+    docs = [{"title": f"r{i}", "id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"cut-{i}")),
+             "logsource": {"product": "winnie"},
+             "detection": {"sel": {"command|contains": "wget"}, "condition": "sel"}}
+            for i in range(n)]
+    limits = sigmamatch.Limits(event_time_ms=0, retry_time_ms=0)
+    return sigmamatch.SigmaRules([sigmamatch.compile_rules("test", docs, limits)], limits)
+
+
+def _kinds(state_dir) -> list[tuple]:
+    con = sqlite3.connect(store_path(state_dir))
+    try:
+        return con.execute("SELECT kind, source_id, rule_id, title, session FROM matches "
+                           "WHERE kind = 'incomplete' ORDER BY ts").fetchall()
+    finally:
+        con.close()
+
+
+def test_an_event_cut_short_twice_is_stored_as_incomplete(stage):
+    log, state = stage
+    write_log(log, [_line(0, "wget a")])
+    limits = sigmamatch.Limits(event_time_ms=0, retry_time_ms=0)
+    out = run(_settings(limits=limits), state, log, rules=_cut_rules(), now=NOW)
+    assert out["queued"] == 1 and out["pending"] == 1 and out["incomplete"] == 0
+    assert (state / rulematch.PENDING_FILE).exists()
+    out = run(_settings(limits=limits), state, log, rules=_cut_rules(), now=NOW)
+    assert out["retried"] == 1 and out["incomplete"] == 1 and out["pending"] == 0
+    assert _kinds(state) == [("incomplete", "", "", sigmamatch.INCOMPLETE_TITLE, "conn0")]
+    st = rulematch.status(_settings(limits=limits), state, log, rules=_cut_rules(), now=NOW)
+    assert st["incomplete_last_day"] == 1 and st["pending"] == 0
+    assert "matching not finished: 1 events" in rulematch.status_text(st)
+
+
+def test_a_queued_event_finishes_at_the_next_run_with_the_larger_budget(stage):
+    log, state = stage
+    write_log(log, [_line(0, "wget a")])
+    cut = sigmamatch.Limits(event_time_ms=0, retry_time_ms=0)
+    run(_settings(limits=cut), state, log, rules=_cut_rules(), now=NOW)
+    # The retry budget comes from the settings; the first pass's from the rules (zero).
+    roomy = sigmamatch.Limits(event_time_ms=0, retry_time_ms=5_000)
+    out = run(_settings(limits=roomy), state, log, rules=_cut_rules(), now=NOW)
+    assert out["retried"] == 1 and out["incomplete"] == 0 and out["pending"] == 0
+    assert len(_rows(state)) == 3 and _kinds(state) == []
+
+
+def test_a_full_queue_and_a_lost_line_are_never_silent(stage):
+    log, state = stage
+    limits = sigmamatch.Limits(event_time_ms=0, retry_time_ms=0)
+    write_log(log, [_line(i, f"wget {i}") for i in range(3)])
+    out = run(_settings(limits=limits, max_pending=1), state, log, rules=_cut_rules(),
+              now=NOW)
+    assert out["queued"] == 3 and out["pending"] == 1 and out["incomplete"] == 2
+    # The log is replaced before the queued line is tried again: it is stored incomplete.
+    write_log(log, [_line(9, "id")])
+    out = run(_settings(limits=limits), state, log, rules=_cut_rules(), now=NOW)
+    assert out["incomplete"] == 1 and out["pending"] == 1       # the new line, queued
+    assert [k[4] for k in _kinds(state)] == ["conn0", "conn1", "conn2"]
+
+
+def test_a_padded_event_still_meets_the_last_of_4001_rules(stage):
+    """The review's scenario: 4,001 ordinary rules and a 4,096 character command. The first
+    pass is cut short (a 1 ms budget here, so on any machine); the event is queued and
+    finished at the next run, and the last rule's match is stored."""
+    log, state = stage
+    docs = [{"title": f"r{i}", "id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"pad-{i}")),
+             "logsource": {"category": "process_creation", "product": "linux"},
+             "detection": {"sel": {"CommandLine|contains": f"needle-{i:05d}"},
+                           "condition": "sel"}}
+            for i in range(4001)]
+    limits = sigmamatch.Limits(event_time_ms=1)
+    rules = sigmamatch.SigmaRules([sigmamatch.compile_rules("test", docs, limits)], limits)
+    command = "needle-04000 " + "A" * (4096 - 13)
+    write_log(log, [_line(0, command)])
+    out = run(_settings(limits=limits), state, log, rules=rules, now=NOW)
+    assert out["queued"] == 1 and out["stored"] == 0
+    out = run(_settings(limits=limits), state, log, rules=rules, now=NOW)
+    assert out["retried"] == 1 and out["incomplete"] == 0 and out["pending"] == 0
+    assert [r[1] for r in _rows(state)] == [docs[-1]["id"]]
+
+
+def test_a_malformed_queue_starts_empty(stage):
+    log, state = stage
+    (state / rulematch.PENDING_FILE).write_text('{"version": 1, "events": [{"o": -1}]}')
+    write_log(log, [_line(0, "wget a")])
+    out = run(_settings(), state, log, rules=_rules(), now=NOW)
+    assert "malformed" in out["pending_note"] and out["stored"] == 1
 
 
 def test_matching_the_same_lines_again_stores_nothing_new(stage):
