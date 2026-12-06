@@ -404,16 +404,19 @@ def feed_match_info(m: object) -> Optional[FeedMatchInfo]:
 # shown only; nothing acts on a rule match yet.
 
 RULE_MATCHES_MAX = 50
+FILE_RULE_MATCHES_MAX = 20
 RULE_TITLE_MAX = sigmamatch.TITLE_MAX
 
 
 class RuleMatchInfo(Strict):
-    # Kind "incomplete" stands for events whose matching did not finish: no source or rule.
+    # Kind "incomplete" stands for events (or a captured file) whose matching did not
+    # finish: no source or rule. Kind "file": a YARA rule that matched a captured file. A
+    # Sigma rule's id is a UUID, a YARA rule's its name.
     source_id: str = Field(max_length=48, pattern=r"^([a-z0-9][a-z0-9_-]{0,47})?$")
-    format: Literal["sigma"]
-    kind: Literal["event", "correlation", "incomplete"]
+    format: Literal["sigma", "yara"]
+    kind: Literal["event", "correlation", "incomplete", "file"]
     rule_id: str = Field(pattern=r"^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-"
-                                 r"[0-9a-f]{12})?$")
+                                 r"[0-9a-f]{12}|[A-Za-z_][A-Za-z0-9_]{0,127})?$")
     title: str = Field(min_length=1, max_length=RULE_TITLE_MAX)
     author: str = Field(default="", max_length=sigmamatch.AUTHOR_MAX)
     level: Literal["", "informational", "low", "medium", "high", "critical"] = ""
@@ -443,6 +446,11 @@ class RuleMatchInfo(Strict):
         if incomplete != (not self.source_id and not self.rule_id) or \
                 (incomplete and self.title != sigmamatch.INCOMPLETE_TITLE):
             raise ValueError("source and rule ids go with the kind")
+        rule_re = sigmamatch.YARA_RULE_ID_RE if self.format == "yara" else sigmamatch.RULE_ID_RE
+        if (self.rule_id and not rule_re.fullmatch(self.rule_id)) or \
+                (self.kind == "file" and self.format != "yara") or \
+                (self.kind == "correlation" and self.format != "sigma"):
+            raise ValueError("the rule id and kind go with the format")
         return self
 
 
@@ -454,7 +462,7 @@ def rule_match_infos(matches: Iterable[dict]) -> list[RuleMatchInfo]:
     for m in matches:
         if not isinstance(m, dict):
             continue
-        key = (m.get("source_id"), m.get("rule_id"), m.get("kind"))
+        key = (m.get("source_id"), m.get("rule_id"), m.get("kind"), m.get("format"))
         if key in out:
             out[key] = out[key].model_copy(update={"count": out[key].count + 1})
             continue
@@ -611,7 +619,10 @@ class FileEntry(Strict):
     that held that SHA-256 when the record was written (``FeedMatchInfo`` of kind ``hash``
     naming this file's hash); empty, and left out of the stored record, without one.
     ``family``, ``first_seen`` (a date) and ``file_type`` are what MalwareBazaar said about
-    the hash (``agents.bazaar``), each empty and left out when it said nothing. Shown only."""
+    the hash (``agents.bazaar``), each empty and left out when it said nothing.
+    ``rule_matches`` are the YARA rules that matched the captured bytes (``RuleMatchInfo`` of
+    format ``yara``, kind ``file``, or ``incomplete`` when the scan did not finish); empty
+    and left out without one. Shown only."""
     at: str = Field(max_length=40)
     op: Literal["write", "delete"]
     name: str = Field(max_length=MAX_FILE_OP_NAME)
@@ -625,11 +636,17 @@ class FileEntry(Strict):
     first_seen: str = Field(default="", pattern=_or_empty(MALWARE_FIRST_SEEN_PATTERN))
     file_type: str = Field(default="", max_length=32,
                            pattern=_or_empty(MALWARE_FILE_TYPE_PATTERN))
+    rule_matches: list[RuleMatchInfo] = Field(default_factory=list,
+                                              max_length=FILE_RULE_MATCHES_MAX)
 
     @model_validator(mode="after")
     def _matches_name_this_hash(self) -> "FileEntry":
         if any(m.kind != "hash" or m.value != self.sha256 for m in self.feed_matches):
             raise ValueError("a file's feed match must be a hash match of the file's SHA-256")
+        if self.rule_matches and (not self.sha256 or any(
+                m.format != "yara" or m.kind not in ("file", "incomplete")
+                for m in self.rule_matches)):
+            raise ValueError("a file's rule match must be a YARA match of its captured bytes")
         if (self.family or self.first_seen or self.file_type) and not self.sha256:
             raise ValueError("a MalwareBazaar answer needs the file's SHA-256")
         if self.first_seen:
@@ -1863,7 +1880,7 @@ def write_record(record: TriageRecord, reports_dir: Path) -> Path:
 def file_entry_unset(f: FileEntry) -> set[str]:
     """The optional keys of a file entry that are empty, which are left out when it is
     written or served."""
-    return {k for k in ("feed_matches", "family", "first_seen", "file_type")
+    return {k for k in ("feed_matches", "family", "first_seen", "file_type", "rule_matches")
             if not getattr(f, k)}
 
 
@@ -1957,23 +1974,43 @@ def with_rule_matches(record: TriageRecord, reader, item) -> TriageRecord:
     """``record`` with ``rule_matches`` from ``reader`` (``agents.rulematch.MatchReader``, a
     read of the local match store) for ``item``: an SSH session's matches by its connection
     id; a campaign's by the connection ids it kept, and, when it counted connections it did
-    not keep, by its source address, protocol and window. Only that field changes. Never
-    raises."""
-    if reader is None or record.rule_matches:
+    not keep, by its source address, protocol and window. Each captured file's YARA matches
+    are looked up by its SHA-256 (so every record of a file another source sent first gets
+    them too), kept on the file entry, and listed on the record. Only those fields change.
+    Never raises."""
+    if reader is None:
         return record
+    update: dict = {}
+    shas = list(dict.fromkeys(f.sha256 for f in record.files if f.sha256))[:FILES_KEPT]
     try:
-        if isinstance(item, Session):
-            found = reader.for_item([item.session_id])
-        else:
-            by_source = item.extra_connections > 0 and item.src_ip != UNVERIFIED_SOURCE \
-                and item.source_verified
-            found = reader.for_item(
-                sorted(item.connections), src_ip=item.src_ip if by_source else "",
-                protocol=item.protocol, start=item.window_start, end=item.window_end)
-        kept = rule_match_infos(found)
+        lookup = getattr(reader, "for_files", None)
+        by_file = (lookup(shas) or {}) if shas and callable(lookup) else {}
     except Exception:  # noqa: BLE001 - the reader promises not to raise; belt and braces
-        kept = []
-    return record.model_copy(update={"rule_matches": kept}) if kept else record
+        by_file = {}
+    if not record.rule_matches:
+        try:
+            if isinstance(item, Session):
+                found = reader.for_item([item.session_id])
+            else:
+                by_source = item.extra_connections > 0 and item.src_ip != UNVERIFIED_SOURCE \
+                    and item.source_verified
+                found = reader.for_item(
+                    sorted(item.connections), src_ip=item.src_ip if by_source else "",
+                    protocol=item.protocol, start=item.window_start, end=item.window_end)
+        except Exception:  # noqa: BLE001 - as above
+            found = []
+        # A file's matches come by its hash, once, whoever sent it.
+        found = [m for m in found if isinstance(m, dict) and not m.get("sha256")]
+        kept = rule_match_infos(found + [m for s in shas for m in by_file.get(s, ())])
+        if kept:
+            update["rule_matches"] = kept
+    if by_file and not any(f.rule_matches for f in record.files):
+        files = [f.model_copy(update={"rule_matches": infos}) if f.sha256 and (
+            infos := rule_match_infos(by_file.get(f.sha256, ()))[:FILE_RULE_MATCHES_MAX])
+            else f for f in record.files]
+        if any(f.rule_matches for f in files):
+            update["files"] = files
+    return record.model_copy(update=update) if update else record
 
 
 def _file_feed_matches(files: list[FileEntry],
@@ -2229,7 +2266,8 @@ def findings_lines(r: TriageRecord) -> list[str]:
             for m in r.feed_matches]
     out += [(f"rule {m.title}" + (f" (by {m.author})" if m.author else "")
              + (f": {m.level}" if m.level else "") if m.kind != "incomplete"
-             else m.title) + f", {_plural(m.count, 'event')}"
+             else m.title)
+            + f", {_plural(m.count, 'file' if m.format == 'yara' and m.kind != 'event' else 'event')}"
             for m in r.rule_matches]
     return out
 

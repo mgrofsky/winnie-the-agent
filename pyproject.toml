@@ -19,6 +19,7 @@ dependencies = [
     "langchain-anthropic>=1.7.10",
     "pyyaml>=6.0.3",
     "pysigma==2.4.*",
+    "yara-x==1.25.0",
 ]
 
 [project.optional-dependencies]

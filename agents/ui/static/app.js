@@ -2597,8 +2597,8 @@
   // The files and objects a campaign's source wrote or deleted, in log order. Names are
   // attacker text, set as text. A captured upload's SHA-256 shows as its first 12
   // characters with the full value in the title; a value of any other shape shows "-".
-  // The threat feeds that held the hash, and the malware family MalwareBazaar knew it as,
-  // are named beside it, as text.
+  // The threat feeds that held the hash, the malware family MalwareBazaar knew it as, and
+  // the YARA rules that matched the bytes are named beside it, as text.
   function fileOps(rows) {
     // A record keeps at most FILES_KEPT (100) entries; a full list may have had more.
     const s = section("Files (" + (rows.length >= 100 ? "first " : "") + num(rows.length) + ")", { flush: true });
@@ -2625,13 +2625,25 @@
         el("strong", { cls: "wrap", text: family || "known", attrs: { title: "MalwareBazaar" + (family ? " family " + family : "") + (detail ? ", " + detail : "") } }),
         detail ? el("span", { cls: "faint", text: " (" + detail + ")" }) : ""];
     };
+    // The YARA rules that matched the captured bytes, each as its title with its author (the
+    // rule's licence may ask for it), and a note when the scan did not finish.
+    const yaraNames = (f) => isHash(f.sha256)
+      ? [...new Set(arr(f.rule_matches).map(obj)
+        .filter((m) => m.format === "yara" && (m.kind === "file" || m.kind === "incomplete"))
+        .map((m) => m.kind === "incomplete" ? "scan did not finish"
+          : str(m.title) + (str(m.author) ? " (by " + str(m.author) + ")" : ""))
+        .filter(Boolean))]
+      : [];
     const hashCell = (f) => {
       const names = feedNames(f);
       const known = malware(f);
-      if (!names.length && !known.length) return hash(f.sha256);
+      const rules = yaraNames(f);
+      if (!names.length && !known.length && !rules.length) return hash(f.sha256);
       return el("span", "wrap", hash(f.sha256), ...known,
         ...(names.length ? [el("span", { cls: "muted", text: " · in feed: " }),
-          el("strong", { cls: "wrap", text: names.join(", "), attrs: { "aria-label": "Hash feed matches: " + names.join(", ") } })] : []));
+          el("strong", { cls: "wrap", text: names.join(", "), attrs: { "aria-label": "Hash feed matches: " + names.join(", ") } })] : []),
+        ...(rules.length ? [el("span", { cls: "muted", text: " · YARA: " }),
+          el("strong", { cls: "wrap", text: rules.join(", "), attrs: { "aria-label": "YARA rule matches: " + rules.join(", ") } })] : []));
     };
     s.body.append(table([
       { label: "Time" }, { label: "Action" }, { label: "Name" }, { label: "Bytes", num: true },
