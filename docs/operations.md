@@ -1697,8 +1697,8 @@ must provide:
 - Outbound HTTPS, tcp 443, from the process that runs the exchange stage (`ship` or
   `run-all`) to the hosts of the feeds that are on. For the catalog:
   `feodotracker.abuse.ch`, `www.spamhaus.org`, `rules.emergingthreats.net` and
-  `lists.blocklist.de`, and for `sigmahq-core` `github.com` and its download hosts
-  `objects.githubusercontent.com` and `release-assets.githubusercontent.com`; for a custom
+  `lists.blocklist.de`, and for `sigmahq-core` `github.com` and its download host
+  `release-assets.githubusercontent.com`; for a custom
   feed, its URL's host. With
   `[connector.malwarebazaar]` on, also `mb-api.abuse.ch`.
 - Each key as an environment variable or a mounted file, named in `feeds.toml`. The secret

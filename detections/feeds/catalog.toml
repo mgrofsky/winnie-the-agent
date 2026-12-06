@@ -71,10 +71,10 @@ expires_hours = 24
 [[feed]]
 id = "sigmahq-core"
 name = "SigmaHQ core rules"
-url = "https://github.com/SigmaHQ/sigma/releases/download/r2024-12-19/sigma_core.zip"
+url = "https://github.com/SigmaHQ/sigma/releases/download/r2026-07-01/sigma_core.zip"
 format = "archive"
 kind = "sigma"
-redirect_hosts = ["objects.githubusercontent.com", "release-assets.githubusercontent.com"]
+redirect_hosts = ["release-assets.githubusercontent.com"]
 interval_minutes = 1440
 needs_key = false
 terms_url = "https://github.com/SigmaHQ/Detection-Rule-License"
