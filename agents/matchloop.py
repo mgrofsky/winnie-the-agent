@@ -627,6 +627,10 @@ class MatchLoop:
                          and (st.only_if is None or scope_and_rules_met(
                              st.only_if, row.get("protocol", ""), [row]))
                          and not (st.action == "plant_token" and not self.seed)]
+                if not steps:
+                    # Nothing here for the loop to apply: no run is counted and no entry
+                    # is kept, so a later match that does meet a step still applies it.
+                    continue
                 hours = max(s.loop_action_ttl_hours, pb.cooldown_minutes / 60)
                 ledger["applied"][f"{source}|{pb.name}"] = _iso(
                     now + datetime.timedelta(hours=hours))
@@ -634,8 +638,6 @@ class MatchLoop:
                 share = f"{pb.name}|{source}"
                 ledger["by_source"][share] = ledger["by_source"].get(share, 0) + 1
                 applied_now += 1
-                if not steps:
-                    continue
                 holder = types.SimpleNamespace(src_ip=str(row["src_ip"]))
                 ops.extend((st, holder, pb) for st in steps)
                 last["actions"] += 1

@@ -353,6 +353,28 @@ def test_one_source_takes_only_a_share_of_the_cap(env):
     assert matchloop.source_share(SimpleNamespace(max_runs_per_day=200)) == 20
 
 
+def test_a_match_that_meets_no_step_counts_no_run(env):
+    (env.playbooks / "rule_match_high.toml").unlink()
+    (env.playbooks / "later.toml").write_text(
+        'name = "later"\nmax_runs_per_day = 5\ncooldown_minutes = 60\n'
+        '[when]\nrule_level_at_least = "high"\n[[steps]]\naction = "tarpit"\n'
+        '[steps.only_if]\nrule_level_at_least = "critical"\n', encoding="utf-8")
+    env.rules = _rules({"title": "Redis replica", "level": "critical",
+                        "id": str(uuid.uuid5(uuid.NAMESPACE_URL, "winnie-test-critical")),
+                        "logsource": {"product": "redis"},
+                        "detection": {"keywords": ["SLAVEOF"], "condition": "keywords"}})
+    loop = env.loop()
+    _append(env.log, _event())                       # a high match: the step is not met
+    loop.turn()
+    ledger = matchloop.read_ledger(env.state, env.clock.now())
+    assert ledger["counts"] == {} and ledger["applied"] == {} and ledger["by_source"] == {}
+    assert env.entry() is None
+    _append(env.log, _event(minutes=1, cmd="SLAVEOF 203.0.113.9 6379"))
+    loop.turn()
+    assert env.entry() is not None
+    assert matchloop.read_ledger(env.state, env.clock.now())["counts"] == {"later": 1}
+
+
 def test_a_clock_step_backwards_skips_no_match(env):
     loop = env.loop()
     _append(env.log, _event())
