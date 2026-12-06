@@ -27,6 +27,8 @@ Everything returned here was typed by attackers or derived from it. The rules:
   place. A decision names the ``view_hash`` the operator saw (the raw approval, what the
   card showed and, for ``publish_detection``, the files it names; for ``enforce``, the
   blocklist entry as listed); any difference now is a 409 and nothing changes.
+  ``POST /api/queue/bulk`` decides up to ``BULK_MAX`` approvals, each through the same
+  single-item path with its own ``view_hash``; each audit record names the batch.
 - Activity (``agents.ui.activity``) reads the event log only: an in-memory index of every
   line, and back-reads of the lines shown (or searched, under a byte budget). Honeytoken
   values the sensor planted are masked in it.
@@ -84,6 +86,7 @@ from agents.llm import DailyCallCounter
 from agents.playbooks import PLAYBOOKS_DIR, load_playbooks, tier_of
 from agents.respond import (
     APPROVAL_ID_RE,
+    BULK_MAX,
     DETECTION_FILE_RE,
     ENFORCED,
     TRACKED,
@@ -96,6 +99,7 @@ from agents.respond import (
     approve,
     enforce,
     entry_status,
+    new_batch,
     peek_blocklist,
     reject,
     size_alarm,
@@ -223,6 +227,9 @@ FACET_FRAMEWORKS = 10
 FACET_TECHNIQUES = 20
 FACET_SIGNALS = 30
 DECIDE_RE = re.compile(r"queue/([^/]+)/(approve|reject)")
+BULK_ROUTE = "queue/bulk"
+# The fields of each decided approval a bulk answer carries.
+BULK_FIELDS = ("id", "status", "action", "subject", "playbook", "result")
 SIGHTING_ROWS = 20
 MAX_TARGET = 64
 ERROR_CAP = 200
@@ -250,6 +257,10 @@ NO_CONNECTOR = (400, {"error": "connector not available here; approve with the C
                                "agents container"})
 BAD_SETTINGS = (500, {"error": "[respond] settings are invalid; nothing was changed (see the "
                                "server log)"})
+BAD_BULK = (400, {"error": "body must be {\"verb\": \"approve\" or \"reject\", \"items\": "
+                           "[{\"id\", \"view_hash\"}, ...]} with each id and view_hash as the "
+                           "queue gives them"})
+BULK_TOO_MANY = (400, {"error": f"at most {BULK_MAX} items are decided in one request"})
 UNDECIDABLE = (400, {"error": "this item cannot be decided in the console; nothing was "
                               "changed. Decide it with the CLI (python -m agents approve or "
                               "reject <id>) after checking the file"})
@@ -1139,12 +1150,14 @@ class Api:
             return NOT_FOUND
         rest = path[len("/api/"):]
         m = DECIDE_RE.fullmatch(rest)
-        if m is None and rest not in ("blocklist/unblock", "blocklist/enforce") \
+        if m is None and rest not in ("blocklist/unblock", "blocklist/enforce", BULK_ROUTE) \
                 and rest not in self._post_routes:
             return NOT_FOUND
         try:
             if rest in self._post_routes:
                 return self._post_routes[rest](body)
+            if rest == BULK_ROUTE:
+                return self._bulk(body)
             if m is not None:
                 return self._decide(m.group(1), m.group(2), body)
             if rest == "blocklist/enforce":
@@ -2556,7 +2569,12 @@ class Api:
                 name = "unknown"
         return "ui:" + name
 
-    def _decide(self, aid: str, verb: str, body: dict) -> tuple[int, object]:
+    def _decide(self, aid: str, verb: str, body: dict,
+                settings: Optional[RespondSettings] = None,
+                by_id: Optional[dict[str, TriageRecord]] = None,
+                batch: Optional[dict] = None) -> tuple[int, object]:
+        """Decide one approval. A bulk request passes the settings and record set it read
+        once, and its ``batch`` for the audit record; every check is the same."""
         if not APPROVAL_RE.fullmatch(aid):
             return NOT_FOUND
         path = self.paths.state / "approvals" / f"{aid}.json"
@@ -2565,10 +2583,12 @@ class Api:
         given = body.get("view_hash")
         if not isinstance(given, str) or not VIEW_HASH_RE.fullmatch(given):
             return BAD_VIEW_HASH
-        settings = self._decision_settings()
+        if settings is None:
+            settings = self._decision_settings()
         if settings is None:
             return BAD_SETTINGS
-        current = self.view_of(aid)
+        current = self.view_of(aid) if by_id is None else \
+            self._view(_Approval(aid, _read_json(path, {})), by_id)
         if current.reason is not None:
             # Approve and reject alike: reject also acts on the raw subject, playbook and
             # action (its suppression key), so it could be misdirected the same way.
@@ -2581,7 +2601,7 @@ class Api:
             if verb == "reject":
                 result = reject(aid, state, by=self._by(),
                                 suppress_hours=settings.reject_suppress_hours,
-                                reports_dir=reports)
+                                reports_dir=reports, batch=batch)
             else:
                 conns = self._connectors()
                 needed = self._needed_connector(str(current.shown.get("action", "")),
@@ -2596,13 +2616,65 @@ class Api:
                                  expired_suppress_hours=settings.expired_suppress_hours,
                                  never_act_on=settings.never_act_on,
                                  track_before_enforce=settings.track_before_enforce,
-                                 sensor=self.sensor)
+                                 sensor=self.sensor, batch=batch)
         except ApprovalError as exc:
             # Fixed text from respond: the validated id and status / expiry read from disk.
             return 400, {"error": clean_text(str(exc), ERROR_CAP)}
         finally:
             self._queue.invalidate()
         return 200, {"approval": project_approval(result) if isinstance(result, dict) else None}
+
+    def _bulk(self, body: dict) -> tuple[int, object]:
+        """Decide up to ``BULK_MAX`` approvals in one request, each through ``_decide`` (its
+        ``view_hash`` comparison against the file on disk, the connector refusal and the
+        error texts of the single route), one after another. The whole body is checked
+        before anything is decided; repeated ids are decided once (the first hash given is
+        used); one item failing never stops the rest. Each audit record carries the batch."""
+        verb, items = body.get("verb"), body.get("items")
+        if verb not in ("approve", "reject") or not isinstance(items, list) or not items:
+            return BAD_BULK
+        if len(items) > BULK_MAX:
+            return BULK_TOO_MANY
+        wanted: dict[str, str] = {}
+        for item in items:
+            if not isinstance(item, dict):
+                return BAD_BULK
+            aid, given = item.get("id"), item.get("view_hash")
+            if not isinstance(aid, str) or not APPROVAL_RE.fullmatch(aid) \
+                    or not isinstance(given, str) or not VIEW_HASH_RE.fullmatch(given):
+                return BAD_BULK
+            wanted.setdefault(aid, given)
+        settings = self._decision_settings()
+        if settings is None:
+            return BAD_SETTINGS
+        batch = new_batch(len(wanted), "console")
+        # Read fresh once, as view_of does per single decision.
+        self._records.invalidate()
+        by_id = self._records.get().by_id
+        results, counts = [], {"decided": 0, "failed": 0, "refused": 0}
+        for aid, given in wanted.items():
+            try:
+                status, out = self._decide(aid, verb, {"view_hash": given}, settings, by_id,
+                                           batch)
+            except Exception:  # noqa: BLE001 - one item never stops the rest
+                log.exception("bulk decision failed")
+                self._queue.invalidate()
+                status, out = 500, {"error": "internal error"}
+            entry: dict = {"id": aid, "code": status}
+            if status == 200:
+                shown = out.get("approval") if isinstance(out, dict) else None
+                shown = shown if isinstance(shown, dict) else {}
+                entry["approval"] = {k: shown[k] for k in BULK_FIELDS if k in shown}
+                ok = shown.get("status") in ("done", "rejected")
+                counts["decided" if ok else "failed"] += 1
+            else:
+                entry["error"] = out.get("error", "refused") if isinstance(out, dict) \
+                    else "refused"
+                counts["refused"] += 1
+            results.append(entry)
+        return 200, {"verb": verb, "batch": batch["id"], "results": results,
+                     "counts": {"total": len(results), **counts,
+                                "duplicates": len(items) - len(wanted)}}
 
     def view_of(self, aid: str) -> _View:
         """The view of approval ``aid`` as the queue would serve it now, read fresh from disk
