@@ -115,7 +115,10 @@ def test_ssh_command_decoding_is_strict_and_bounded():
     assert decode_command(b64("ok") + "=") is None
     assert decode_command(123) is None
     assert decode_command("") is None
-    assert decode_command("A" * (normevent.MAX_B64 + 4)) is None
+    # A command longer than the cap keeps its start, so padding cannot hide it from a rule.
+    padded = base64.b64encode(b"cat /etc/shadow #" + b"A" * 20_000).decode()
+    kept = decode_command(padded)
+    assert kept.startswith("cat /etc/shadow #") and len(kept) <= normevent.MAX_LONG
     assert decode_command(base64.b64encode(b"\xff\xfeid").decode()) == "��id"
     long = decode_command(b64("x" * 6000))
     assert long == "x" * MAX_LONG

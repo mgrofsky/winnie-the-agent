@@ -54,7 +54,7 @@ Value = Union[str, int, bool]
 MAX_TEXT = 512          # most string fields
 MAX_LONG = 4096         # command, statement, HTTP body and path, HL7 message
 MAX_SHORT = 64          # names, verbs, ids
-MAX_B64 = 8192          # longest SSH ``details`` decoded; a longer one is dropped
+MAX_B64 = 8192          # SSH ``details`` characters decoded (a multiple of 4); the rest is cut
 MAX_ITEM_EVENTS = 10_000
 
 PROTOCOL_RE = re.compile(r"[a-z0-9]{1,16}")
@@ -152,9 +152,11 @@ def _time(value) -> Optional[datetime.datetime]:
 
 def decode_command(value) -> Optional[str]:
     """An SSH command from its base64 ``details``: strict base64, UTF-8 with undecodable
-    bytes replaced, capped. None for anything else."""
-    if not isinstance(value, str) or not value or len(value) > MAX_B64:
+    bytes replaced, capped: a longer command keeps its start. None for anything else."""
+    if not isinstance(value, str) or not value:
         return None
+    # A longer command is matched on its start, so padding does not hide it from a rule.
+    value = value[:MAX_B64]
     try:
         raw = base64.b64decode(value, validate=True)
     except (binascii.Error, ValueError):
