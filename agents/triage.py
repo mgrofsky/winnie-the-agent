@@ -2830,13 +2830,16 @@ def _day_of(r: TriageRecord) -> Optional[str]:
 
 def digest(reports_dir: os.PathLike | str, day: Optional[str] = None, dry_run: bool = False,
            geo: Optional[GeoLookupFn] = None,
-           kinds: Optional[Mapping[str, str]] = None) -> str:
+           kinds: Optional[Mapping[str, str]] = None, titles=None) -> str:
     """The day's Markdown digest. With ``geo``, a record written without a place gets one
     looked up now for its "Who" line (stored places are used as they are). ``kinds`` maps
-    behaviour rule ids to kinds, as ``RuleSet.kinds`` gives them, for older records."""
+    behaviour rule ids to kinds, as ``RuleSet.kinds`` gives them, for older records.
+    ``titles`` (``ruletitles.TitlePolicy``) hides the rule titles of the sources it names."""
+    from agents import ruletitles
+
     reports_dir = Path(reports_dir)
     day = day or datetime.datetime.now(datetime.timezone.utc).date().isoformat()
-    all_records = load_records(reports_dir)
+    all_records = [ruletitles.hide_record(r, titles) for r in load_records(reports_dir)]
     records = [with_geo(r, geo) for r in all_records if _day_of(r) == day]
     by_j = Counter(r.judgement.value for r in records)
     by_p = Counter(r.protocol for r in records)

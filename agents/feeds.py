@@ -194,6 +194,9 @@ class FeedDef:
     value_path: Optional[str] = None
     path: Optional[str] = None             # a folder source's folder
     redirect_hosts: tuple = ()             # catalog only: hosts one redirect may go to
+    # A rule source: whether its rules' titles and authors are shown and sent. False: the
+    # rule id stands in for the title and the author is empty (agents/ruletitles.py).
+    show_titles: bool = True
 
 
 _FEED_FIELDS = tuple(f.name for f in fields(FeedDef))
@@ -389,6 +392,11 @@ def _feed_def(raw: object, where: str, *, custom: bool, error=CatalogError,
                     "max_bytes")
     if fmt == "folder" and max_bytes is not None:
         raise error(f"{where}: max_bytes is for fetched feeds")
+    show_titles = raw.get("show_titles", True)
+    if not isinstance(show_titles, bool):
+        raise error(f"{where}: show_titles must be true or false")
+    if not rule and "show_titles" in raw:
+        raise error(f"{where}: show_titles is for rule sources")
 
     allowed = _FORMAT_KEYS[fmt]
     for key in _ALL_FORMAT_KEYS:
@@ -425,7 +433,8 @@ def _feed_def(raw: object, where: str, *, custom: bool, error=CatalogError,
                    allow_empty=allow_empty, allow_query=allow_query, max_bytes=max_bytes,
                    max_entries=max_entries, column=column, has_header=has_header,
                    list_path=list_path, value_path=value_path,
-                   path=path if fmt == "folder" else None, redirect_hosts=redirect_hosts)
+                   path=path if fmt == "folder" else None, redirect_hosts=redirect_hosts,
+                   show_titles=show_titles)
 
 
 def _read_toml(path: Path, cap: int, error, what: str) -> dict:
@@ -473,10 +482,12 @@ def load_catalog(path) -> tuple[FeedDef, ...]:
 
 @dataclass(frozen=True)
 class FeedChoice:
-    """The operator's setting for one catalog feed."""
+    """The operator's setting for one catalog feed. ``show_titles`` None keeps the catalog
+    entry's own."""
     enabled: bool = False
     secret_env: Optional[str] = None
     secret_file: Optional[str] = None
+    show_titles: Optional[bool] = None
 
 
 @dataclass(frozen=True)
@@ -571,11 +582,14 @@ def feed_choice(raw: object, where: str) -> FeedChoice:
     ``OperatorError`` whose message starts with ``where``."""
     if not isinstance(raw, dict):
         raise OperatorError(f"{where}: must be a table")
-    unknown = set(raw) - {"enabled", *_SECRET_KEYS}
+    unknown = set(raw) - {"enabled", "show_titles", *_SECRET_KEYS}
     if unknown:
         raise OperatorError(f"{where}: unknown field(s) {', '.join(sorted(unknown))[:200]}")
     env, path = _secrets(raw, where)
-    return FeedChoice(_enabled(raw, where, False), env, path)
+    show = raw.get("show_titles")
+    if show is not None and not isinstance(show, bool):
+        raise OperatorError(f"{where}: show_titles must be true or false")
+    return FeedChoice(_enabled(raw, where, False), env, path, show)
 
 
 def custom_feed(raw: object, where: str = "custom feed") -> CustomFeed:
@@ -630,7 +644,7 @@ def operator_text(op: OperatorFeeds) -> str:
     for fid in sorted(op.catalog):
         choice = op.catalog[fid]
         lines += ["", f"[catalog.{fid}]", f"enabled = {_toml_value(choice.enabled)}"]
-        for key in _SECRET_KEYS:
+        for key in (*_SECRET_KEYS, "show_titles"):
             if getattr(choice, key) is not None:
                 lines.append(f"{key} = {_toml_value(getattr(choice, key))}")
     defaults = FeedDef("x", "x", "https://x", "lines", "address", 60, False, 1)
@@ -681,6 +695,8 @@ class ActiveFeed:
     custom: bool
     secret_env: Optional[str] = None
     secret_file: Optional[str] = None
+    # The operator's choice when given, else the entry's own (``FeedDef.show_titles``).
+    show_titles: bool = True
 
     @property
     def interval_minutes(self) -> int:
@@ -704,13 +720,17 @@ def resolve(catalog: tuple, op: OperatorFeeds) -> tuple[list[ActiveFeed], list[s
             raise OperatorError(f"{where}: a keyed feed needs secret_env or secret_file")
         if not feed.needs_key and (choice.secret_env or choice.secret_file):
             raise OperatorError(f"{where}: a secret is set for a feed that needs no key")
+        if choice.show_titles is not None and not is_rule(feed):
+            raise OperatorError(f"{where}: show_titles is for rule sources")
         out.append(ActiveFeed(feed, choice.enabled, False, choice.secret_env,
-                              choice.secret_file))
+                              choice.secret_file,
+                              feed.show_titles if choice.show_titles is None
+                              else choice.show_titles))
     for item in op.custom:
         if item.feed.id in by_id:
             raise OperatorError(f"custom feed {item.feed.id}: the id is a catalog feed's id")
         out.append(ActiveFeed(item.feed, item.enabled, True, item.secret_env,
-                              item.secret_file))
+                              item.secret_file, item.feed.show_titles))
     unknown = sorted(set(op.catalog) - set(by_id))
     return out, unknown
 
@@ -880,6 +900,22 @@ def rule_sources_on(settings: FeedsSettings) -> frozenset:
         return frozenset()
     active, _unknown = load_feeds(settings)
     return frozenset(f.feed.id for f in active if f.enabled and is_rule(f.feed))
+
+
+def titles_hidden(settings: Optional[FeedsSettings]) -> Optional[frozenset]:
+    """The ids of the rule sources set to ``show_titles = false``, on or off; empty without
+    feed settings. None when the catalog or the operator file is refused: which sources hide
+    their titles is then unknown, so every title is hidden. Never raises."""
+    if settings is None:
+        return frozenset()
+    try:
+        active, _unknown = resolve(load_catalog(settings.catalog),
+                                   load_operator(settings.operator_file))
+    except (CatalogError, OperatorError):
+        return None
+    except Exception:  # noqa: BLE001 - an unreadable file hides every title, never raises
+        return None
+    return frozenset(f.feed.id for f in active if is_rule(f.feed) and not f.show_titles)
 
 
 def rule_sources(settings: FeedsSettings, kind: Optional[str] = None, *,

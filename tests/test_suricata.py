@@ -464,6 +464,20 @@ def test_an_alert_waits_for_its_sources_activity_then_is_tied_to_it(env):
     assert (row["protocol"], row["session"]) == ("redis", "r1")
 
 
+def test_with_show_titles_off_a_signature_is_never_written_even_while_waiting(tmp_path):
+    env = Env(tmp_path, show_titles=False)
+    _write(env.eve, eve(minutes=0.5, signature="ET SCAN Hidden example probe"))
+    assert env.run()["suricata"]["waiting"] == 1
+    held = [p for p in env.state.rglob("*") if p.is_file()]
+    assert held and all(b"Hidden example" not in p.read_bytes() for p in held)
+    _write(env.log, _redis(minutes=0.4))
+    env.run(now=NOW + datetime.timedelta(seconds=30))
+    (row,) = env.rows()
+    assert (row["title"], row["author"], row["rule_id"]) == ("1:2000001", "", "1:2000001")
+    assert all(b"Hidden example" not in p.read_bytes()
+               for p in env.state.rglob("*") if p.is_file())
+
+
 def test_an_alert_with_no_record_is_kept_by_source_address_only(env):
     _write(env.eve, eve(minutes=0.5))
     env.run()

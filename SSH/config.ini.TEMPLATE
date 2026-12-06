@@ -798,6 +798,9 @@ stale_hours = 48
 # NAT, the interface's private address), comma or space separated; [listeners]
 # ftp_pasv_address counts too. With none, every alert is left out.
 #sensor_addresses = 192.0.2.10, 2001:db8::10
+# With show_titles = false an alert shows its gid:sid in place of the signature text, and no
+# author, in records, the console, the digest, notifications and exports; stored alerts follow.
+#show_titles = true
 # Work per call: lines, bytes and seconds read (the rest waits), and new matches stored.
 #max_lines_per_run = 20000
 #max_bytes_per_run = 33554432

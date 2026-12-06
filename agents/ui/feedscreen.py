@@ -61,15 +61,16 @@ ID_LEN = 48                            # feedstore.FEED_ID_RE's longest id
 
 # The fields each route reads. Anything else in a request body is refused.
 SWITCH_FIELDS = frozenset({"id", "on", "secret_env", "secret_file"})
+TITLES_FIELDS = frozenset({"id", "show_titles"})
 REMOVE_FIELDS = frozenset({"id"})
 TEST_FIELDS = frozenset({"id", "feed"})
 FEED_FIELDS = frozenset({
     "id", "name", "url", "format", "kind", "column", "has_header", "list_path", "value_path",
     "key_header", "key_prefix", "secret_env", "secret_file", "interval_minutes",
-    "expires_hours", "enabled", "path"})
+    "expires_hours", "enabled", "path", "show_titles"})
 TEXT_FIELDS = frozenset({"id", "name", "url", "format", "kind", "list_path", "value_path",
                          "key_header", "key_prefix", "secret_env", "secret_file", "path"})
-BOOL_FIELDS = frozenset({"has_header", "enabled", "on"})
+BOOL_FIELDS = frozenset({"has_header", "enabled", "on", "show_titles"})
 NUMBER_FIELDS = frozenset({"interval_minutes", "expires_hours"})
 # Field names a validator message may start with, for the screen's inline messages.
 _MESSAGE_FIELDS = ("interval_minutes", "expires_hours", "has_header", "list_path",
@@ -352,6 +353,7 @@ class FeedsScreen:
         d = f.feed
         item = {"id": d.id, "name": d.name, "kind": d.kind, "format": d.format,
                 "rule": True, "on": f.enabled, "custom": f.custom, "needs_key": d.needs_key,
+                "show_titles": f.show_titles,
                 "url": d.url or None, "path": d.path, "terms_url": d.terms_url,
                 "attribution": d.attribution, "interval_minutes": f.interval_minutes,
                 "expires_hours": d.expires_hours, "secret_env": f.secret_env,
@@ -484,6 +486,46 @@ class FeedsScreen:
                     audit.update(secret_env=env, secret_file=path)
                 self._commit(settings, new, audit)
             return 200, {"ok": True, "id": fid, "on": on, "changed": True}
+        except Refused as exc:
+            return exc.answer()
+
+    def titles(self, body: dict) -> tuple[int, object]:
+        """Show or hide a rule source's titles (``show_titles``); audited as the switch is."""
+        try:
+            fields = _check_fields(body, TITLES_FIELDS)
+            settings = self._ready()
+            fid, show = fields.get("id"), fields.get("show_titles")
+            if not isinstance(fid, str) or not feedstore.FEED_ID_RE.fullmatch(fid):
+                return NOT_FOUND
+            if not isinstance(show, bool):
+                raise Refused("show_titles must be true or false", "show_titles")
+            with self._locked(settings):
+                catalog, op = self._load(settings)
+                ids = {f.id: f for f in catalog}
+                custom = {c.feed.id: c for c in op.custom}
+                if fid in ids:
+                    if not feeds.is_rule(ids[fid]):
+                        raise Refused("show_titles is for rule sources", "show_titles")
+                    choice = op.catalog.get(fid, feeds.FeedChoice())
+                    new = replace(op, catalog={**op.catalog,
+                                               fid: replace(choice, show_titles=show)})
+                elif fid in custom:
+                    item = custom[fid]
+                    if not feeds.is_rule(item.feed):
+                        raise Refused("show_titles is for rule sources", "show_titles")
+                    item = replace(item, feed=replace(item.feed, show_titles=show))
+                    new = replace(op, custom=tuple(item if c.feed.id == fid else c
+                                                   for c in op.custom))
+                else:
+                    return NOT_FOUND
+                current = {f.feed.id: f.show_titles for f in feeds.resolve(catalog, op)[0]}
+                if current.get(fid) == show:
+                    return 200, {"ok": True, "id": fid, "show_titles": show, "changed": False}
+                self._accept(settings, catalog, new)
+                self._commit(settings, new, {"action": "titles shown" if show
+                                             else "titles hidden", "id": fid,
+                                             "custom": fid in custom, "show_titles": show})
+            return 200, {"ok": True, "id": fid, "show_titles": show, "changed": True}
         except Refused as exc:
             return exc.answer()
 

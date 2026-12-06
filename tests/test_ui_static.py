@@ -57,6 +57,7 @@ API_LITERALS = {
     "/api/map",
     "/api/feeds",
     "/api/feeds/switch",
+    "/api/feeds/titles",
     "/api/feeds/add",
     "/api/feeds/remove",
     "/api/feeds/test",

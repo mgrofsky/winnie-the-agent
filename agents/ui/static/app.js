@@ -110,6 +110,7 @@
     map: "/api/map",
     feeds: "/api/feeds",
     feedSwitch: "/api/feeds/switch",
+    feedTitles: "/api/feeds/titles",
     feedAdd: "/api/feeds/add",
     feedRemove: "/api/feeds/remove",
     feedTest: "/api/feeds/test",
@@ -5823,12 +5824,38 @@
         : num(f.entries);
       const kindCell = f.rule === true
         ? el("div", "stack", el("span", { text: str(lookup(FEED_KIND_LABEL, f.kind, f.kind)) }),
-          el("span", { cls: "faint", text: str(lookup(FEED_FORMAT_LABEL, f.format, f.format)) }))
+          el("span", { cls: "faint", text: str(lookup(FEED_FORMAT_LABEL, f.format, f.format)) }),
+          titlesSwitch(f, ctx))
         : str(lookup(FEED_KIND_LABEL, f.kind, f.kind));
       return { cells: [feedCell, kindCell, onCell, keyCell, fetched, count, next, lastError, tools] };
     });
     wrap = table(columns, rows);
     return wrap;
+  }
+
+  // A rule source's "show titles" switch: off shows each rule's id in place of its title,
+  // with no author, everywhere the sensor shows or sends a match.
+  function titlesSwitch(f, ctx) {
+    const box = el("input", { attrs: { type: "checkbox", id: feedDomId(f.id, "titles") } });
+    box.checked = f.show_titles !== false;
+    box.disabled = !ctx.editable;
+    box.addEventListener("change", async () => {
+      const show = box.checked;
+      const name = str(f.name) || f.id;
+      box.disabled = true;
+      try {
+        await apiPost(API.feedTitles, { id: f.id, show_titles: show });
+        ctx.say("ok", show ? name + " shows its rule titles." :
+          name + " shows rule ids in place of titles and no author.");
+      } catch (err) {
+        if (err.status === 401) return;
+        box.checked = !show;
+        ctx.say("bad", "Changing the titles of " + name + " was refused: ",
+          el("span", { cls: "mono wrap", text: err.message }));
+      }
+      await ctx.reload();
+    });
+    return el("label", "feed-titles", box, el("span", { cls: "muted", text: " Show rule titles" }));
   }
 
   async function switchFeed(f, sw, ctx) {

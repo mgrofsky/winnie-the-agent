@@ -76,7 +76,7 @@ from typing import Callable, Optional
 
 from pydantic import ValidationError
 
-from agents import analyses, identity, triage
+from agents import analyses, identity, ruletitles, triage
 from agents.budget import ip_key
 from agents.chain import source_key
 from agents.feeds import FeedsSettings
@@ -1093,6 +1093,9 @@ class Api:
     feed_settings_error: str = ""
     feed_transport: Optional[object] = None
     feed_resolver: Optional[Callable] = None
+    # ``[suricata] show_titles``; None when ``[suricata]`` does not read, which hides every
+    # rule title, as a refused ``[feeds]`` does.
+    suricata_show_titles: Optional[bool] = True
 
     def __post_init__(self) -> None:
         self._sightings = SightingsReader(self.sightings.file(self.paths.state), self.sightings)
@@ -1102,7 +1105,7 @@ class Api:
         p = self.paths
         self._records = _DirCache((p.reports / "sessions", p.reports / "campaigns"),
                                   self._load_records, self.cache_seconds, self.clock,
-                                  also=self._geo_generation)
+                                  also=lambda: (self._geo_generation(), self._titles()))
         self._queue = _DirCache((p.state / "approvals",), self._load_queue,
                                 self.cache_seconds, self.clock)
         self.index = SessionIndex(p.log, max_sessions=self.limits.index_sessions,
@@ -1124,7 +1127,8 @@ class Api:
                                   settings_error=self.feed_settings_error)
         self._post_routes: dict[str, Callable[[dict], tuple[int, object]]] = {
             "feeds/switch": self._feeds.switch, "feeds/add": self._feeds.add,
-            "feeds/remove": self._feeds.remove, "feeds/test": self._feeds.test}
+            "feeds/remove": self._feeds.remove, "feeds/test": self._feeds.test,
+            "feeds/titles": self._feed_titles}
         self._routes: list[tuple[re.Pattern, Callable]] = [
             (re.compile(r"overview"), self.overview),
             (re.compile(r"records"), self.records),
@@ -1197,7 +1201,22 @@ class Api:
 
     # -- loaders --
 
+    def _feed_titles(self, body: dict) -> tuple[int, object]:
+        """The Feeds screen's titles switch; the records are shown again with it next."""
+        try:
+            return self._feeds.titles(body)
+        finally:
+            self._records.invalidate()
+
+    def _titles(self) -> ruletitles.TitlePolicy:
+        """Which rule sources' titles are shown, read now (the Feeds screen can change it).
+        A refused ``[feeds]`` or ``[suricata]`` hides every title."""
+        if self.feed_settings_error or self.suricata_show_titles is None:
+            return ruletitles.TitlePolicy(every=True)
+        return ruletitles.policy(self.feed_settings, self.suricata_show_titles)
+
     def _load_records(self) -> _Records:
+        titles = self._titles()
         records = []
         # triage.load_records' files, each kept inside its directory as the digest and
         # detection routes are (a symlink out of reports/sessions is not followed).
@@ -1208,8 +1227,8 @@ class Api:
                 try:
                     if path is None or path.stat().st_size > MAX_JSON_FILE:
                         continue
-                    records.append(TriageRecord.model_validate_json(
-                        path.read_text(encoding="utf-8")))
+                    records.append(ruletitles.hide_record(TriageRecord.model_validate_json(
+                        path.read_text(encoding="utf-8")), titles))
                 except (OSError, ValidationError, ValueError, RecursionError):
                     log.warning("skipping invalid record %s", name[:80])
         stamps = {r.id: _stamp(r) for r in records}
@@ -1238,11 +1257,15 @@ class Api:
         any file changing."""
         return self._queue.get()
 
-    def _view(self, item: _Approval, by_id: dict[str, TriageRecord]) -> _View:
+    def _view(self, item: _Approval, by_id: dict[str, TriageRecord],
+              titles: Optional[ruletitles.TitlePolicy] = None) -> _View:
         """What the queue serves for ``item`` and its ``view_hash``, from the file as it is
-        on disk. The queue route and a decision both call this, so they hash alike."""
+        on disk. The queue route and a decision both call this, so they hash alike. Rule
+        titles are shown as ``titles`` (read now when None) has them."""
         raw = item.raw
-        shown = scrub(project_approval(raw))
+        if titles is None:
+            titles = self._titles()
+        shown = scrub(project_approval(ruletitles.hide_approval(raw, titles)))
         rid = raw.get("record_id")
         r = by_id.get(rid) if isinstance(rid, str) else None
         record = scrub(_summary(r)) if r is not None else None
@@ -1259,10 +1282,11 @@ class Api:
         return _View(shown, record, reason, files, digest)
 
     def _card(self, item: _Approval, now: datetime.datetime,
-              by_id: dict[str, TriageRecord]) -> dict:
+              by_id: dict[str, TriageRecord],
+              titles: Optional[ruletitles.TitlePolicy] = None) -> dict:
         """One queue entry: the served approval, the record summary shown beside it, the
         detection files it names, and a ``view_hash`` when it can be decided here now."""
-        v = self._view(item, by_id)
+        v = self._view(item, by_id, titles)
         status = item.status_at(now)
         # Only an untouched pending item can be decided; one past its expiry is shown as
         # expired (it is still pending on disk, and respond would refuse it).
@@ -2365,7 +2389,8 @@ class Api:
             items = [a for a in items if a.status_at(now) == "pending"]
         page = paginate(items, query)
         by_id = self._records.get().by_id
-        page["items"] = [self._card(a, now, by_id) for a in page["items"]]
+        titles = self._titles()
+        page["items"] = [self._card(a, now, by_id, titles) for a in page["items"]]
         page["mode"] = {"track_before_enforce": bool(self.settings.track_before_enforce)}
         return 200, page
 
@@ -2624,7 +2649,7 @@ class Api:
             if verb == "reject":
                 result = reject(aid, state, by=self._by(),
                                 suppress_hours=settings.reject_suppress_hours,
-                                reports_dir=reports, batch=batch)
+                                reports_dir=reports, batch=batch, titles=self._titles())
             else:
                 conns = self._connectors()
                 needed = self._needed_connector(str(current.shown.get("action", "")),
@@ -2639,7 +2664,7 @@ class Api:
                                  expired_suppress_hours=settings.expired_suppress_hours,
                                  never_act_on=settings.never_act_on,
                                  track_before_enforce=settings.track_before_enforce,
-                                 sensor=self.sensor, batch=batch)
+                                 sensor=self.sensor, batch=batch, titles=self._titles())
         except ApprovalError as exc:
             # Fixed text from respond: the validated id and status / expiry read from disk.
             return 400, {"error": clean_text(str(exc), ERROR_CAP)}

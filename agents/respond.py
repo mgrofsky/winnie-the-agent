@@ -932,11 +932,13 @@ def approve(aid: str, state_dir: os.PathLike | str, reports_dir: os.PathLike | s
             now: Optional[datetime.datetime] = None, blocklist_ttl_days: float = 30.0,
             expired_suppress_hours: float = 24.0, never_act_on: tuple[str, ...] = (),
             track_before_enforce: bool = False, sensor: str = "",
-            batch: Optional[dict] = None) -> dict:
+            batch: Optional[dict] = None, titles=None) -> dict:
     """Execute one queued enforce action after re-checking it. Returns the approval.
 
     ``batch``, when given, names the bulk request this decision belongs to; it goes into the
-    audit record beside the approval and changes nothing else.
+    audit record beside the approval and changes nothing else. ``titles``
+    (``agents.ruletitles.TitlePolicy``) hides rule titles in the evidence of an item queued
+    before its source hid them, in the approval, its audit record and the answer.
 
     With ``track_before_enforce``, ``export_blocklist`` and ``block_webhook`` add the source
     to the tracked list only and call nothing; an entry that is already enforced stays
@@ -950,6 +952,7 @@ def approve(aid: str, state_dir: os.PathLike | str, reports_dir: os.PathLike | s
         path, a = _load_approval(state_dir, aid)
         if a.get("status") != "pending":
             raise ApprovalError(f"{aid} is {a.get('status')}, not pending")
+        a = _hide_titles(a, titles)
         idx = _load_index(state_dir)
         if _parse(a["expires_at"]) <= now:
             _expire(path, a, idx, now, expired_suppress_hours)
@@ -1029,6 +1032,15 @@ def approve(aid: str, state_dir: os.PathLike | str, reports_dir: os.PathLike | s
     return a
 
 
+def _hide_titles(a: dict, titles) -> dict:
+    """``a`` with the rule titles ``titles`` hides shown as rule ids (a copy when any is)."""
+    if titles is None:
+        return a
+    from agents import ruletitles
+
+    return ruletitles.hide_approval(a, titles)
+
+
 def _audit_record(now: datetime.datetime, a: dict, batch: Optional[dict]) -> dict:
     record = {"timestamp": _iso(now), "approval": a}
     if batch is not None:
@@ -1039,16 +1051,18 @@ def _audit_record(now: datetime.datetime, a: dict, batch: Optional[dict]) -> dic
 def reject(aid: str, state_dir: os.PathLike | str, by: Optional[str] = None,
            now: Optional[datetime.datetime] = None, suppress_hours: float = 168,
            reports_dir: Optional[os.PathLike | str] = None,
-           batch: Optional[dict] = None) -> dict:
+           batch: Optional[dict] = None, titles=None) -> dict:
     """Reject one queued action. The same (playbook, source, action) is not queued again
     for ``suppress_hours``. With ``reports_dir``, an audit record goes to its ``response``
-    directory, as for an approval (with ``batch`` beside it when given)."""
+    directory, as for an approval (with ``batch`` beside it when given). ``titles`` as for
+    ``approve``."""
     state_dir = Path(state_dir)
     now = now or _now()
     with _locked(state_dir):
         path, a = _load_approval(state_dir, aid)
         if a.get("status") != "pending":
             raise ApprovalError(f"{aid} is {a.get('status')}, not pending")
+        a = _hide_titles(a, titles)
         a.update(status="rejected", rejected_by=sanitize(by or getpass.getuser(), 64),
                  rejected_at=_iso(now))
         _atomic_json(path, a)
@@ -1380,10 +1394,11 @@ def run_respond(reports_dir: os.PathLike | str, state_dir: os.PathLike | str,
                 scenario_name: Optional[str] = None, seed: Optional[str] = None,
                 dry_run: bool = False, now: Optional[datetime.datetime] = None,
                 settings: Optional[RespondSettings] = None, sensor: str = "",
-                **options) -> dict:
+                titles=None, **options) -> dict:
     """Run enabled playbooks on new records. ``options`` override fields of ``settings``
     (for example ``queue_enforce=True``). ``sensor`` names the sensor in the tracked
-    export."""
+    export. ``titles`` (``agents.ruletitles.TitlePolicy``) hides the titles of rule
+    sources with ``show_titles = false`` in what is sent and queued."""
     settings = dataclasses.replace(settings or RespondSettings(), **options)
     networks = settings.networks()
     if playbooks is None:
@@ -1398,6 +1413,10 @@ def run_respond(reports_dir: os.PathLike | str, state_dir: os.PathLike | str,
     run.st.roll(run.now)
 
     window = _records_in_window(run.reports_dir, run.now, settings.lookback_hours)
+    if titles is not None:
+        from agents import ruletitles
+
+        window = [ruletitles.hide_record(r, titles) for r in window]
     run.proxy = _proxy_check(window, settings)
     if not dry_run:
         run.st.proxy = {"at": _iso(run.now), **run.proxy} if run.proxy is not None else None

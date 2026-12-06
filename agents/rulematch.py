@@ -65,7 +65,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, Optional
 
-from agents import sigmamatch, stixmatch, yaramatch
+from agents import ruletitles, sigmamatch, stixmatch, yaramatch
 from agents.sessions import Cursor, iter_records
 
 log = logging.getLogger(__name__)
@@ -169,6 +169,10 @@ class RulesSettings:
     # ``[suricata]`` (``agents.suricata.SuricataSettings``): the EVE alerts this stage reads
     # too; None or not enabled, none.
     suricata: object = None
+
+    def titles(self) -> ruletitles.TitlePolicy:
+        """Which sources' titles are hidden (``show_titles``), read now. Never raises."""
+        return ruletitles.policy(self.feeds, getattr(self.suricata, "show_titles", True))
 
     @classmethod
     def from_config(cls, config, state_dir, detections_dir,
@@ -395,8 +399,10 @@ def row_key(line_digest: str, m: sigmamatch.RuleMatch) -> str:
     return hashlib.sha256("\x1f".join(parts).encode()).hexdigest()
 
 
-def _match_from_row(row: Iterable) -> Optional[dict]:
-    """A stored row as a match dict, or None when it does not validate."""
+def _match_from_row(row: Iterable,
+                    titles: ruletitles.TitlePolicy = ruletitles.SHOWN) -> Optional[dict]:
+    """A stored row as a match dict, or None when it does not validate. A match of a source
+    whose titles are hidden has its rule id as the title (a row stored before the switch)."""
     values = dict(zip(_COLUMNS, row))
     try:
         techniques = json.loads(values["techniques"])
@@ -407,7 +413,7 @@ def _match_from_row(row: Iterable) -> Optional[dict]:
                                     "phases": tuple(phases)})
     except (ValueError, TypeError, KeyError, RecursionError):
         return None
-    return m.as_dict()
+    return ruletitles.hide_match(m, titles).as_dict()
 
 
 STORE_SIDE_FILES = ("-journal", "-wal", "-shm")
@@ -446,9 +452,12 @@ class MatchStore:
     """The SQLite store at ``<state dir>/rulematches.sqlite`` (mode 0600). A link at the path
     is refused."""
 
-    def __init__(self, path, max_rows: int = DEFAULT_MAX_STORED) -> None:
+    def __init__(self, path, max_rows: int = DEFAULT_MAX_STORED,
+                 titles: ruletitles.TitlePolicy = ruletitles.SHOWN) -> None:
         self.path = Path(path)
         self.max_rows = max_rows
+        # Sources whose titles are hidden are stored with the rule id as the title.
+        self.titles = titles
 
     @contextlib.contextmanager
     def _open(self):
@@ -475,11 +484,12 @@ class MatchStore:
         finally:
             con.close()
 
-    @staticmethod
-    def _insert(con, rows: list[tuple[str, sigmamatch.RuleMatch]], now: float,
+    def _insert(self, con, rows: list[tuple[str, sigmamatch.RuleMatch]], now: float,
                 seq: Optional[int] = None) -> None:
         """Insert rows; with ``seq`` (the insertion counter before them) each gets the next
-        number, the order the match loop reads in. A captured file's rows get none."""
+        number, the order the match loop reads in. A captured file's rows get none. A match
+        of a source whose titles are hidden is stored with its rule id as the title."""
+        rows = [(key, ruletitles.hide_match(m, self.titles)) for key, m in rows]
         con.executemany(
             "INSERT OR IGNORE INTO matches (key, source_id, rule_id, title, author, "
             "level, techniques, format, kind, time, ts, protocol, session, src_ip, "
@@ -597,8 +607,10 @@ class MatchStore:
                     "complete, rules, updated) VALUES (?, ?, ?, ?, ?, ?, ?)",
                     [(p.sha256, set_digest, p.tries, json.dumps(list(p.sources)),
                       int(bool(p.complete)),
-                      json.dumps([[r.source_id, r.rule_id, r.title, r.author, r.level,
-                                   list(r.techniques)] for r in p.rules]), now)
+                      json.dumps([[h.source_id, h.rule_id, h.title, h.author, h.level,
+                                   list(h.techniques)] for h in (
+                                      ruletitles.hide_match(r, self.titles) for r in p.rules)]),
+                      now)
                      for p in partials])
                 con.execute("DELETE FROM yara_partial WHERE sha256 IN (SELECT sha256 FROM "
                             "yara_partial ORDER BY updated DESC, sha256 LIMIT -1 OFFSET ?)",
@@ -642,9 +654,11 @@ class MatchReader:
     answers with nothing. Never raises. ``alert_slack_s`` is how far outside a record's
     time span a Suricata alert of its source still belongs to it (``[suricata] slack_s``)."""
 
-    def __init__(self, path, alert_slack_s: float = DEFAULT_ALERT_SLACK) -> None:
+    def __init__(self, path, alert_slack_s: float = DEFAULT_ALERT_SLACK,
+                 titles: ruletitles.TitlePolicy = ruletitles.SHOWN) -> None:
         self.path = Path(path)
         self.alert_slack_s = alert_slack_s
+        self.titles = titles
 
     def _query(self, sql: str, params) -> list:
         if not self.path.is_file() or self.path.is_symlink():
@@ -708,7 +722,7 @@ class MatchReader:
             if row[-2] in seen:
                 continue
             seen.add(row[-2])
-            m = _match_from_row(row[:len(_COLUMNS)])
+            m = _match_from_row(row[:len(_COLUMNS)], self.titles)
             if m is not None:
                 out.append(m)
         return out
@@ -741,7 +755,7 @@ class MatchReader:
                 (*params, sigmamatch.SURICATA_FORMAT, protocol,
                  start.timestamp() - self.alert_slack_s, end.timestamp() + self.alert_slack_s,
                  MAX_LOOKUP_ROWS)):
-            m = _match_from_row(row)
+            m = _match_from_row(row, self.titles)
             if m is not None:
                 out.append(m)
         return out
@@ -762,7 +776,7 @@ class MatchReader:
                 "ORDER BY seq LIMIT ?", (seq, limit)):
             if not isinstance(row[-1], int) or not isinstance(row[-2], str):
                 continue
-            m = _match_from_row(row[:len(_COLUMNS)])
+            m = _match_from_row(row[:len(_COLUMNS)], self.titles)
             out.append({**m, "key": row[-2], "seq": row[-1]} if m is not None
                        else {"key": row[-2], "seq": row[-1], "kind": "invalid"})
         return out
@@ -780,7 +794,7 @@ class MatchReader:
                     f"SELECT {cols} FROM matches WHERE format = ? AND sha256 IN "  # noqa: S608 - placeholders only
                     f"({', '.join('?' * len(chunk))}) ORDER BY ts, key LIMIT ?",
                     [sigmamatch.YARA_FORMAT, *chunk, MAX_LOOKUP_ROWS]):
-                m = _match_from_row(row)
+                m = _match_from_row(row, self.titles)
                 if m is not None and m.get("sha256") in chunk:
                     out.setdefault(m["sha256"], []).append(m)
         return out
@@ -1061,7 +1075,8 @@ def _file_stage(settings: RulesSettings, state_dir: Path, yara_rules,
     if not yara_rules.rule_count:
         return None
     return yaramatch.FileStage(yara_rules, settings.quarantine_dir,
-                               MatchReader(store_path(state_dir)), limits=settings.yara,
+                               MatchReader(store_path(state_dir), titles=settings.titles()),
+                               limits=settings.yara,
                                now=now)
 
 
@@ -1296,7 +1311,7 @@ def run(settings: RulesSettings, state_dir, log_path, *, rules=None, dry_run: bo
     if dry_run:
         summary["dry_run"] = True
         return summary
-    store = MatchStore(store_path(state_dir), settings.max_stored)
+    store = MatchStore(store_path(state_dir), settings.max_stored, titles=settings.titles())
     stamp = now.timestamp()
     # Store, then correlation state, then cursor: a stop between them reads the lines again,
     # and the store and the state each count a line read again once.
@@ -1410,7 +1425,7 @@ def status(settings: RulesSettings, state_dir, log_path, *, rules=None,
     if stix_rules is None:
         stix_rules = stixmatch.load(settings.feeds, settings.stix, now=now)
     stix_rules.route(now.timestamp(), _stix_feed_written(state_dir))
-    reader = MatchReader(store_path(state_dir))
+    reader = MatchReader(store_path(state_dir), titles=settings.titles())
     day = reader.counts_since(now.timestamp() - 86400)
     incomplete = reader.incomplete_since(now.timestamp() - 86400)
     pending, _note = load_pending(pending_path(state_dir), settings.max_pending)

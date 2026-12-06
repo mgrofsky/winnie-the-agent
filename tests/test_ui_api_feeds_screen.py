@@ -837,7 +837,8 @@ def serve():
 WRITES = (("/api/feeds/switch", {"id": "lab-drop", "on": True}),
           ("/api/feeds/add", custom()),
           ("/api/feeds/remove", {"id": "my-list"}),
-          ("/api/feeds/test", {"id": "lab-drop"}))
+          ("/api/feeds/test", {"id": "lab-drop"}),
+          ("/api/feeds/titles", {"id": "lab-sigma", "show_titles": False}))
 
 
 def test_every_write_is_refused_by_a_read_only_server(tree, serve):
@@ -1030,3 +1031,66 @@ def test_rule_text_never_reaches_a_console_answer_the_file_or_the_audit(tree, ca
     assert RULE_MARKER not in caplog.text
     assert all(RULE_MARKER not in json.dumps(a) for a in audit(tree))
     assert RULE_MARKER not in op_file(api).read_text()
+
+
+# ---- show_titles ---------------------------------------------------------------------------
+
+def test_a_rule_source_shows_its_titles_by_default_and_the_switch_hides_them(tree):
+    api = make_api(tree)
+    assert by_id(api)["lab-sigma"]["show_titles"] is True
+    assert "show_titles" not in by_id(api)["lab-drop"]
+    status, body = api.post("/api/feeds/titles", {"id": "lab-sigma", "show_titles": False})
+    assert (status, body) == (200, {"ok": True, "id": "lab-sigma", "show_titles": False,
+                                    "changed": True})
+    assert feeds.load_operator(op_file(api)).catalog["lab-sigma"].show_titles is False
+    feeds.load_feeds(api.feed_settings)      # the fetcher takes the file as written
+    assert by_id(api)["lab-sigma"]["show_titles"] is False
+    assert feeds.titles_hidden(api.feed_settings) == {"lab-sigma"}
+    [record] = audit(tree)
+    assert record["feed"] == {"action": "titles hidden", "id": "lab-sigma", "custom": False,
+                              "show_titles": False, "by": "ui:" + OPERATOR}
+    # The same again changes nothing and records nothing; back on is audited.
+    assert api.post("/api/feeds/titles", {"id": "lab-sigma", "show_titles": False}
+                    )[1]["changed"] is False
+    assert len(audit(tree)) == 1
+    assert api.post("/api/feeds/titles", {"id": "lab-sigma", "show_titles": True})[0] == 200
+    assert [r["feed"]["action"] for r in audit(tree)] == ["titles hidden", "titles shown"]
+    assert feeds.titles_hidden(api.feed_settings) == frozenset()
+
+
+def test_a_custom_rule_source_takes_show_titles_when_added_and_switched(tree):
+    api = make_api(tree)
+    assert api.post("/api/feeds/add", rule_custom(show_titles=False))[0] == 200
+    assert by_id(api)["my-rules"]["show_titles"] is False
+    assert api.post("/api/feeds/titles", {"id": "my-rules", "show_titles": True})[0] == 200
+    assert by_id(api)["my-rules"]["show_titles"] is True
+    assert audit(tree)[-1]["feed"]["custom"] is True
+
+
+@pytest.mark.parametrize("payload,expected", [
+    ({"id": "lab-drop", "show_titles": False}, 400),         # a list feed has no titles
+    ({"id": "lab-sigma", "show_titles": "no"}, 400),
+    ({"id": "lab-sigma"}, 400),
+    ({"id": "nope", "show_titles": False}, 404),
+    ({"id": "../x", "show_titles": False}, 404),
+    ({"id": "lab-sigma", "show_titles": False, "on": True}, 400),
+])
+def test_the_titles_switch_refuses_bad_requests(tree, payload, expected):
+    api = make_api(tree)
+    assert api.post("/api/feeds/titles", payload)[0] == expected
+    assert not op_file(api).exists() and audit(tree) == []
+
+
+def test_show_titles_on_a_list_feed_is_refused_when_added(tree):
+    api = make_api(tree)
+    status, body = api.post("/api/feeds/add", custom(show_titles=False))
+    assert status == 400 and "rule sources" in body["error"]
+
+
+def test_the_titles_switch_is_refused_while_feeds_are_off_or_unreadable(tree):
+    api = make_api(tree, enabled=False)
+    assert api.post("/api/feeds/titles", {"id": "lab-sigma", "show_titles": False})[0] == 409
+    api = make_api(tree)
+    op_file(api).parent.mkdir(parents=True, exist_ok=True)
+    op_file(api).write_text("[catalog.lab-sigma]\nshow_titles = 3\n")
+    assert api.post("/api/feeds/titles", {"id": "lab-sigma", "show_titles": False})[0] == 409

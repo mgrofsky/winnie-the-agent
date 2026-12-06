@@ -204,6 +204,12 @@ def _ui(args, cp: ConfigParser, base: Path, *, data_dir: Path, reports: Path, st
     except feeds.ConfigError as exc:
         feed_error = str(exc)[:200]
         log.warning("%s; the console's Feeds screen is read-only", feed_error)
+    from agents import suricata
+
+    try:
+        suricata_titles: Optional[bool] = suricata.SuricataSettings.from_config(cp).show_titles
+    except Exception:  # noqa: BLE001 - an unreadable [suricata] hides every rule title
+        suricata_titles = None
     api = Api(ApiPaths(reports=reports, state=state, data=data_dir, detections=detections,
                        overlay=overlay, source_state=source_state,
                        log=Path(log_path) if log_path else None, budget_state=budget_state),
@@ -219,7 +225,8 @@ def _ui(args, cp: ConfigParser, base: Path, *, data_dir: Path, reports: Path, st
               sensor=sensor_label(cp), sightings=sightings, geo=geo,
               shodan=internetdb_reader(cp, state), indicators=indicators_from_config(cp),
               map_home=map_home, map_label=map_label, rule_kinds=_rule_kinds(cp),
-              feed_settings=feed_settings, feed_settings_error=feed_error)
+              feed_settings=feed_settings, feed_settings_error=feed_error,
+              suricata_show_titles=suricata_titles)
     try:
         serve(settings, api)
     except (ValueError, OSError) as exc:
@@ -510,7 +517,7 @@ def _match_loop(cp, *, state: Path, reports: Path, data_dir, log_path, source_st
 
 
 def _decide_bulk(args, ids: list, state: Path, reports: Path, detections: Path, settings,
-                 connectors, sensor) -> dict:
+                 connectors, sensor, titles=None) -> dict:
     """``approve`` / ``reject`` with several ids, ``--all`` (and its filters) or
     ``--dry-run``: each item through the single-item call, one after another."""
     from agents.respond import (BulkError, approve, bulk_decide, bulk_text, new_batch,
@@ -546,9 +553,9 @@ def _decide_bulk(args, ids: list, state: Path, reports: Path, detections: Path, 
                            expired_suppress_hours=settings.expired_suppress_hours,
                            never_act_on=settings.never_act_on,
                            track_before_enforce=settings.track_before_enforce,
-                           sensor=sensor_name, batch=batch)
+                           sensor=sensor_name, batch=batch, titles=titles)
         return reject(aid, state, by=args.by, suppress_hours=settings.reject_suppress_hours,
-                      reports_dir=reports, batch=batch)
+                      reports_dir=reports, batch=batch, titles=titles)
 
     try:
         out = bulk_decide(verb, ids, state, run, dry_run=args.dry_run)
@@ -775,18 +782,23 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
             results[args.command] = {"error": str(exc)[:200]}
             return results
     if args.command == "queue":
+        from agents import ruletitles
         from agents.respond import list_queue
 
-        results["queue"] = list_queue(state, include_closed=args.all,
-                                      expired_suppress_hours=settings.expired_suppress_hours)
+        titles = ruletitles.from_config(cp, state, detections)
+        results["queue"] = [ruletitles.hide_approval(a, titles) for a in list_queue(
+            state, include_closed=args.all,
+            expired_suppress_hours=settings.expired_suppress_hours)]
         return results
     if args.command in ("approve", "reject"):
+        from agents import ruletitles
         from agents.respond import ApprovalError, approve, reject
 
+        titles = ruletitles.from_config(cp, state, detections)
         ids = [i for i in [args.target, args.item, *args.more] if i is not None]
         if len(ids) > 1 or args.all or args.dry_run or filters:
             results["approvals"] = _decide_bulk(args, ids, state, reports, detections,
-                                                settings, _connectors, _sensor)
+                                                settings, _connectors, _sensor, titles)
             return results
         try:
             if args.command == "approve":
@@ -797,11 +809,12 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
                     blocklist_ttl_days=settings.blocklist_ttl_days,
                     expired_suppress_hours=settings.expired_suppress_hours,
                     never_act_on=settings.never_act_on,
-                    track_before_enforce=settings.track_before_enforce, sensor=_sensor())
+                    track_before_enforce=settings.track_before_enforce, sensor=_sensor(),
+                    titles=titles)
             else:
                 results["approval"] = reject(args.target or "", state, by=args.by,
                                              suppress_hours=settings.reject_suppress_hours,
-                                             reports_dir=reports)
+                                             reports_dir=reports, titles=titles)
         except ApprovalError as exc:
             results["approval"] = {"error": str(exc)}
         return results
@@ -1235,6 +1248,12 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
 
             return reader_from_config(cp, state)
 
+        def _titles():
+            # Which rule sources' titles are hidden ([feeds] and [suricata] show_titles).
+            from agents import ruletitles
+
+            return ruletitles.from_config(cp, state, detections)
+
         def _rule_reader():
             # The local rule match store, read only; None when [rules] is off or a setting
             # is bad. Never raises: a problem here leaves rule matches off records, never
@@ -1246,7 +1265,7 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
                 if settings.enabled:
                     return rulematch.MatchReader(rulematch.store_path(state), alert_slack_s=(
                         settings.suricata.slack_s if settings.suricata is not None
-                        else rulematch.DEFAULT_ALERT_SLACK))
+                        else rulematch.DEFAULT_ALERT_SLACK), titles=settings.titles())
             except Exception as exc:  # noqa: BLE001 - the type only; triage still runs
                 log.warning("rule matches are off this run (%s)", type(exc).__name__)
             return None
@@ -1365,7 +1384,8 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
                     reports, state, detections, source_state_path(args.source_state),
                     connectors=None if args.dry_run else _connectors(),
                     scenario_name=scenario.scenario.name if scenario is not None else None,
-                    seed=seed, dry_run=args.dry_run, settings=_settings(), sensor=_sensor())
+                    seed=seed, dry_run=args.dry_run, settings=_settings(), sensor=_sensor(),
+                    titles=_titles())
                 if args.dry_run:
                     print(json.dumps(res, indent=2, default=str))
                 return {"runs": len(res["runs"]), "skipped": len(res["skipped"]),
@@ -1382,7 +1402,7 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
 
             def _digest():
                 text = digest(reports, day=args.day, dry_run=args.dry_run, geo=_geo(),
-                              kinds=_rule_kinds(cp))
+                              kinds=_rule_kinds(cp), titles=_titles())
                 if args.dry_run or args.command == "digest":
                     print(text)
                 return "printed" if args.dry_run else "written"

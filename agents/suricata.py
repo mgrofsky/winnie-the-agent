@@ -140,6 +140,9 @@ class SuricataSettings:
     max_rows_per_run: int = 2_000
     max_pending: int = 2_000
     max_index_sources: int = 5_000
+    # False: a signature's rule id (gid:sid) stands in for its text wherever it is shown,
+    # sent or stored (agents/ruletitles.py).
+    show_titles: bool = True
 
     @classmethod
     def from_config(cls, config) -> "SuricataSettings":
@@ -157,6 +160,12 @@ class SuricataSettings:
             if not lo <= value <= hi:
                 raise ConfigError(f"[suricata] {name} must be between {lo} and {hi}")
             return value
+
+        def flag(name: str, default: bool) -> bool:
+            value = (local.get(name, "") or "").strip().lower()
+            if value not in ("", "true", "false", "yes", "no", "on", "off", "1", "0"):
+                raise ConfigError(f"[suricata] {name} must be true or false")
+            return default if not value else value in ("true", "yes", "on", "1")
 
         raw = (local.get("enabled", "") or "").strip().lower()
         if raw not in ("", "true", "false", "yes", "no", "on", "off", "1", "0"):
@@ -193,7 +202,8 @@ class SuricataSettings:
                                           d.max_signatures_per_source, 1, 10_000),
             max_rows_per_run=num("max_rows_per_run", d.max_rows_per_run, 1, 100_000),
             max_pending=num("max_pending", d.max_pending, 1, 100_000),
-            max_index_sources=num("max_index_sources", d.max_index_sources, 1, 100_000))
+            max_index_sources=num("max_index_sources", d.max_index_sources, 1, 100_000),
+            show_titles=flag("show_titles", True))
 
 
 # ---- one alert -----------------------------------------------------------------------------
@@ -593,6 +603,8 @@ class Reader:
                 return False
             keys.add(key)
             self.run["rows"] += 1
+        if not self.settings.show_titles:
+            title = rule_id
         m = sigmamatch.RuleMatch(source_id=SOURCE_ID, rule_id=rule_id, title=title, author="",
                                  level=level, techniques=tuple(techniques),
                                  format=sigmamatch.SURICATA_FORMAT, kind="event", time=when,
@@ -602,7 +614,8 @@ class Reader:
         return True
 
     def _pending_entry(self, alert: Alert, src: str) -> dict:
-        return {"i": alert.id, "t": alert.time, "s": src, "r": alert.rule_id, "n": alert.title,
+        title = alert.title if self.settings.show_titles else alert.rule_id
+        return {"i": alert.id, "t": alert.time, "s": src, "r": alert.rule_id, "n": title,
                 "l": alert.level, "k": list(alert.techniques), "a": alert.app_proto,
                 "f": self.now.isoformat(timespec="seconds")}
 

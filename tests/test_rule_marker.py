@@ -14,6 +14,7 @@ import logging
 import os
 import uuid
 from pathlib import Path
+from typing import Optional
 
 import pytest
 import ui_fixture
@@ -411,14 +412,17 @@ def _console_answers(api, record, day: str) -> list:
     return out
 
 
-def _everything(tmp_path, scen: Scenario, *, show_titles: bool = True) -> tuple[list, list]:
-    """Run everything once over ``scen``; (outputs as JSON-like values, files written)."""
+def _everything(tmp_path, scen: Scenario, *, show_titles: bool = True,
+                keep: Optional[dict] = None, decide: bool = True) -> tuple[list, list]:
+    """Run everything once over ``scen``; (outputs as JSON-like values, files written).
+    ``keep`` is given the tree, the feed settings and the connectors; without ``decide``
+    the queued actions are left pending (and nothing is tracked to export)."""
     from test_agents_ship import FakeS3
     from test_agents_ship import _settings as ship_settings
     from test_otx import Fake as OtxFake
     from test_otx import resolver as otx_resolver
 
-    from agents import feeds, matchloop, otx, ship, stix, suricata, tracked
+    from agents import feeds, matchloop, otx, ruletitles, ship, stix, suricata, tracked
     from agents.addresses import public_for_tests
     from agents.detect import run_detect
     from agents.playbooks import load_playbooks
@@ -435,6 +439,8 @@ def _everything(tmp_path, scen: Scenario, *, show_titles: bool = True) -> tuple[
     fs = feeds.FeedsSettings(catalog=REPO / "detections" / "feeds" / "catalog.toml",
                              store=state / "feeds.sqlite", operator_file=state / "feeds.toml",
                              enabled=True, rules=state / "rules", rules_dir=sources)
+    if keep is not None:
+        keep.update(tree=tree, fs=fs, folder=folder)
     outputs: list = []
     if scen.kind != "suricata":
         fs.operator_file.write_text(_operator_text(scen, folder, show_titles), encoding="utf-8")
@@ -455,6 +461,8 @@ def _everything(tmp_path, scen: Scenario, *, show_titles: bool = True) -> tuple[
             ipaddress.ip_network("192.0.2.10"),), **({} if show_titles else
                                                       {"show_titles": False}))
     settings = RulesSettings(enabled=True, feeds=fs, quarantine_dir=q, suricata=alerts)
+    titles = settings.titles()        # as the CLI passes it (ruletitles.from_config)
+    assert titles.active is not show_titles
     log = write_log(tmp_path / "events.jsonl", scen.events)
     books = tmp_path / "playbooks"
     books.mkdir()
@@ -482,26 +490,30 @@ def _everything(tmp_path, scen: Scenario, *, show_titles: bool = True) -> tuple[
 
     llm = FakeJsonLLM(*[GOOD_TRIAGE] * 20)
     outputs.append(run_triage(log, reports, llm, now=LATER, state_dir=state,
-                              rule_matches=MatchReader(rulematch.store_path(state)),
+                              rule_matches=MatchReader(rulematch.store_path(state),
+                                                       titles=titles),
                               feeds=feeds.matcher(fs)))
     outputs.append([list(c[:2]) for c in llm.calls])
     day = LATER.date().isoformat()
-    outputs.append(digest(reports, day=day, dry_run=True))
-    digest(reports, day=day)
+    outputs.append(digest(reports, day=day, dry_run=True, titles=titles))
+    digest(reports, day=day, titles=titles)
 
     # The response engine with every connector, and each queued action approved.
     conn, transport, smtp = _connectors(state)
+    if keep is not None:
+        keep.update(conn=conn, transport=transport, smtp=smtp, playbooks=pbs)
     outputs.append(run_respond(reports, state, det, tree.source_state, connectors=conn,
-                               playbooks=pbs, seed=SEED, now=LATER, queue_enforce=True))
-    queue = list_queue(state, now=LATER)
+                               playbooks=pbs, seed=SEED, now=LATER, queue_enforce=True,
+                               titles=titles))
+    queue = [ruletitles.hide_approval(a, titles) for a in list_queue(state, now=LATER)]
     mine = [i for i in queue if i["playbook"] == "marker_rules"]
     assert mine, queue
     outputs.append(queue)
-    for item in mine:
+    for item in mine if decide else []:
         outputs.append(approve(item["id"], state, reports, det, connectors=conn, by="owner",
                                now=LATER + datetime.timedelta(minutes=5),
                                blocklist_format="plain", track_before_enforce=True))
-    outputs.append(list_queue(state, now=LATER))
+    outputs.append([ruletitles.hide_approval(a, titles) for a in list_queue(state, now=LATER)])
 
     # Exports and exchanges.
     records = load_records(reports)
@@ -528,8 +540,10 @@ def _everything(tmp_path, scen: Scenario, *, show_titles: bool = True) -> tuple[
 
     exp = tracked.ExportSettings.from_config(make_config({"connector.tracked_export": {
         "enabled": "true", "kind": "s3", "bucket": "example-tracked", "key": "tracked.json"}}))
-    outputs.append(tracked.run_export(exp, reports / "blocklist" / TRACKED_FILE,
-                                      state, client_factory=lambda _s: tracked_s3, now=LATER))
+    if decide:
+        outputs.append(tracked.run_export(exp, reports / "blocklist" / TRACKED_FILE,
+                                          state, client_factory=lambda _s: tracked_s3,
+                                          now=LATER))
     outputs.append(run_detect(reports, det, None, now=LATER))
 
     # Everything that left the host.
@@ -538,7 +552,8 @@ def _everything(tmp_path, scen: Scenario, *, show_titles: bool = True) -> tuple[
     outputs += [transport.calls, mail, otx_fake.calls, s3.puts + tracked_s3.puts]
 
     # The console: every GET route, rule titles where they show.
-    api = Api(tree.api_paths(), cache_seconds=0, feed_settings=fs)
+    api = Api(tree.api_paths(), cache_seconds=0, feed_settings=fs,
+              suricata_show_titles=alerts.show_titles if alerts else True)
     (record,) = [r for r in load_records(reports)
                  if r.rule_matches and r.protocol == "redis"]
     outputs += _console_answers(api, record, day)
@@ -570,6 +585,89 @@ def test_a_marker_in_any_rule_reaches_no_output(tmp_path, caplog, capfd, kind, p
     assert set(scen.rule_ids) & {m.rule_id for m in record.rule_matches}
     for secret in (MARKER, RULE_SIDE):
         _check_nowhere(secret, outputs, files, caplog, capfd)
+
+
+TITLE_MARK = "WINNIE-TITLE-" + uuid.uuid4().hex
+
+
+@pytest.mark.parametrize("kind", sorted(SCENARIOS))
+def test_with_show_titles_off_a_marker_in_a_title_reaches_no_output(
+        tmp_path, caplog, capfd, kind, public_test_net):
+    caplog.set_level(logging.DEBUG)
+    scen = SCENARIOS[kind](MARKER, " " + TITLE_MARK)
+    outputs, files = _everything(tmp_path, scen, show_titles=False)
+    (record,) = [r for r in load_records(tmp_path / "tree" / "reports")
+                 if r.rule_matches and r.protocol == "redis"]
+    shown = {m.rule_id for m in record.rule_matches}
+    assert set(scen.rule_ids) & shown                               # not vacuous
+    assert all(m.title == m.rule_id and m.author == "" for m in record.rule_matches)
+    text = json.dumps(outputs, default=str)
+    for rid in set(scen.rule_ids) & shown:
+        assert rid in text, rid
+    for secret in (TITLE_MARK, MARKER, RULE_SIDE):
+        _check_nowhere(secret, outputs, files, caplog, capfd)
+
+
+def test_records_written_before_titles_were_hidden_follow_the_switch(
+        tmp_path, caplog, capfd, public_test_net):
+    """Titles stored while shown are hidden by every reader once the source hides them."""
+    from agents import ruletitles
+    from agents.respond import list_queue
+    from agents.ui.api import Api
+
+    from agents.respond import approve, reject
+
+    scen = _sigma_scenario(MARKER, " " + TITLE_MARK)
+    keep: dict = {}
+    _everything(tmp_path, scen, keep=keep, decide=False)
+    tree, fs, conn = keep["tree"], keep["fs"], keep["conn"]
+    reports, state = tree.reports, tree.state
+    assert TITLE_MARK in json.dumps([r.model_dump() for r in load_records(reports)])
+    pending = [a for a in list_queue(state, now=LATER) if a["playbook"] == "marker_rules"]
+    assert len(pending) >= 3 and TITLE_MARK in json.dumps(pending)
+    fs.operator_file.write_text(_operator_text(scen, keep["folder"], False), encoding="utf-8")
+    titles = ruletitles.policy(fs)
+    assert titles.hides(scen.source_id)
+    sent_before = len(keep["transport"].calls)
+    mail_before = sum(len(i.messages) for i in keep["smtp"].instances)
+    answers_before = set((reports / "response").iterdir())
+
+    api = Api(tree.api_paths(), cache_seconds=0, feed_settings=fs, connectors=lambda: conn,
+              now=lambda: LATER)
+    (record,) = [r for r in load_records(reports) if r.rule_matches and r.protocol == "redis"]
+    outputs: list = _console_answers(api, record, LATER.date().isoformat())
+    later = LATER + datetime.timedelta(minutes=5)
+    # Decided after the switch: from the console, and as the CLI does.
+    card = next(c for c in api.get("/api/queue", {})[1]["items"]
+                if c["id"] == pending[0]["id"])
+    outputs.append(api.post(f"/api/queue/{card['id']}/reject",
+                            {"view_hash": card["view_hash"]}))
+    outputs.append(approve(pending[1]["id"], state, reports, tree.detections, connectors=conn,
+                           by="owner", now=later, titles=titles))
+    outputs.append(reject(pending[2]["id"], state, by="owner", now=later, reports_dir=reports,
+                          titles=titles))
+    outputs += [
+        digest(reports, day=LATER.date().isoformat(), dry_run=True, titles=titles),
+        MatchReader(rulematch.store_path(state), titles=titles).after_seq(0, 1000),
+        [ruletitles.hide_approval(a, titles)
+         for a in list_queue(state, now=LATER, include_closed=True)],
+        keep["transport"].calls[sent_before:],
+        [m.as_string() for i in keep["smtp"].instances for m, *_ in i.messages][mail_before:],
+        [p.read_text() for p in set((reports / "response").iterdir()) - answers_before]]
+    assert outputs[-1], "no decision was recorded"
+    text = json.dumps(outputs, default=str)
+    assert set(scen.rule_ids) & set(_strings(outputs))              # not vacuous
+    assert TITLE_MARK not in text
+
+
+def _strings(obj) -> list:
+    if isinstance(obj, str):
+        return [obj]
+    if isinstance(obj, dict):
+        return [s for v in obj.values() for s in _strings(v)]
+    if isinstance(obj, (list, tuple)):
+        return [s for v in obj for s in _strings(v)]
+    return []
 
 
 def _keys_holding(obj, text: str, key: str = "") -> set:
