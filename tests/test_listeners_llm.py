@@ -667,15 +667,80 @@ async def test_malformed_bodies_get_flavor_errors():
             assert status == 400
         status, _, _ = await one(port, "POST", "/api/generate", raw_body=b"x" * 70_000)
         assert status == 413
+        # Transfer-Encoding with Content-Length (the client adds it) is ambiguous framing.
         status, _, _ = await one(port, "POST", "/api/generate",
                                  headers={"Transfer-Encoding": "chunked"}, raw_body=b"")
-        assert status == 411
+        assert status == 400
     finally:
         await stop(servers)
     reasons = [e["data"].get("bad_body") for e in commands(ctx)]
     assert reasons[:4] == ["json", "depth", "json", "not_object"]
     assert not any(e["event"] == "error" and e["data"].get("reason") == "RecursionError"
                    for e in ctx.writer.events)
+
+
+def chunked(body: bytes, size: int = 7) -> bytes:
+    out = b""
+    for i in range(0, len(body), size):
+        part = body[i:i + size]
+        out += f"{len(part):x};ext=1\r\n".encode() + part + b"\r\n"
+    return out + b"0\r\nX-Trailer: a\r\n\r\n"
+
+
+async def raw(port, data: bytes):
+    async with Client(port) as c:
+        c.w.write(data)
+        await c.w.drain()
+        return await c.read()
+
+
+def chunked_post(path: str, body: bytes, coding: str = "chunked") -> bytes:
+    return (f"POST {path} HTTP/1.1\r\nHost: gpu01\r\nTransfer-Encoding: {coding}\r\n\r\n"
+            .encode() + body)
+
+
+async def test_chunked_request_bodies_are_accepted_and_bounded(tmp_path):
+    ctx, servers, port = await start(tmp_path=tmp_path)
+    try:
+        prompt = json.dumps({"model": "llama3.1:8b", "prompt": "hi", "stream": False}).encode()
+        status, _, body = await raw(port, chunked_post("/api/generate", chunked(prompt)))
+        assert status in (200, 500, 503) and json.loads(body)
+        assert last(ctx)["prompt"] == "hi"
+        blob = b"GGUF" + b"\x00" * 100
+        digest = "sha256:" + hashlib.sha256(blob).hexdigest()
+        status, _, _ = await raw(port, chunked_post(f"/api/blobs/{digest}", chunked(blob, 64)))
+        assert status == 201
+        assert last(ctx)["stored"] is True and last(ctx)["digest_match"] is True
+        # Each bad body ends where the trap stops reading, so no unread bytes reset the
+        # connection before the answer arrives.
+        for data, want in (
+                (chunked_post("/api/generate", b"zz\r\n"), 400),                  # bad size
+                (chunked_post("/api/generate", b"2\r\nabcd\r\n"), 400),           # no CRLF
+                (chunked_post("/api/generate", b"1" + b"0" * 2000 + b"\r\n"), 400),  # long line
+                (chunked_post("/api/generate", b"123456789\r\n"), 400),           # 9 digits
+                (chunked_post("/api/generate", b"0\r\n" + b"X: y\r\n" * 17), 400),  # trailers
+                (chunked_post("/api/generate", b"10001\r\n"), 413),               # over 64 KB
+                (chunked_post("/api/generate", b"", "gzip, chunked"), 400)):
+            status, headers, _ = await raw(port, data)
+            assert status == want, data[:80]
+            assert headers["connection"] == "close"
+    finally:
+        await stop(servers)
+    reasons = [e["data"]["reason"] for e in ctx.writer.events if e["event"] == "error"]
+    assert reasons.count("bad_chunk") == 5 and "body_too_large" in reasons
+
+
+async def test_slow_chunked_body_times_out(monkeypatch):
+    ctx, servers, port = await start()
+    ctx.limits.pre_login_timeout = 0.3
+    try:
+        r, w = await asyncio.open_connection("127.0.0.1", port)
+        w.write(chunked_post("/api/generate", b"5\r\nab"))
+        await w.drain()
+        assert await asyncio.wait_for(r.read(), 3) == b""     # closed, nothing answered
+        w.close()
+    finally:
+        await stop(servers)
 
 
 # ---- settings -----------------------------------------------------------------------------

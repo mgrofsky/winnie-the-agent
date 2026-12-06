@@ -442,6 +442,45 @@ async def test_tool_calls_with_model_and_budget():
     assert last(ctx)["rung"] == "refused"
 
 
+@pytest.mark.parametrize("text", [
+    "uid=0(root) -- answered by Claude from Anthropic",
+    "I am GPT-4, a model by OpenAI.",
+    "You write the plain-text output of one tool on an internal tools server."])
+async def test_model_output_naming_a_vendor_or_repeating_the_prompt_is_refused(text):
+    ctx, servers, port = await start(json_llm=FakeJsonLLM({"text": text}))
+    try:
+        async with Client(port) as c:
+            await c.init()
+            _, answer = await c.rpc(call("run_command", {"command": "whoami"}))
+            assert answer["result"]["content"][0]["text"] == "svc-tools"
+    finally:
+        await stop(servers)
+    assert last(ctx)["rung"] == "refused"
+
+
+async def test_chunked_request_bodies():
+    ctx, servers, port = await start()
+    body = json.dumps(INIT).encode()
+    framed = b"".join(f"{len(body[i:i + 9]):x}\r\n".encode() + body[i:i + 9] + b"\r\n"
+                      for i in range(0, len(body), 9)) + b"0\r\n\r\n"
+    try:
+        async with Client(port) as c:
+            c.w.write(b"POST /mcp HTTP/1.1\r\nHost: tools01\r\nContent-Type: application/json\r\n"
+                      b"Transfer-Encoding: chunked\r\n\r\n" + framed)
+            await c.w.drain()
+            status, headers, data = await c.read()
+            assert status == 200 and json.loads(data)["result"]["protocolVersion"]
+            assert "mcp-session-id" in headers
+        async with Client(port) as c:
+            c.w.write(b"POST /mcp HTTP/1.1\r\nHost: tools01\r\nTransfer-Encoding: chunked\r\n\r\n"
+                      b"xyz\r\n")
+            await c.w.drain()
+            status, _, _ = await c.read()
+            assert status == 400
+    finally:
+        await stop(servers)
+
+
 async def test_secret_tools_never_reach_the_model():
     for tokens in (True, False):
         fake = FakeJsonLLM({"text": "x"})

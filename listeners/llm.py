@@ -45,7 +45,7 @@ from agents.llm import untrusted_block
 from listeners.base import Conn, ConnClosed, ListenerContext, QuarantineResult, \
     ServiceSettings, start_tcp
 from listeners.http import MAX_BODY, UNSAFE_BODY, HttpError, Request, asks_close, \
-    build_response, chunk, content_length, parse_json, read_head
+    body_framing, build_response, chunk, content_length, parse_json, read_chunked, read_head
 from listeners.s3 import BodyStream
 
 MAX_JSON_DEPTH = 32
@@ -1191,23 +1191,30 @@ class Exchange:
             return await self.send(201, b"", "text/plain")
         # Without a quarantine every byte counts toward the connection cap; with one the
         # store's own caps stop the read.
-        stream = BodyStream(self.conn, length, counted=store is None)
         sink = opened
         sha = hashlib.sha256()
         size = 0
-        try:
-            while stream.remaining > 0:
-                part = await stream.read(65536)
-                size += len(part)
-                sha.update(part)
-                if sink is not None and not sink.write(part):
-                    break
-        except ConnClosed:
+        if self.req.body:
+            # A chunked body, already read through the connection (at most MAX_BODY).
+            size = len(self.req.body)
+            sha.update(self.req.body)
             if sink is not None:
-                sink.abort()
-            raise
-        if stream.remaining > 0:
-            self.close = True
+                sink.write(self.req.body)
+        else:
+            stream = BodyStream(self.conn, length, counted=store is None)
+            try:
+                while stream.remaining > 0:
+                    part = await stream.read(65536)
+                    size += len(part)
+                    sha.update(part)
+                    if sink is not None and not sink.write(part):
+                        break
+            except ConnClosed:
+                if sink is not None:
+                    sink.abort()
+                raise
+            if stream.remaining > 0:
+                self.close = True
         result = sink.finish() if sink is not None else opened
         self.log["size"] = size
         if result is not None and result.status in ("stored", "duplicate"):
@@ -1263,9 +1270,12 @@ async def handle(conn: Conn) -> None:
     while True:
         try:
             req = await read_head(conn)
-            if req is not None and req.header("transfer-encoding") is not None:
-                raise HttpError(411, "transfer_encoding")
-            length = content_length(req) if req is not None else None
+            length = None
+            if req is not None:
+                if body_framing(req) == "chunked":
+                    req.body = await read_chunked(conn, MAX_BODY)
+                else:
+                    length = content_length(req)
         except ConnClosed:
             raise
         except Exception as exc:  # noqa: BLE001 - any parse failure is a plain 400

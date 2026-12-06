@@ -569,6 +569,57 @@ async def read_request(conn: Conn) -> Optional[Request]:
     return req
 
 
+MAX_CHUNK_LINE = 1024      # bytes of one chunk-size or trailer line
+MAX_TRAILERS = 16          # trailer lines after the last chunk
+
+
+def body_framing(req: Request) -> Optional[str]:
+    """"chunked" for a chunked request body, None for none. Raises HttpError(400) for any
+    other transfer coding and for a request that sends both Transfer-Encoding and
+    Content-Length (the two framings disagree)."""
+    codings = [v for k, v in req.headers if k.lower() == "transfer-encoding"]
+    if not codings:
+        return None
+    if len(codings) > 1 or codings[0].strip().lower() != "chunked":
+        raise HttpError(400, "transfer_encoding")
+    if req.header("content-length") is not None:
+        raise HttpError(400, "transfer_encoding_and_length")
+    return "chunked"
+
+
+async def _chunk_line(conn: Conn) -> bytes:
+    try:
+        return await conn.readline(max_bytes=MAX_CHUNK_LINE)
+    except ConnClosed as exc:
+        if exc.args and exc.args[0] == "max_line_bytes":
+            raise HttpError(400, "bad_chunk") from None
+        raise
+
+
+async def read_chunked(conn: Conn, cap: int) -> bytes:
+    """A chunked request body of at most ``cap`` bytes, read through the connection (so its
+    byte cap and read timeout apply). Raises HttpError(413) past ``cap`` and HttpError(400)
+    for malformed chunking."""
+    body = bytearray()
+    while True:
+        size_text = (await _chunk_line(conn)).split(b";", 1)[0].strip()
+        if not re.fullmatch(rb"[0-9A-Fa-f]{1,8}", size_text):
+            raise HttpError(400, "bad_chunk")
+        size = int(size_text, 16)
+        if size == 0:
+            break
+        if len(body) + size > cap:
+            raise HttpError(413, "body_too_large")
+        body += await conn.readexactly(size)
+        if await _chunk_line(conn) != b"":
+            raise HttpError(400, "bad_chunk")
+    for _ in range(MAX_TRAILERS + 1):
+        line = await _chunk_line(conn)
+        if not line:
+            return bytes(body)
+    raise HttpError(400, "bad_chunk")
+
+
 def content_length(req: Request) -> Optional[int]:
     """The declared body length; None when absent. Raises HttpError(400) when malformed or
     when several Content-Length headers disagree."""

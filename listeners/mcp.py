@@ -49,7 +49,8 @@ from agents.budget import ip_key
 from agents.llm import untrusted_block
 from listeners.base import Conn, ConnClosed, ListenerContext, ServiceSettings, start_tcp
 from listeners.http import MAX_BODY, UNSAFE_BODY, HttpError, Request, asks_close, \
-    build_response, chunk, content_length, parse_json, read_head
+    body_framing, build_response, chunk, content_length, parse_json, read_chunked, read_head
+from listeners.llm import echoes_prompt, names_vendor
 from scenarios.schema import McpPrompt, McpResource, McpTool
 
 SERVER = "uvicorn"
@@ -877,7 +878,8 @@ class Exchange:
             item["rung"] = "fallback"
             return None
         text = raw.text.strip()[:MAX_OUTPUT]
-        if not text or SECRET_RE.search(text) or UNSAFE_BODY.search(text):
+        if not text or SECRET_RE.search(text) or UNSAFE_BODY.search(text) \
+                or names_vendor(text) or echoes_prompt(text, SYSTEM_PROMPT):
             item["rung"] = "refused"
             return None
         item["llm"] = True
@@ -935,9 +937,12 @@ async def handle(conn: Conn) -> None:
     while True:
         try:
             req = await read_head(conn)
-            if req is not None and req.header("transfer-encoding") is not None:
-                raise HttpError(411, "transfer_encoding")
-            length = content_length(req) if req is not None else None
+            length = None
+            if req is not None:
+                if body_framing(req) == "chunked":
+                    req.body = await read_chunked(conn, MAX_BODY)
+                else:
+                    length = content_length(req)
         except ConnClosed:
             raise
         except Exception as exc:  # noqa: BLE001 - any parse failure is a plain 400

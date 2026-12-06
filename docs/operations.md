@@ -283,6 +283,9 @@ modified time derive from the sensor seed, so they stay the same across restarts
   `sk-` key derived from the seed and the source.
 - Any other path gets the flavor's plain 404 (`404 page not found`, or `{"detail":"Not
   Found"}` for vLLM and LiteLLM) and is logged with its path, query and body size.
+- Request bodies may be sent with `Content-Length` or `Transfer-Encoding: chunked` (at
+  most 64 KB either way, chunk-size lines of 1 KB, 16 trailer lines). Malformed chunking,
+  another transfer coding, or both headers together get a 400.
 
 ### What it records
 
@@ -362,8 +365,9 @@ and `instructions` ([scenarios.md](scenarios.md#services)).
   `[listeners] llm = true` and budget left, the trap model's text (1,500
   characters at most, screened for credential shapes and markup); otherwise canned output
   for the tool's kind (`id`, `whoami`, `uname` and similar commands, `/etc/passwd`, an
-  empty query result, a timed-out request, a queued mail). The `.env` resource returns the
-  same planted honeytokens.
+  empty query result, a timed-out request, a queued mail). Model output that names a
+  model vendor or repeats six words in a row of the trap's system prompt is replaced by
+  canned output too. The `.env` resource returns the same planted honeytokens.
 
 ### What it records
 
@@ -389,7 +393,8 @@ other honeytoken.
 
 ### Limits
 
-Request bodies at 64 KB, JSON nesting at 16, batches at 20 messages, ids at 128 characters
+Request bodies at 64 KB, sent with `Content-Length` or chunked (malformed chunking is a
+400), JSON nesting at 16, batches at 20 messages, ids at 128 characters
 (strings) or 2^53 (integers), method and tool names at 64 characters. Sessions: 2,000 open,
 8 per source (the oldest dropped), one hour at most, 15 minutes unused. SSE streams: 64
 open, 2 per source, five minutes each, a keep-alive comment every 15 seconds, 32 answers

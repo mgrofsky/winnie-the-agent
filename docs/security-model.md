@@ -118,6 +118,9 @@ line and appears in the daily digest.
   conversation sent to the model, 16 embedding inputs, 16 extra model names and 64 blob
   digests per source for up to 5,000 sources; prompt answers use the same per-session,
   per-source and global budgets as every other model call.
+- Model server and MCP traps: a chunked request body is read through the connection, so
+  the same 64 KB body cap, the connection byte cap and the read timeout apply; chunk-size
+  and trailer lines are capped at 1 KB and trailers at 16 lines.
 - MCP server trap: request bodies at 64 KB with JSON nesting checked before parsing (16
   levels), batches of 20 messages, ids of 128 characters or 2^53, method and tool names of
   64 characters, 2,000 characters of arguments sent to the model. Sessions: 2,000 open, 8
@@ -149,7 +152,7 @@ object (analysts).
 | Persona (SSH, Telnet) | the text the attacker sees in that session | anything else: its output is sent to the attacker and logged, nothing more |
 | SQL / HTTP fallback | column names and capped cell values, or a JSON body, validated against a strict schema | protocol state, other connections, files |
 | Model server trap | the text of one prompt's answer (`{"text": ...}`, at most 1,200 characters sent), under a fixed system prompt that names a model only from the decoy list; the visitor's own system prompt and model names reach it only inside the untrusted block | the decoy's identity (an answer naming a vendor or another model family is replaced by a canned one), its own instructions (an answer repeating six words in a row of the system prompt is replaced), credential-shaped or markup output (screened the same way), anything outside that answer |
-| MCP server trap | the text of one tool call's output (`{"text": ...}`, at most 1,500 characters sent), under a fixed system prompt; the tool name, description and arguments reach it only inside the untrusted block | which honeytokens are handed out (secret-shaped calls never reach the model), credential-shaped or markup output (replaced by canned output), anything outside that output |
+| MCP server trap | the text of one tool call's output (`{"text": ...}`, at most 1,500 characters sent), under a fixed system prompt; the tool name, description and arguments reach it only inside the untrusted block | which honeytokens are handed out (secret-shaped calls never reach the model), credential-shaped or markup output, vendor names and repeats of its own instructions (all replaced by canned output), anything outside that output |
 | Triage analyst | intent, stage, skill, judgement, techniques, a narrative (headline, actions, assessment, not seen, paragraph) and extra IOCs, all schema-validated; who, volume and target are computed by code | severity below the deterministic floor; IOCs that do not appear verbatim in the transcript; which playbooks run beyond what those enum fields select |
 | Tuner ranking | the order of candidates the code generated, by index | any value written to the overlay |
 | Detect | a length-capped, character-restricted title and description | the rule body and selectors |

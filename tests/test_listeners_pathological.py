@@ -40,6 +40,24 @@ def _post(path: bytes, body: bytes, headers: bytes = b"") -> bytes:
             + b"Content-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body)
 
 
+def _chunked(path: bytes, framed: bytes) -> bytes:
+    """One HTTP POST with a chunked body made of exactly the bytes given."""
+    return b"POST " + path + b" HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n" + framed
+
+
+def _chunked_cases(path: bytes) -> list[bytes]:
+    """Chunked bodies: many one-byte chunks, long and odd size lines, extension floods,
+    a body that stops mid-chunk, too many trailers and a size past the cap."""
+    return [_chunked(path, b"1\r\n[\r\n" * 20_000 + b"0\r\n\r\n"),
+            _chunked(path, b"1" + b";x=y" * 900 + b"\r\na\r\n0\r\n\r\n"),
+            _chunked(path, b"0" * 3_000 + b"\r\n"),
+            _chunked(path, b"-1\r\n"),
+            _chunked(path, b"ffffffff\r\n" + b"a" * 60_000),
+            _chunked(path, b"10\r\nabc"),
+            _chunked(path, b"0\r\n" + b"X-T: v\r\n" * 5_000 + b"\r\n"),
+            _chunked(path, b"5\r\nabcde" + b"x" * 60_000)]
+
+
 CASES = {
     "ftp": dict(preamble=[b"USER a\r\n", b"PASS a\r\n"],
                 payloads=[_line(b"NLST ", b"*a" * 2000), _line(b"LIST ", b"[" * 4000),
@@ -122,6 +140,7 @@ CASES = {
                           b"GET /api/tags HTTP/1.1\r\n" + b"X-A: b\r\n" * 60 + b"\r\n",
                           _line(b"GET /api/blobs/", b"../" * 1300 + b" HTTP/1.1"),
                           _line(b"GET /", b"%2e%2e/" * 550 + b" HTTP/1.1")]
+                + _chunked_cases(b"/api/generate") + _chunked_cases(b"/api/blobs/sha256:" + b"0" * 64)
                 + repeats("{}[]\":,\\\r", 70_000)),
     "mcp": dict(probe_request=b"GET /.well-known/oauth-protected-resource HTTP/1.1\r\nHost: x\r\n\r\n",
                 payloads=[_post(b"/mcp", b"[" * 65_000),
@@ -145,6 +164,7 @@ CASES = {
                           b"GET /sse HTTP/1.1\r\nAccept: text/event-stream\r\n\r\n",
                           b"GET /mcp HTTP/1.1\r\n" + b"X-A: b\r\n" * 60 + b"\r\n",
                           _line(b"GET /", b"..%2f" * 700 + b" HTTP/1.1")]
+                + _chunked_cases(b"/mcp") + _chunked_cases(b"/messages?sessionId=" + b"a" * 32)
                 + repeats("{}[]\":,\\\r", 70_000)),
     "postgres": dict(probe=False, payloads=repeats("\x00\xff'", 70_000)),
     "mysql": dict(payloads=repeats("\x00\xff'%", 70_000)),
