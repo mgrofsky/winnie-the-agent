@@ -52,7 +52,7 @@ point at other files. Each `[[indicators]]` entry has:
 |---|---|
 | `id` | lower-case letters, digits, `.`, `_`, `-`; unique across files |
 | `type` | what the value is compared with (below) |
-| `protocol` | with `type = "client"` only: `ftp`, `telnet`, `postgres`, `mysql`, `redis`, `smtp`, `mssql` or `mllp` |
+| `protocol` | with `type = "client"` only: `ftp`, `telnet`, `postgres`, `mysql`, `redis`, `smtp`, `mssql`, `mllp` or `mcp` |
 | `match` | `exact`, `prefix` or `contains`; `suffix` for `rdns`; addresses `exact` only; `body` `contains` only |
 | `value` | up to 200 characters |
 | `class` | `framework`, `tool` or `research` (optional, below) |
@@ -68,7 +68,7 @@ another service's client:
 | `user_agent` | the HTTP `User-Agent` of HTTP, S3 and model server (`llm`) campaigns |
 | `sip_user_agent` | the SIP `User-Agent` of SIP campaigns |
 | `ssh_client` | the client's SSH identification string (`SSH-2.0-...`) on SSH campaigns and sessions |
-| `client` | the client value of the trap named by `protocol`: MySQL connection attributes (`program_name`, `_client_name`, `_client_version`), the PostgreSQL `application_name`, the MSSQL application name and client interface, the SMTP `HELO`/`EHLO` name |
+| `client` | the client value of the trap named by `protocol`: MySQL connection attributes (`program_name`, `_client_name`, `_client_version`), the PostgreSQL `application_name`, the MSSQL application name and client interface, the SMTP `HELO`/`EHLO` name, the MCP `clientInfo` name and version (`name/version`) |
 | `path`, `query` | an HTTP request's path, or its path and query joined by `?` (the query as sent, percent-encoding included) |
 | `body` | an HTTP request's logged body as sent (its first 2,048 characters), `contains` only |
 | `file_name` | the last segment of an S3 request's object key, or the file name of an FTP download or upload (`RETR`, `STOR`, `APPE`, `STOU`), up to 255 characters; a campaign keeps up to 1,000 distinct names |

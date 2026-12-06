@@ -54,7 +54,7 @@ UTC = datetime.timezone.utc
 
 SSH_PROTOCOL = "ssh"
 TRAP_PROTOCOLS = {"sip", "ftp", "telnet", "postgres", "mysql", "mssql", "redis", "smtp",
-                  "http", "mllp", "s3", "llm"}
+                  "http", "mllp", "s3", "llm", "mcp"}
 SQL_PROTOCOLS = {"postgres", "mysql", "mssql"}
 SIGNAL_NAME_RE = re.compile(r"[a-z0-9_]{1,64}")
 MAX_EVENT_SIGNALS = 8             # names read from one event's comma-separated data.signals

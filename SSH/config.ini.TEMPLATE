@@ -237,7 +237,7 @@ overlay = ../decoy/overlay.json
 # Low-interaction login traps (python -m listeners). Per-service keys override
 # the scenario: <service>_enabled, <service>_port, <service>_accept
 # (all | listed | after_n | none) and <service>_auth (only postgres uses it, see below).
-# Services: sip ftp telnet postgres mysql mssql redis smtp http mllp s3 llm.
+# Services: sip ftp telnet postgres mysql mssql redis smtp http mllp s3 llm mcp.
 [listeners]
 bind_host = 0.0.0.0
 # Defaults to [honeypot] log_file so all protocols share one log.
@@ -252,6 +252,10 @@ bind_host = 0.0.0.0
 #llm_flavor = ollama
 #llm_port = 11434
 #llm_version = 0.13.2
+# MCP server trap (listeners/mcp.py), off unless a scenario or mcp_enabled turns it on.
+# Tool calls get decoy output from the budgeted model only when llm = true (below).
+#mcp_enabled = false
+#mcp_port = 8808
 # Reads before login time out sooner than after login. A connection that sends fewer
 # than min_progress_bytes within progress_window seconds is closed.
 pre_login_timeout = 20

@@ -49,10 +49,10 @@ MIN_LLM_ATTEMPT_SECONDS = 1.0      # a second request starts only with this much
 MAX_LLM_RUNGS = 10_000             # sessions whose last answering rung is kept
 
 SERVICES = ("sip", "ftp", "telnet", "postgres", "mysql", "mssql", "redis", "smtp", "http", "mllp",
-            "s3", "llm")
+            "s3", "llm", "mcp")
 DEFAULT_PORTS = {"sip": 5060, "ftp": 2121, "telnet": 2323, "postgres": 5432, "mysql": 3306,
                  "mssql": 1433, "redis": 6379, "smtp": 2525, "http": 8080, "mllp": 2575,
-                 "s3": 9000, "llm": 11434}
+                 "s3": 9000, "llm": 11434, "mcp": 8808}
 # The model server the LLM trap imitates, and the port each one listens on by default.
 LLM_FLAVOR_PORTS = {"ollama": 11434, "vllm": 8000, "litellm": 4000}
 

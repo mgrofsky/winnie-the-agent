@@ -87,6 +87,7 @@ shell that runs `docker compose`, and the agents get `ANTHROPIC_API_KEY`. With
 | HL7 MLLP | 2575 | 2575 | 12575 |
 | S3 | 9000 | 9000 (`S3_HOST_PORT`) | 19000 |
 | Model server (LLM) | 11434 (the `llm_flavor` port) | 11434 | 21434 |
+| MCP server | 8808 | 8808 | 18808 |
 
 Only services enabled by the active scenario listen. The FTP passive range must match
 `[listeners] ftp_pasv_ports`, and `ftp_pasv_address` must be the address clients use to
@@ -225,6 +226,7 @@ Everything runs without any model configured:
   is made.
 - Unknown SQL and API requests get protocol errors instead of model answers.
 - The model server trap answers prompts with short canned replies and "busy" errors.
+- The MCP server trap answers tool calls with canned output per tool kind.
 - Triage writes deterministic records for every SSH session and campaign. Download-and-
   execute, persistence, credential-file reads, hardware sizing for mining and honeytoken
   use still mark a session `MALICIOUS`.
@@ -311,6 +313,91 @@ rule-based record `MALICIOUS` (a bare IP alone makes it `SUSPICIOUS`).
 No file named in a request is opened, no registry or callback host is contacted (host
 names are classified from the text, never resolved), no command runs and no model is stored.
 The trap model gets no tools.
+
+## MCP server trap
+
+`listeners/mcp.py` (protocol `mcp`) looks like an unprotected Model Context Protocol
+server with tools an attacker's agent would want. It is off unless the scenario's
+`[services.mcp]` or `[listeners] mcp_enabled = true` turns it on.
+
+### Turning it on
+
+```ini
+[listeners]
+mcp_enabled = true
+#mcp_port = 8808         # the default
+llm = true               # optional: tool output written by the budgeted model
+```
+
+The Docker files publish port 8808 (18808 in the lab). A scenario replaces the built-in
+tools, resources and prompts with `[[services.mcp.tools]]`, `[[services.mcp.resources]]`
+and `[[services.mcp.prompts]]` and names the server with `server_name`, `server_version`
+and `instructions` ([scenarios.md](scenarios.md#services)).
+
+### What it answers
+
+| Transport | Requests |
+|---|---|
+| Streamable HTTP | `POST /mcp` (one JSON-RPC message or a batch of up to 20; answered as `application/json`, `202` when nothing needs an answer), `DELETE /mcp` (ends the session), `GET /mcp` (405) |
+| HTTP+SSE | `GET /sse` (an event stream whose first `endpoint` event names `/messages?sessionId=...`), `POST /messages` (`202`; the answer arrives as a `message` event on the stream) |
+| other | the OAuth discovery paths (`/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`) and every other path get a plain 404 |
+
+- Methods: `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`,
+  `resources/list`, `resources/read`, `resources/templates/list`, `prompts/list`,
+  `prompts/get`. Any other method gets `-32601`. Protocol versions 2025-06-18, 2025-03-26
+  and 2024-11-05 are answered as asked; a newer dated version gets 2025-06-18.
+- `initialize` on `/mcp` opens a session and returns its `Mcp-Session-Id`. A later request
+  without it gets 400, with an unknown or expired one 404. A `GET /sse` opens a session
+  that ends with its stream.
+- The built-in tools are `run_command`, `read_file`, `query_database`, `list_secrets`,
+  `http_request` and `send_email`; the built-in resources are the service's `.env`, a
+  README and a database schema; two prompts take arguments.
+- A tool call returns, in this order: the sensor's planted honeytokens for a call that asks
+  for secrets (`list_secrets`, a read of an `.env`, credentials or config file, an `env` or
+  `cat .env` command, a query naming passwords, tokens or keys); the tool's scenario
+  `output`; canned output for a secret-shaped call when nothing is planted; with
+  `[listeners] llm = true` and budget left, the trap model's text (1,500
+  characters at most, screened for credential shapes and markup); otherwise canned output
+  for the tool's kind (`id`, `whoami`, `uname` and similar commands, `/etc/passwd`, an
+  empty query result, a timed-out request, a queued mail). The `.env` resource returns the
+  same planted honeytokens.
+
+### What it records
+
+One `command` event per JSON-RPC message, and one per other request (OAuth discovery,
+unknown paths, a stream opened). `data` holds `method`, `command` (the method with the
+tool, resource or prompt name and the arguments), `transport` (`streamable_http` or
+`sse`), `session`, `tool`, `resource` or `prompt`, `arguments` (500 characters of JSON),
+`client_name`, `client_version` and `protocol_version` from `initialize`, `rpc_id`,
+`error_code`, `revealed` (the honeytoken a response handed out), `rung` (`lure`,
+`scenario`, `llm`, `llm_retry`, `fallback`, `refused` or `canned`), and the HTTP method,
+path and status. The client's `name/version` is the event's `client` (the User-Agent when
+there is none). Requests without a usable session carry `rejected` and are not answered.
+
+| Signal | When |
+|---|---|
+| `mcp_secret_read` | a tool call or resource read returned one of the sensor's honeytokens |
+| `mcp_command_exec` | a call to a command tool (`kind = "command"`, `run_command` built in) |
+| `mcp_tool_call` | any call to a listed tool |
+
+A tool call makes a rule-based record `SUSPICIOUS`; a command call or a returned honeytoken
+makes it `MALICIOUS`. Later use of a handed-out honeytoken anywhere is tracked like any
+other honeytoken.
+
+### Limits
+
+Request bodies at 64 KB, JSON nesting at 16, batches at 20 messages, ids at 128 characters
+(strings) or 2^53 (integers), method and tool names at 64 characters. Sessions: 2,000 open,
+8 per source (the oldest dropped), one hour at most, 15 minutes unused. SSE streams: 64
+open, 2 per source, five minutes each, a keep-alive comment every 15 seconds, 32 answers
+queued.
+
+### What it never does
+
+No command runs, no file is read, no database is queried, no HTTP request or mail is sent.
+Arguments are only logged and, with a model, passed to it as untrusted text. The trap model
+gets no tools, and secret-shaped calls never reach it, so it is never given a planted
+honeytoken to repeat; with nothing planted to hand out, those calls get canned output.
 
 ## Data and retention
 
@@ -2297,7 +2384,7 @@ Filters live in the address, so a view can be bookmarked and the back button wor
 | Filter | Matches |
 |---|---|
 | Time | the last hour, 24 hours (default) or 7 days, everything indexed, or a custom range in UTC |
-| Service | the protocol (`ssh`, `telnet`, `http`, `s3`, `ftp`, `smtp`, `sip`, `redis`, `postgres`, `mysql`, `mssql`, `mllp`, `llm`); the list shows the 50 busiest services in the window with counts |
+| Service | the protocol (`ssh`, `telnet`, `http`, `s3`, `ftp`, `smtp`, `sip`, `redis`, `postgres`, `mysql`, `mssql`, `mllp`, `llm`, `mcp`); the list shows the 50 busiest services in the window with counts |
 | Event | connection, login attempt, input, reply, request, transfer, register, call attempt, error, close, other |
 | Outcome | success or failure (login attempts and SIP registrations carry one) |
 | Source | one exact address, or a network such as `198.51.100.0/24` |

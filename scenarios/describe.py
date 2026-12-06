@@ -19,7 +19,7 @@ from typing import Optional
 from .loader import list_scenarios, load_scenario
 
 SERVICE_ORDER = ("sip", "ftp", "telnet", "postgres", "mysql", "mssql", "redis", "smtp",
-                 "http", "mllp", "s3", "llm")
+                 "http", "mllp", "s3", "llm", "mcp")
 LLM_PORTS = {"ollama": 11434, "vllm": 8000, "litellm": 4000}
 
 
@@ -123,6 +123,12 @@ def describe(name: str, seed: str = "describe", scenarios_dir: Optional[str] = N
             w(f"  flavor: {svc.flavor}")
             names = [m.name for m in svc.models]
             w(f"  models: {', '.join(names) if names else '(built-in list)'}")
+        if svc_name == "mcp":
+            w(f"  server: {svc.server_name} {svc.server_version}")
+            for what, names in (("tools", [t.name for t in svc.tools]),
+                                ("resources", [r.uri for r in svc.resources]),
+                                ("prompts", [p.name for p in svc.prompts])):
+                w(f"  {what}: {', '.join(names) if names else '(built-in set)'}")
         if svc_name == "s3":
             w(f"  region: {svc.region}; downloads capped at {svc.get_max_bytes} bytes")
             for b in svc.buckets:

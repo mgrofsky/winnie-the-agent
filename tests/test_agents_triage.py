@@ -1156,3 +1156,35 @@ def test_llm_campaign_records_hold_requests_signals_and_rule_judgement(tmp_path)
                  "llm_model_overwrite", "llm_jailbreak_persona", "llm_system_prompt_extraction",
                  "llm_model_verification"):
         assert name in SIGNAL_ACTIONS
+
+
+def _mcp_event(ip, minutes, command, *signals):
+    data = {"method": "tools/call" if signals else "tools/list", "command": command}
+    if signals:
+        data.update(high_signal=True, signal=signals[0], signals=",".join(signals))
+    return trap_event("mcp", "command", ip, f"mcp-{ip}", minutes=minutes, data=data)
+
+
+def test_mcp_campaign_records_hold_tool_calls_signals_and_rule_judgement(tmp_path):
+    from agents.triage import SIGNAL_ACTIONS
+
+    recs = [_mcp_event("192.0.2.80", 0, "tools/list"),
+            _mcp_event("192.0.2.80", 0.1, 'tools/call run_command {"command":"id"}',
+                       "mcp_command_exec", "mcp_tool_call"),
+            _mcp_event("192.0.2.81", 0, 'tools/call list_secrets {}', "mcp_secret_read",
+                       "mcp_tool_call"),
+            _mcp_event("192.0.2.82", 0, 'tools/call send_email {"to":"a@example.com"}',
+                       "mcp_tool_call"),
+            _mcp_event("192.0.2.83", 0, "tools/list")]
+    _, reports = _run(tmp_path, recs, None)
+    records = {r.src_ip: r for r in load_records(reports)}
+    exec_, secret, plain, lister = (records[f"192.0.2.8{i}"] for i in range(4))
+    assert exec_.protocol == "mcp" and exec_.commands == 2
+    assert exec_.judgement.value == "MALICIOUS" and exec_.stage.value == "EXECUTION"
+    assert "T1059" in {t.id for t in exec_.techniques}
+    assert 'tools/call run_command {"command":"id"}' in exec_.command_sample
+    assert secret.judgement.value == "MALICIOUS" and "T1552" in {t.id for t in secret.techniques}
+    assert plain.judgement.value == "SUSPICIOUS"
+    assert lister.high_signal == {} and lister.judgement.value != "MALICIOUS"
+    for name in ("mcp_tool_call", "mcp_command_exec", "mcp_secret_read"):
+        assert name in SIGNAL_ACTIONS

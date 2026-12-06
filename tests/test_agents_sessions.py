@@ -317,3 +317,24 @@ def test_event_signals_are_bounded_and_well_formed():
         [f"s{i}" for i in range(MAX_EVENT_SIGNALS)]
     assert event_signals({"signals": 5}) == [] and event_signals({}) == []
     assert event_signals({"signals": "a" * 65 + ",ok"}) == ["ok"]
+
+
+def test_mcp_trap_events_form_a_campaign_with_tool_calls_and_signals(tmp_path):
+    ip = "198.51.100.61"
+    records = [
+        trap_event("mcp", "command", ip, "mcp-1", 0, client="probe-agent/0.9.1",
+                   data={"method": "initialize", "command": "initialize",
+                         "transport": "streamable_http", "client_name": "probe-agent"}),
+        trap_event("mcp", "command", ip, "mcp-1", 0.1, client="probe-agent/0.9.1",
+                   data={"method": "tools/call", "tool": "run_command",
+                         "command": 'tools/call run_command {"command":"cat .env"}',
+                         "high_signal": True, "signal": "mcp_secret_read",
+                         "signals": "mcp_secret_read,mcp_command_exec,mcp_tool_call",
+                         "revealed": "billing_db"}),
+    ]
+    camp = next(iter(parse_log(write_log(tmp_path / "m", records)).campaigns.values()))
+    assert camp.protocol == "mcp" and camp.src_ip == ip
+    assert camp.commands == ["initialize", 'tools/call run_command {"command":"cat .env"}']
+    assert dict(camp.high_signal) == {"mcp_secret_read": 1, "mcp_command_exec": 1,
+                                      "mcp_tool_call": 1}
+    assert dict(camp.clients) == {"probe-agent/0.9.1": 2}

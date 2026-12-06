@@ -20,6 +20,10 @@ On top of that SSH honeypot this project adds:
   models, answers prompts through the budgeted model or canned replies, and records model
   pulls, creates and copies aimed at host files or internal addresses without performing
   them. See [docs/operations.md](docs/operations.md#model-server-trap).
+- **MCP server trap**: an unprotected Model Context Protocol server whose decoy tools
+  (shell, files, database, secrets, HTTP, email) perform nothing, hand out planted
+  honeytokens to secret-shaped calls, and record every tool call with the client's name.
+  See [docs/operations.md](docs/operations.md#mcp-server-trap).
 - **Scenarios**: one TOML file describes the whole fake target (organisation, host, users,
   services, banners, accounts, fake data, HTTP pages and APIs, honeytokens), so every
   protocol on a sensor tells the same story. Seven scenarios ship with the project.
@@ -270,7 +274,7 @@ the old one with `ssh-keygen -R "[127.0.0.1]:12222"`.
 | SMTP | 12525 | SIP | 15060 (UDP and TCP) |
 | HTTP | 18080 | HL7 MLLP | 12575 |
 | MSSQL | 11433 | S3 | 19000 |
-| Model server | 21434 | | |
+| Model server | 21434 | MCP server | 18808 |
 
 Only the services enabled by the active scenario answer; nothing listens behind the other ports.
 

@@ -621,8 +621,8 @@ def feed_signal_id(feed_id: str) -> str:
 MALWARE_SIGNAL_PREFIX = "malware."
 _SLUG_RUN = re.compile(r"[^a-z0-9]+")
 # Trap signals the console lists with the Signals (type "trap"), by name prefix: the model
-# server trap's. Other traps' signals show on the record only.
-TRAP_SIGNAL_PREFIXES = ("llm_",)
+# server and MCP traps'. Other traps' signals show on the record only.
+TRAP_SIGNAL_PREFIXES = ("llm_", "mcp_")
 
 
 def _trap_signals(r: TriageRecord) -> list[tuple[str, str, str]]:

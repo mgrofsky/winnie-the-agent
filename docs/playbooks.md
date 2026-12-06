@@ -48,7 +48,7 @@ All conditions given in `[when]` must hold. List values mean "any of".
 | Condition | Type | Matches when |
 |---|---|---|
 | `kinds` | `session`, `campaign` | the record is an SSH session or a trap campaign |
-| `protocols` | `ssh`, `sip`, `ftp`, `telnet`, `postgres`, `mysql`, `mssql`, `redis`, `smtp`, `http`, `mllp`, `s3`, `llm` | the record's protocol is listed |
+| `protocols` | `ssh`, `sip`, `ftp`, `telnet`, `postgres`, `mysql`, `mssql`, `redis`, `smtp`, `http`, `mllp`, `s3`, `llm`, `mcp` | the record's protocol is listed |
 | `judgement_at_least` | `BENIGN`, `SUSPICIOUS`, `MALICIOUS` | the judgement is at least this |
 | `stages` | kill-chain stages | the record's stage is listed |
 | `intents` | intents | the record's intent is listed |
@@ -71,7 +71,8 @@ Signals: `redis_takeover`, `sql_exec_attempt`, `sql_cred_dump`, `smtp_relay_atte
 session signals `download_execute`, `persistence`, `credential_file_read`, and
 `hardware_recon`, set on SSH sessions and on Telnet campaigns, and the model server trap's
 `llm_host_file_read`, `llm_pull_internal`, `llm_pull_bare_ip`, `llm_model_overwrite`,
-`llm_jailbreak_persona`, `llm_system_prompt_extraction` and `llm_model_verification`.
+`llm_jailbreak_persona`, `llm_system_prompt_extraction` and `llm_model_verification`, and
+the MCP server trap's `mcp_tool_call`, `mcp_command_exec` and `mcp_secret_read`.
 
 `hardware_recon` means a logged-in shell sized the host for mining. It is judged on the
 command words of each line (after any path, `sudo` or `env`, and through `which` or

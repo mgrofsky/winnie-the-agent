@@ -606,6 +606,81 @@ class LlmService(ServiceBase):
         return self
 
 
+MCP_NAME_RE = r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$"
+McpToolKind = Literal["command", "file", "database", "secrets", "http", "email", "other"]
+
+
+def _schema_depth(obj, depth: int = 0) -> int:
+    if isinstance(obj, dict):
+        return max([_schema_depth(v, depth + 1) for v in obj.values()] or [depth + 1])
+    if isinstance(obj, list):
+        return max([_schema_depth(v, depth + 1) for v in obj] or [depth + 1])
+    return depth
+
+
+class McpTool(Strict):
+    """A decoy tool. ``kind`` picks its canned output and signals (``command`` tools raise
+    ``mcp_command_exec``); ``output``, when set, is its canned output (may hold
+    ``{{ht:<name>}}``)."""
+
+    name: str = Field(pattern=MCP_NAME_RE)
+    title: str = Field(default="", max_length=120)
+    description: str = Field(max_length=1000)
+    kind: McpToolKind = "other"
+    input_schema: dict = Field(default_factory=lambda: {"type": "object", "properties": {}})
+    output: Optional[str] = Field(default=None, max_length=4000)
+
+    @model_validator(mode="after")
+    def _schema(self) -> "McpTool":
+        if self.input_schema.get("type") != "object" or _schema_depth(self.input_schema) > 8 \
+                or len(json.dumps(self.input_schema)) > 4000:
+            raise ValueError(f"tool {self.name}: input_schema must be a small object schema")
+        return self
+
+
+class McpResource(Strict):
+    uri: str = Field(pattern=r"^[a-z][a-z0-9+.-]{0,15}://[\x21-\x7e]{1,200}$")
+    name: str = Field(pattern=MCP_NAME_RE)
+    description: str = Field(default="", max_length=500)
+    mime_type: str = Field(default="text/plain", pattern=CONTENT_TYPE_RE)
+    text: str = Field(max_length=8000)       # may hold {{ht:<name>}}
+
+
+class McpPromptArgument(Strict):
+    name: str = Field(pattern=MCP_NAME_RE)
+    description: str = Field(default="", max_length=300)
+    required: bool = False
+
+
+class McpPrompt(Strict):
+    name: str = Field(pattern=MCP_NAME_RE)
+    description: str = Field(default="", max_length=500)
+    arguments: list[McpPromptArgument] = Field(default_factory=list, max_length=8)
+    text: str = Field(max_length=4000)       # {argument} names are filled in
+
+
+class McpService(ServiceBase):
+    """An unprotected Model Context Protocol server (``listeners/mcp.py``). Empty lists use
+    the built-in bait."""
+
+    port: int = 8808
+    server_name: str = Field(default="internal-tools", pattern=r"^[A-Za-z0-9_.-]{1,64}$")
+    server_version: str = Field(default="1.4.2", pattern=r"^[A-Za-z0-9_.+-]{1,32}$")
+    instructions: str = Field(default="", max_length=1000)
+    tools: list[McpTool] = Field(default_factory=list, max_length=32)
+    resources: list[McpResource] = Field(default_factory=list, max_length=32)
+    prompts: list[McpPrompt] = Field(default_factory=list, max_length=16)
+
+    @model_validator(mode="after")
+    def _names(self) -> "McpService":
+        for what, names in (("tool", [t.name for t in self.tools]),
+                            ("resource", [r.uri for r in self.resources]),
+                            ("prompt", [p.name for p in self.prompts])):
+            if len(names) != len(set(names)):
+                raise ValueError(f"duplicate mcp {what} names")
+        return self
+
+
 class SshService(Strict):
     """SSH/Telnet persona settings consumed by agents.persona and agents.hooks."""
 
@@ -626,6 +701,7 @@ class Services(Strict):
     mllp: Optional[MllpService] = None
     s3: Optional[S3Service] = None
     llm: Optional[LlmService] = None
+    mcp: Optional[McpService] = None
 
 
 # ---- sites: identities chosen by the host name a client asked for ------------------------

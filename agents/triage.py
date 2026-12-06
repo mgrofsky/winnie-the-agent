@@ -1016,6 +1016,9 @@ SIGNAL_ACTIONS = {
     "llm_jailbreak_persona": "Sent a jailbreak persona to the model",
     "llm_system_prompt_extraction": "Asked the model to reveal its system prompt",
     "llm_model_verification": "Checked whether a real model answers",
+    "mcp_tool_call": "Called a tool on the MCP server",
+    "mcp_command_exec": "Asked the MCP server to run a command",
+    "mcp_secret_read": "Was given a planted secret by the MCP server",
 }
 
 JUDGEMENT_ASSESSMENT = {
@@ -1031,7 +1034,7 @@ def _plural(n: int, word: str) -> str:
 
 def _unit(protocol: str) -> str:
     """What a record's ``commands`` count counts for this protocol."""
-    return "request" if protocol in ("sip", "http", "s3", "mllp", "llm") else "command"
+    return "request" if protocol in ("sip", "http", "s3", "mllp", "llm", "mcp") else "command"
 
 
 def _signal_actions(signals: dict[str, int]) -> list[str]:
@@ -1246,6 +1249,18 @@ def deterministic_campaign(c: Campaign, honeytokens: list[str]) -> TriageRecord:
         stage = max(stage, Stage.IMPACT, key=lambda s: STAGE_RANK[s])
     if c.high_signal.get("llm_pull_bare_ip"):
         judgement = max(judgement, Judgement.SUSPICIOUS, key=lambda j: JUDGEMENT_RANK[j])
+    # MCP tool abuse. A tool call alone is suspicious; asking for a command is execution. A
+    # planted secret handed out is credential access whenever it is later used (honeytokens).
+    if c.high_signal.get("mcp_tool_call"):
+        judgement = max(judgement, Judgement.SUSPICIOUS, key=lambda j: JUDGEMENT_RANK[j])
+    if c.high_signal.get("mcp_command_exec"):
+        judgement = Judgement.MALICIOUS
+        stage = max(stage, Stage.EXECUTION, key=lambda s: STAGE_RANK[s])
+        techniques.append(Technique(id="T1059", name="Command and Scripting Interpreter"))
+    if c.high_signal.get("mcp_secret_read"):
+        judgement = Judgement.MALICIOUS
+        stage = max(stage, Stage.CREDENTIAL_ACCESS, key=lambda s: STAGE_RANK[s])
+        techniques.append(Technique(id="T1552", name="Unsecured Credentials"))
     if honeytokens:
         judgement = Judgement.MALICIOUS
         stage = max(stage, Stage.CREDENTIAL_ACCESS, key=lambda s: STAGE_RANK[s])

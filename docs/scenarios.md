@@ -297,6 +297,15 @@ Service-specific keys:
   `embedding` (true for a model that answers embeddings, not prompts). Sizes, digests and
   times are derived from the sensor seed. Without models the trap lists five common open
   models. See [operations.md](operations.md#model-server-trap).
+- **`mcp`**: `server_name`, `server_version`, `instructions`, and lists that replace the
+  built-in bait: `[[services.mcp.tools]]` (up to 32) with `name`, `title`, `description`,
+  `kind` (`command`, `file`, `database`, `secrets`, `http`, `email` or `other`; it picks
+  the canned output and `command` tools raise `mcp_command_exec`), `input_schema` (a small
+  JSON object schema) and an optional fixed `output`; `[[services.mcp.resources]]` (up to
+  32) with `uri`, `name`, `description`, `mime_type` and `text`; `[[services.mcp.prompts]]`
+  (up to 16) with `name`, `description`, `text` (`{argument}` names are filled in) and
+  `arguments` (`name`, `description`, `required`). `output` and resource `text` may hold
+  `{{ht:<name>}}`. See [operations.md](operations.md#mcp-server-trap).
 - **`smtp`**, **`telnet`**: common keys only.
 
 ### `[[sites]]`
