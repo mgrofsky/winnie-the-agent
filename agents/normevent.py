@@ -42,7 +42,7 @@ import datetime
 import re
 from typing import Optional, Union
 
-from agents.sessions import SQL_PROTOCOLS, SSH_PROTOCOL, Session, captured_sha256, valid_port
+from agents.sessions import SQL_PROTOCOLS, SSH_PROTOCOL, captured_sha256, valid_port
 
 Value = Union[str, int, bool]
 
