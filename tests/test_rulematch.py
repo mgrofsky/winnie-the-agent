@@ -275,15 +275,16 @@ def test_a_full_queue_and_a_lost_line_are_never_silent(stage):
 
 def test_a_padded_event_still_meets_the_last_of_4001_rules(stage):
     """The review's scenario: 4,001 ordinary rules and a 4,096 character command. The first
-    pass is cut short (a 1 ms budget here, so on any machine); the event is queued and
-    finished at the next run, and the last rule's match is stored."""
+    pass is cut short (a zero budget here, so on any machine); the event is queued and
+    finished at the next run with the default retry budget (1,000 ms; measured about
+    22 ms), and the last rule's match is stored."""
     log, state = stage
     docs = [{"title": f"r{i}", "id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"pad-{i}")),
              "logsource": {"category": "process_creation", "product": "linux"},
              "detection": {"sel": {"CommandLine|contains": f"needle-{i:05d}"},
                            "condition": "sel"}}
             for i in range(4001)]
-    limits = sigmamatch.Limits(event_time_ms=1)
+    limits = sigmamatch.Limits(event_time_ms=0)
     rules = sigmamatch.SigmaRules([sigmamatch.compile_rules("test", docs, limits)], limits)
     command = "needle-04000 " + "A" * (4096 - 13)
     write_log(log, [_line(0, command)])

@@ -1087,6 +1087,29 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
                 log.warning("rule matches are off this run (%s)", type(exc).__name__)
             return None
 
+        def _triage_bound() -> Optional[int]:
+            # How far triage may read: up to where rule matching has finished, so no record
+            # is written before its matches are stored. None (read to the end) when [rules]
+            # is off or a setting is bad, on a dry run, and when this run's match stage
+            # failed: a broken stage must never stop triage, so its records may then miss
+            # matches, and the warning says so.
+            from agents import rulematch
+
+            if args.dry_run:
+                return None
+            try:
+                settings = _rules_settings()
+            except Exception:  # noqa: BLE001 - _rule_reader reports a bad setting
+                return None
+            if not settings.enabled:
+                return None
+            stage_out = results.get("rules")
+            if isinstance(stage_out, dict) and "error" in stage_out:
+                log.warning("rule matching failed this run; triage is not held for it, so "
+                            "records written now may lack rule matches")
+                return None
+            return rulematch.triage_bound(state, log_path, settings.max_pending)
+
         if args.command == "run-all":
             def _rules_stage() -> None:
                 """Sigma rule matching of the new log lines, before triage reads the
@@ -1139,7 +1162,8 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
                         indicators=indicators_from_config(cp), rules=rules_from_config(cp),
                         analyses_store=_analyses_store(cp, state, llm),
                         rdns=rdns_from_config(cp, state), feeds=_feed_matcher(),
-                        bazaar=_bazaar_reader(), rule_matches=_rule_reader())
+                        bazaar=_bazaar_reader(), rule_matches=_rule_reader(),
+                        end_offset=_triage_bound())
 
                 stage("triage", _triage)
         if args.command in ("respond", "run-all") and \

@@ -418,6 +418,8 @@ class ParsedLog:
     window_minutes: int = 60
     # Sensor-level limit lines (no source address): inbound drops, suppression summaries.
     sensor_limits: list = field(default_factory=list)
+    # The latest event time of the lines read (None when none had one).
+    last_time: Optional[datetime.datetime] = None
 
 
 def _window(ts: datetime.datetime, minutes: int) -> tuple[datetime.datetime, datetime.datetime]:
@@ -607,6 +609,8 @@ def parse_log(path: os.PathLike | str, window_minutes: int = 60,
         if ts is None or not isinstance(task, str) or not task or task == "-":
             parsed.malformed += 1
             continue
+        if parsed.last_time is None or ts > parsed.last_time:
+            parsed.last_time = ts
         task = _cap(task, 128)
         ip = _cap(rec.get("src_ip", "-"), 64)
 

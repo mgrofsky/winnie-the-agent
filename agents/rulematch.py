@@ -24,6 +24,10 @@ queue full, it is stored as a match of kind ``incomplete``. One call stops after
 ``max_run_seconds`` before its next line, with the cursor at the last line finished. Write
 order: store, correlation state, queue, cursor.
 
+Triage reads no further than ``triage_bound``: the cursor, and the first queued line. The
+first call (no cursor file yet) starts at triage's cursor, since lines before it belong
+only to records already written.
+
 ``python -m agents rules match`` runs it by hand and ``run-all`` runs it before triage;
 ``python -m agents rules status`` shows per source the rules loaded, left out by reason,
 not applicable, the matches of the last day, and the cursor lag. Nothing here prints,
@@ -60,6 +64,7 @@ log = logging.getLogger(__name__)
 UTC = datetime.timezone.utc
 SECTION = "rules"
 CURSOR_FILE = "rulematch_cursor.json"
+TRIAGE_CURSOR_FILE = "triage_cursor.json"        # agents.rotation.TRIAGE_CURSOR
 STORE_FILE = "rulematches.sqlite"
 CORRELATION_FILE = "rulecorr_state.json"
 PENDING_FILE = "rulematch_pending.json"
@@ -609,6 +614,11 @@ def run(settings: RulesSettings, state_dir, log_path, *, rules=None, dry_run: bo
     cursor = Cursor(state_dir / CURSOR_FILE)
     before = Cursor.sample(log_path)
     start = cursor.start_offset(log_path)
+    if not cursor.path.exists():
+        # The first call: start where triage stands. Lines before it belong only to records
+        # already written, which no match read now would reach; triage waits for the rest.
+        start = Cursor(state_dir / TRIAGE_CURSOR_FILE).start_offset(log_path)
+        summary["started_at_triage"] = start
     summary["start_offset"] = start
     end = start
     rows: list[tuple[str, sigmamatch.RuleMatch]] = []
@@ -723,6 +733,19 @@ def run(settings: RulesSettings, state_dir, log_path, *, rules=None, dry_run: bo
     log_end = _log_end(log_path)
     summary["lag_bytes"] = max(0, log_end - cursor.offset) if log_end is not None else None
     return summary
+
+
+def triage_bound(state_dir, log_path, max_pending: int = DEFAULT_MAX_PENDING) -> int:
+    """How far triage may read the log: the offset up to which every line's matches are
+    stored. That is the match cursor, when it is a position in this log (else 0: nothing of
+    this log is matched yet), and at most the first line still queued for another try.
+    Read only; never raises."""
+    try:
+        bound = Cursor(Path(state_dir) / CURSOR_FILE).start_offset(log_path)
+        queued, _note = load_pending(pending_path(state_dir), max_pending)
+        return min([bound, *(e["o"] for e in queued)])
+    except Exception:  # noqa: BLE001 - an unreadable cursor holds triage at the start
+        return 0
 
 
 # ---- status --------------------------------------------------------------------------------

@@ -2303,8 +2303,16 @@ def run_triage(log_path: os.PathLike | str, reports_dir: os.PathLike | str, llm:
                record_events: Optional[dict] = None,
                feeds: Optional[FeedLookupFn] = None,
                bazaar: Optional[BazaarLookupFn] = None,
-               rule_matches=None) -> dict:
+               rule_matches=None,
+               end_offset: Optional[int] = None) -> dict:
     """Triage what finished since the last run.
+
+    With ``end_offset`` (``agents.rulematch.triage_bound``: how far the rule match stage
+    has finished), only lines that start before it are read, so no record is written before
+    its events' rule matches are stored. While lines past it wait, an item counts as
+    finished by the time of the last line read, not the clock, so a session or campaign the
+    bound splits waits for its other lines. The result says how many bytes wait
+    (``held_bytes``).
 
     The cursor is saved after every item, so a crash or provider outage loses nothing.
     When the model is unavailable or a call cap is hit, model work stops for this run:
@@ -2354,7 +2362,14 @@ def run_triage(log_path: os.PathLike | str, reports_dir: os.PathLike | str, llm:
     grace = max([CAMPAIGN_GRACE_MINUTES] + [-(-r.window_seconds // 60) for r in ledger_rules])
     before = Cursor.sample(log_path)              # the file this run is about to read
     parsed = parse_log(log_path, window_minutes=window_minutes,
-                       start_offset=cursor.start_offset(log_path), ledger=ledger)
+                       start_offset=cursor.start_offset(log_path), ledger=ledger,
+                       end_offset=end_offset)
+    # Held: complete lines past the bound were left for a later run.
+    held = end_offset is not None and (before is None or before.end > parsed.end_offset)
+    held_bytes = max(0, before.end - parsed.end_offset) if held and before is not None else 0
+    if held:
+        log.info("triage waits for rule matching: %s bytes of the log not read yet",
+                 held_bytes if before is not None else "some")
     if parsed.start_offset == 0:
         # A reread of the same file: skip only what shows evidence of having been handled
         # (a saved record, the aggregate record an unverified campaign was folded into, or a
@@ -2371,7 +2386,14 @@ def run_triage(log_path: os.PathLike | str, reports_dir: os.PathLike | str, llm:
             return (reports_dir / sub / f"{_safe_filename(rid)}.json").is_file()
 
         cursor.adopt_handled(parsed, before, recorded)
-    sessions, campaigns = pending(parsed, cursor, now=now, campaign_grace_minutes=grace)
+    # Held, "now" for finishing items is the last line read: what the run would have seen
+    # had it run when that line was written. Retention below keeps the real time.
+    finish_now = now
+    if held and parsed.last_time is not None:
+        real = now or datetime.datetime.now(datetime.timezone.utc)
+        finish_now = min(real, parsed.last_time)
+    sessions, campaigns = pending(parsed, cursor, now=finish_now,
+                                  campaign_grace_minutes=grace)
     # Built once per run: one lookup per position of each input, whatever the token count.
     ht_values = TokenIndex(load_honeytoken_values(reports_dir / "honeytokens.json"))
     ht_sources = load_honeytoken_sources(reports_dir / "honeytokens.json")
@@ -2505,7 +2527,7 @@ def run_triage(log_path: os.PathLike | str, reports_dir: os.PathLike | str, llm:
             "analyses_reused": reused,
             "malformed_lines": parsed.malformed, "model_stopped": stop_reason,
             "bytes_read": parsed.end_offset - parsed.start_offset, "records_removed": removed,
-            "pending_bytes": pending_bytes}
+            "pending_bytes": pending_bytes, "held_bytes": held_bytes}
 
 
 def _lookup_source(c: Campaign) -> str:

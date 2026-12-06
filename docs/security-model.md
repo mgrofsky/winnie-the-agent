@@ -468,8 +468,15 @@ authentication only and are never rendered into a prompt.
     matched as its first and last parts only, so padding does not raise the cost per rule.
     An event the time budget cuts short is not dropped: it is tried again with a larger
     budget at the next call and otherwise stored as `incomplete`, so padding cannot hide an
-    event, only mark it. One call has a wall-clock bound, so the stage cannot hold up
-    triage.
+    event, only mark it. One call has a wall-clock bound, so the stage always ends and
+    `run-all` always gets to triage.
+  - *Triage waits for matching.* Triage reads only the lines the stage has finished, so no
+    record is written before its matches. The cost: an attacker who makes matching slow
+    (events near the per-event budget, about 1,200 a minute at the defaults, or events
+    that are queued for another try) delays triage, by one run for a queued event and by
+    the stage's lag for a flood; it cannot stop it, since every call finishes or queues
+    the lines it reads and a queued event is settled at the next call. A run whose stage
+    fails does not hold triage, so a broken stage never stops it.
   - *What is kept.* The store, the records, the logs, the status and the console hold a
     match's rule labels (title, author, level, ATT&CK ids), the event's time, protocol,
     connection and source address, and counts. Rule text, patterns and matched values are

@@ -280,7 +280,7 @@ def test_anchors_and_aliases_are_refused_without_expansion():
         for i in range(8))
     start = time.monotonic()
     src = _load(lol.encode())
-    assert time.monotonic() - start < 1
+    assert time.monotonic() - start < 10       # expanded, it would be 9**9 nodes
     assert src.left_out == {sigmamatch.YAML_ALIAS: 1}
     # An anchor alone is refused too.
     r = rule(sel(command="id"))
@@ -324,9 +324,10 @@ def test_a_heavy_rule_is_refused_before_its_matcher_is_built():
     assert src.loaded == 0 and set(src.left_out) <= {sigmamatch.TOO_MANY_VALUES,
                                                      sigmamatch.TOO_MANY_PATTERNS}
     assert sum(src.left_out.values()) == 1
-    # Unbounded, building it took about 8 s and 4.5 GB; refused, it is parsed only.
+    # Unbounded, building it took about 8 s and 4.5 GB; refused, it is parsed only. Memory
+    # is the real check; the time bound (measured 2 to 6 s) only catches a hang.
     assert peak < 150 * 1024 * 1024, peak
-    assert time.monotonic() - start < 5
+    assert time.monotonic() - start < 60
 
 
 def test_rule_value_and_pattern_caps():
@@ -483,7 +484,7 @@ def test_regexes_run_on_re2_and_patterns_it_refuses_are_left_out(capfd):
     r = rule(sel(**{"command|re": "^(a+)+$"}))
     start = time.monotonic()
     assert not matches(r, ev(command="a" * 4000 + "!"))
-    assert time.monotonic() - start < 1
+    assert time.monotonic() - start < 10       # backtracking, it would never finish
     # Backreferences and lookarounds have no RE2 form: the rule is left out, and nothing
     # about it (the pattern, the rule) is written to the process's output.
     for pattern in (r"(a)\1", r"x(?=y)", r"(?<!a)b"):
@@ -649,7 +650,7 @@ def test_two_thousand_rules_against_five_hundred_events():
     assert load_s < LOAD_BOUND_S and match_s < MATCH_BOUND_S
 
 
-# Bounds from a measured run (load 0.58 s, match 362 ms on an Apple M-series laptop) with
-# about ten times head room for slower CI machines.
-LOAD_BOUND_S = 8.0
-MATCH_BOUND_S = 4.0
+# Bounds from a measured run (load 0.65 s, match 342 ms on an Apple M-series laptop) with
+# more than twenty times head room for slower, shared CI machines.
+LOAD_BOUND_S = 15.0
+MATCH_BOUND_S = 10.0

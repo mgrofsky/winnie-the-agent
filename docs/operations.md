@@ -1933,6 +1933,24 @@ export.
 
 With `[rules]` off (the default) nothing is loaded or stored, and triage looks nothing up.
 
+**Triage waits for matching.** With `[rules]` on, triage (in `run-all` and in `triage`)
+reads only the log lines the stage has finished: up to its cursor, and not past the first
+event queued for another try. When the stage stops at `max_lines_per_run`,
+`max_bytes_per_run` or `max_run_seconds`, or queues an event, triage writes the records it
+can and the rest wait for the next run, so no record is written before its matches are
+stored. A session or campaign split by that point waits for its other lines: while lines
+wait, triage judges what has finished by the time of the last line it read, not the clock.
+The triage result says how many bytes wait (`held_bytes`); the stage's `lag_bytes` says why.
+- The first call of the stage starts where triage stands. Lines before it belong only to
+  records already written, so they are not matched (no back-fill) and triage is not held
+  behind them.
+- A run whose match stage fails (a store error, a broken rule set) does not hold triage:
+  triage reads on and logs a warning, and records written in that run may lack matches. A
+  broken stage never stops triage.
+- `triage --dry-run` and `run-all --dry-run` are not held.
+- Run `triage` alone only alongside the stage (`run-all`, or `rules match` before it):
+  without it triage waits.
+
 ### The field map
 
 Sigma rules name the fields of the log they were written for. The map from those names to
@@ -2008,7 +2026,7 @@ What is matched, and the bounds (`[rules]` in `config.ini`):
   [Correlation rules](#correlation-rules)), counted as such.
 - Each call reads at most `max_lines_per_run` (20,000) lines and `max_bytes_per_run`
   (32 MiB) of the log; the rest waits for the next call, and the result says how far
-  behind the log the stage is (`lag_bytes`).
+  behind the log the stage is (`lag_bytes`). Triage waits with it (see above).
 - The store keeps at most `max_stored` (100,000) matches and none older than
   `[agents] record_retention_days`.
 
@@ -2092,6 +2110,9 @@ Known limits:
   a correlation counts them once.
 - Lines written to a log after the stage's last call and before the log is rotated are not
   matched: the stage reads the new log from its start and never goes back to the old one.
+  Since triage reads no further than the stage, a rotation the rotation check allows
+  (triage's cursor at the end of the log) comes after the stage has finished the log too;
+  a log rotated without that check, or in a run whose stage failed, can still lose them.
 
 ### What a match looks like
 

@@ -583,6 +583,14 @@ queue full, it is stored as a row of kind `incomplete`. One call stops after
 `max_run_seconds` before its next line and saves the cursor at the last line finished. Write
 order: store, correlation state, queue, cursor.
 
+Triage reads no further than the stage has finished (`rulematch.triage_bound`: the match
+cursor, validated against the log, and the first queued line), passed to `parse_log` as its
+end offset; while lines wait, `pending` judges what has finished by the time of the last
+line read, so an item the bound splits is not written early. A record is written once, so
+this, and not a later rewrite, is what keeps every match on its record. The stage's first
+call starts at triage's cursor; a run whose stage failed does not hold triage. Since
+rotation needs triage's cursor at the end of the log, it also waits for matching.
+
 Correlation rules (`event_count`, `value_count`, `temporal`, `temporal_ordered`) are
 evaluated by Winnie's own code over state per source (an IPv4 address, an IPv4-mapped
 IPv6 address taken as its IPv4 address, or an IPv6 /64);
