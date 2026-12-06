@@ -46,7 +46,11 @@ MAX_NAME_LEN = 120
 MAX_ERROR_LEN = 300
 MAX_FEEDS = 500
 FEED_ID_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,47}")
-KINDS = ("address", "hash", "domain", "url")
+# "stix": a STIX rule source's simple indicators (``agents.stixmatch``), entries of every
+# other kind in one row, written as (kind, value) pairs.
+MIXED_KIND = "stix"
+ENTRY_KINDS = ("address", "hash", "domain", "url")
+KINDS = ENTRY_KINDS + (MIXED_KIND,)
 _VALUE_KIND_CODES = {"hash": 1, "domain": 2, "url": 3}
 READER_BUSY_TIMEOUT = 0.2
 WRITER_BUSY_TIMEOUT = 5.0
@@ -341,7 +345,9 @@ def _insert_feed(con: sqlite3.Connection, meta: FeedMeta, entries: Iterable, *,
     num, nfeeds = row
     if nfeeds >= MAX_FEEDS:
         raise FeedStoreError("too many feeds in the store")
-    if meta.kind == "address":
+    if meta.kind == MIXED_KIND:
+        count = _insert_mixed(con, num, entries)
+    elif meta.kind == "address":
         rows = sorted({(*_net_row(net), num) for net in entries})
         for i in range(0, len(rows), _INSERT_BATCH):
             con.executemany("INSERT INTO feed_nets VALUES (?, ?, ?, ?)",
@@ -370,6 +376,30 @@ def _insert_feed(con: sqlite3.Connection, meta: FeedMeta, entries: Iterable, *,
                 (meta.id, num, meta.name, meta.kind, _epoch(meta.fetched_at), count,
                  _epoch(meta.expires_at)))
     return count
+
+
+def _insert_mixed(con: sqlite3.Connection, num: int, entries: Iterable) -> int:
+    """A mixed row's entries: (kind, value) pairs, addresses as networks or their text."""
+    nets: set = set()
+    values: set = set()
+    for item in entries:
+        if not (isinstance(item, tuple) and len(item) == 2 and item[0] in ENTRY_KINDS):
+            raise FeedStoreError("an entry does not fit the feed's kind")
+        kind, value = item
+        if kind == "address":
+            net = value if isinstance(value, (ipaddress.IPv4Network, ipaddress.IPv6Network)) \
+                else None
+            if net is None:
+                found, _reason = feedparse.normalize_address(str(value))
+                if len(found) != 1:
+                    raise FeedStoreError("an entry does not fit the feed's kind")
+                net = found[0]
+            nets.add((*_net_row(net), num))
+        else:
+            values.add((_VALUE_KIND_CODES[kind], _entry_key(kind, value), num))
+    con.executemany("INSERT INTO feed_nets VALUES (?, ?, ?, ?)", sorted(nets))
+    con.executemany("INSERT INTO feed_values VALUES (?, ?, ?)", sorted(values))
+    return len(nets) + len(values)
 
 
 def _entry_key(kind: str, value: object) -> bytes:
@@ -591,12 +621,13 @@ class FeedReader:
                 params += ids
             params.append(MAX_MATCHES_PER_LOOKUP)
             out = []
-            for fid, name, kind, family, prefix, val, fetched in self._query(sql, params):
+            # The match's kind is the entry's: an address, also in a mixed (STIX) row.
+            for fid, name, _kind, family, prefix, val, fetched in self._query(sql, params):
                 if family == 4:
                     net = ipaddress.IPv4Network((val, prefix))
                 else:
                     net = ipaddress.IPv6Network((_to_unsigned64(val) << 64, prefix))
-                out.append(FeedMatch(fid, name, kind, str(net), _iso(fetched) or ""))
+                out.append(FeedMatch(fid, name, "address", str(net), _iso(fetched) or ""))
             return out
         except Exception:  # noqa: BLE001 - never raises into a caller
             return []
@@ -622,8 +653,9 @@ class FeedReader:
                                   % ", ".join("?" * len(ids)))
                 params += ids
             rows = self._query(sql, params + [MAX_MATCHES_PER_LOOKUP])
-            return [FeedMatch(fid, name, fkind, shown, _iso(fetched) or "")
-                    for fid, name, fkind, fetched in rows]
+            # The match's kind is the entry's, also in a mixed (STIX) row.
+            return [FeedMatch(fid, name, kind, shown, _iso(fetched) or "")
+                    for fid, name, _fkind, fetched in rows]
         except Exception:  # noqa: BLE001 - never raises into a caller
             return []
 

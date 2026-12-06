@@ -1373,10 +1373,12 @@ def run_fetch(settings: FeedsSettings, state_dir, *, only: Optional[str] = None,
         stored = _stored(settings)
         on_ids = {f.feed.id for f in feeds if f.enabled}
         # Each store keeps only the ids of its own kind that are on, so an id that moved
-        # between a list kind and a rule kind leaves nothing behind.
+        # between a list kind and a rule kind leaves nothing behind. A STIX source that is on
+        # also keeps its row of simple indicators (agents.stixmatch.sync_feed_store).
         on_rules = {f.feed.id for f in feeds if f.enabled and is_rule(f.feed)}
+        on_stix = {f.feed.id for f in feeds if f.enabled and f.feed.kind == "stix"}
         removed = []
-        for fid in sorted(set(stored) - (on_ids - on_rules)):
+        for fid in sorted(set(stored) - (on_ids - on_rules) - on_stix):
             try:
                 feedstore.remove_feed(settings.store, fid)
                 removed.append(fid)
