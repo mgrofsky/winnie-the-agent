@@ -2383,6 +2383,28 @@ lab exec agents python -m agents ship --dry-run --log /data/ssh_log.log "${args[
 `lab` is the function from [Lab deployment](#lab-deployment) and `args` is an array, so the
 snippets run unchanged in bash and zsh.
 
+### Deciding several queue items
+
+`approve` and `reject` take several approval ids, or `--all` to pick every pending item
+that matches the filters `--playbook NAME`, `--action NAME` and `--source ADDRESS` (an
+address, or an IPv6 /64). `reject --all` may stand alone; `approve --all` needs at least
+one filter. `--dry-run` lists what would be decided and changes nothing.
+
+```bash
+lab exec agents python -m agents reject a-0123456789ab a-00000000002a --by alice "${args[@]}"
+lab exec agents python -m agents approve --all --action export_blocklist --dry-run "${args[@]}"
+lab exec agents python -m agents reject --all --source 203.0.113.7 --by alice "${args[@]}"
+```
+
+Each item is decided by the same single-item approve or reject, one after another, so
+expiry, the already-decided check, `never_act_on` and the audit record apply to each. One
+item that fails never stops the rest. The output has one line per item (id, action, target,
+and the result or why it was not decided) and a total; the exit code is 2 when any item was
+not decided or its action failed. At most 200 items are decided in one command: more is
+refused with the number that matched, and nothing is decided. Each audit record in
+`reports/response/` carries `batch` (`id`, `size`, `via: cli`), shared by the decisions of
+one command.
+
 To see what the behaviour rules and indicators match over a log, run `behaviours`:
 
 ```bash
@@ -2941,6 +2963,22 @@ read-only. In Docker the console holds no connector secrets, so approve `open_ti
 before enforce on, approving `block_webhook` only tracks the source and calls nothing, so
 the console can approve it. Likewise, with the block connector enabled, run `enforce` there
 if the connector should be called.
+
+On the Queue screen each pending item the console can decide has a checkbox. The bar above
+the list has **Select all shown**, the number selected, and **Approve selected** and
+**Reject selected**, which stay disabled until something is selected. Approve selected
+takes only the selected items the console can approve here and says how many are left out
+(items that need a connector). One confirmation gives the number of items per action, the
+first targets, and the detection files that `publish_detection` items name. After the request the screen shows how many were decided, failed or
+refused, with the reason for each one not decided, then reloads the list and clears the
+selection. An item that changed after the page loaded is refused on its own and the rest
+are decided.
+
+The bar sends `POST /api/queue/bulk` with `{"verb": "approve" | "reject", "items": [{"id",
+"view_hash"}, ...]}`, at most 200 items. Each item goes through the single-item decision,
+with its own `view_hash` check, and the answer lists a result per item in request order and
+the counts. A repeated id is decided once. Each audit record carries `batch` with
+`via: console`.
 
 The console's unblock takes one blocklist entry exactly as listed. To remove a range
 (every entry inside a network), use `python -m agents unblock <network>`.

@@ -466,6 +466,60 @@ def _netclass(cp: ConfigParser, validate: bool = False) -> dict:
     return out
 
 
+def _decide_bulk(args, ids: list, state: Path, reports: Path, detections: Path, settings,
+                 connectors, sensor) -> dict:
+    """``approve`` / ``reject`` with several ids, ``--all`` (and its filters) or
+    ``--dry-run``: each item through the single-item call, one after another."""
+    from agents.respond import (BulkError, approve, bulk_decide, bulk_text, new_batch,
+                                reject, select_pending)
+
+    verb = args.command
+    filtered = any(v is not None for v in (args.playbook, args.action, args.source))
+    if args.all and ids:
+        return {"error": "give approval ids or --all, not both"}
+    if filtered and not args.all:
+        return {"error": "--playbook, --action and --source select with --all"}
+    if args.all and verb == "approve" and not filtered:
+        return {"error": "approve --all needs at least one of --playbook, --action or --source"}
+    if not args.all and not ids:
+        return {"error": f"{verb}: give one or more approval ids, or --all"}
+    if args.all:
+        try:
+            ids = select_pending(state, playbook=args.playbook, action=args.action,
+                                 source=args.source)
+        except ValueError:
+            return {"error": "--source must be an address or IPv6 /64"}
+    if verb == "approve":
+        conns = connectors()
+        sensor_name = sensor()
+    batch = new_batch(len(dict.fromkeys(ids)), "cli")
+
+    def run(aid: str) -> dict:
+        if verb == "approve":
+            return approve(aid, state, reports, detections, connectors=conns, by=args.by,
+                           blocklist_file=settings.blocklist_file,
+                           blocklist_format=settings.blocklist_format,
+                           blocklist_ttl_days=settings.blocklist_ttl_days,
+                           expired_suppress_hours=settings.expired_suppress_hours,
+                           never_act_on=settings.never_act_on,
+                           track_before_enforce=settings.track_before_enforce,
+                           sensor=sensor_name, batch=batch)
+        return reject(aid, state, by=args.by, suppress_hours=settings.reject_suppress_hours,
+                      reports_dir=reports, batch=batch)
+
+    try:
+        out = bulk_decide(verb, ids, state, run, dry_run=args.dry_run)
+    except BulkError as exc:
+        return {"error": str(exc)}
+    out["text"] = bulk_text(verb, out, dry_run=args.dry_run)
+    if not args.dry_run:
+        out["batch"] = batch["id"]
+    if out["failed"] and not args.dry_run:
+        out["error"] = f"{out['failed']} of {out['total']} items were not " + \
+            ("approved" if verb == "approve" else "rejected")
+    return out
+
+
 def _run(argv=None, rotation: Optional[dict] = None) -> dict:
     """Parse args and run the requested agents. Returns a summary dict (also used by tests).
     ``rotation``, when given, is filled with what ``log_rotation_status`` needs."""
@@ -482,7 +536,9 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
                                                   "or status for bazaar; match or status "
                                                   "for rules")
     parser.add_argument("item", nargs="?", help="feeds fetch / test: the feed id; bazaar "
-                                                "lookup: one SHA-256")
+                                                "lookup: one SHA-256; approve / reject: "
+                                                "another approval id")
+    parser.add_argument("more", nargs="*", help="approve / reject: more approval ids")
     parser.add_argument("--force", action="store_true",
                         help="feeds fetch: fetch even when a feed is not due; bazaar lookup: "
                              "look up even what is not due")
@@ -538,19 +594,33 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
     parser.add_argument("--rdns", action="store_true",
                         help="behaviours: look up reverse DNS of sources (off otherwise, "
                              "whatever [rdns] says)")
-    parser.add_argument("--all", action="store_true", help="queue: include decided/expired items")
+    parser.add_argument("--all", action="store_true",
+                        help="queue: include decided/expired items; approve / reject: every "
+                             "pending item that matches the filters")
+    parser.add_argument("--playbook", default=None, metavar="NAME",
+                        help="approve / reject --all: only items from this playbook")
+    parser.add_argument("--action", default=None, metavar="NAME",
+                        help="approve / reject --all: only items with this action")
+    parser.add_argument("--source", default=None, metavar="ADDRESS",
+                        help="approve / reject --all: only items for this source")
     parser.add_argument("--source-state", default=None, help="per-source state file "
                         "(default $WINNIE_SOURCE_STATE or <repo>/decoy/source_state.json)")
     # Intermixed: a flag between or before the positionals ("feeds fetch --force <id>")
     # still leaves every positional its value.
     args = parser.parse_intermixed_args(argv)
-    # The second positional and --force belong to feeds and bazaar only; any other command
-    # refuses them as an unrecognized argument, as it always has.
-    if args.command not in ("feeds", "bazaar"):
-        stray = ([args.item] if args.item is not None else []) + \
-            (["--force"] if args.force else [])
-        if stray:
-            parser.error("unrecognized arguments: " + " ".join(stray))
+    # The second positional and --force belong to feeds and bazaar only, and further
+    # positionals and the queue filters to approve and reject; any other command refuses
+    # them as an unrecognized argument, as it always has.
+    decide = args.command in ("approve", "reject")
+    filters = [f"--{name} {value}" for name, value in (
+        ("playbook", args.playbook), ("action", args.action), ("source", args.source))
+        if value is not None]
+    stray = ([args.item] if args.item is not None and args.command not in ("feeds", "bazaar")
+             and not decide else []) + \
+        (["--force"] if args.force and args.command not in ("feeds", "bazaar") else []) + \
+        (list(args.more) if not decide else []) + (filters if not decide else [])
+    if stray:
+        parser.error("unrecognized arguments: " + " ".join(stray))
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 
     cp, base, cfg_error = _load_config(args.config)
@@ -660,6 +730,11 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
     if args.command in ("approve", "reject"):
         from agents.respond import ApprovalError, approve, reject
 
+        ids = [i for i in [args.target, args.item, *args.more] if i is not None]
+        if len(ids) > 1 or args.all or args.dry_run or filters:
+            results["approvals"] = _decide_bulk(args, ids, state, reports, detections,
+                                                settings, _connectors, _sensor)
+            return results
         try:
             if args.command == "approve":
                 results["approval"] = approve(
@@ -1272,7 +1347,8 @@ def log_rotation_status(results: dict, *, log_path, state, readers, local=None,
 
 def main(argv=None) -> int:
     results = run(argv)
-    for name in ("learned", "analyses", "behaviours", "wordlists", "feeds", "bazaar", "rules"):
+    for name in ("learned", "analyses", "behaviours", "wordlists", "feeds", "bazaar", "rules",
+                 "approvals"):
         item = results.get(name)
         if isinstance(item, dict) and "text" in item:
             print(item.pop("text"))

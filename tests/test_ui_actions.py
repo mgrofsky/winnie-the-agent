@@ -446,6 +446,171 @@ def test_empty_ui_token_is_treated_as_unset(tmp_path, tree, monkeypatch):
         srv.server_close()
 
 
+# ---- several decisions in one request ------------------------------------------------------
+
+def bulk(api, verb, ids, hashes=None):
+    hashes = hashes or {}
+    items = queue_items(api)
+    return api.post("/api/queue/bulk", {"verb": verb, "items": [
+        {"id": aid, "view_hash": hashes.get(aid) or items[aid]["view_hash"]} for aid in ids]})
+
+
+def queue_for(tree, record: str, action: str, params=None) -> str:
+    rec = next(r for r in triage.load_records(tree.reports) if r.id == tree.ids[record])
+    pb = Playbook.model_validate({"name": "bulk_pb", "when": {"signals": ["redis_takeover"]},
+                                  "steps": [{"action": action}]})
+    _, aid = queue_enforce_action(tree.state, pb, rec, pb.steps[0], tree.now, 72,
+                                  params or {}, summary=f"{action} {SCRIPT}")
+    assert aid
+    return aid
+
+
+def test_bulk_reject_decides_each_item_with_a_result_in_request_order(tree):
+    api = make_api(tree)
+    ids = [queue_for(tree, "ftp", "export_blocklist"), tree.ids["pending"],
+           queue_extra(tree, "open_ticket")]
+    status, body = bulk(api, "reject", ids)
+    assert status == 200, body
+    assert [r["id"] for r in body["results"]] == ids
+    assert all(r["code"] == 200 and r["approval"]["status"] == "rejected"
+               for r in body["results"])
+    assert body["results"][1]["approval"]["subject"] == "198.51.100.21"
+    assert body["counts"] == {"total": 3, "decided": 3, "failed": 0, "refused": 0,
+                              "duplicates": 0}
+    for aid in ids:
+        [record] = audit(tree, aid)
+        assert record["approval"]["rejected_by"] == "ui:" + OPERATOR
+        assert record["batch"] == {"id": body["batch"], "size": 3, "via": "console"}
+    # The queue route sees every decision at once.
+    assert {queue_items(api)[aid]["approval"]["status"] for aid in ids} == {"rejected"}
+
+
+def test_a_single_decision_carries_no_batch(tree):
+    api = make_api(tree)
+    decide(api, tree.ids["pending"], "reject")
+    [record] = audit(tree, tree.ids["pending"])
+    assert "batch" not in record
+
+
+def test_bulk_stale_view_hash_is_refused_on_its_own(tree):
+    api = make_api(tree)
+    fresh, stale = tree.ids["pending"], queue_for(tree, "ftp", "export_blocklist")
+    hashes = {stale: queue_items(api)[stale]["view_hash"]}
+    # The stale item changes on disk after the operator saw it.
+    path = tree.state / "approvals" / f"{stale}.json"
+    changed = json.loads(path.read_text())
+    changed["summary"] = "edited since"
+    path.write_text(json.dumps(changed))
+    status, body = bulk(api, "approve", [stale, fresh], hashes)
+    assert status == 200
+    assert body["results"][0] == {"id": stale, "code": 409, "error": "changed"}
+    assert body["results"][1]["code"] == 200
+    assert body["results"][1]["approval"]["status"] == "done"
+    assert on_disk(tree, stale)["status"] == "pending" and audit(tree, stale) == []
+    assert body["counts"]["refused"] == 1 and body["counts"]["decided"] == 1
+
+
+def test_bulk_approve_refuses_an_item_that_needs_a_connector(tree):
+    api = make_api(tree)            # no connectors in this process
+    ticket = queue_extra(tree, "open_ticket")
+    assert queue_items(api)[ticket]["can_approve_here"] is False
+    status, body = bulk(api, "approve", [ticket, tree.ids["pending"]])
+    assert status == 200
+    assert body["results"][0] == {"id": ticket, "code": 400, "error": NO_CONNECTOR}
+    assert body["results"][1]["approval"]["status"] == "done"
+    assert on_disk(tree, ticket)["status"] == "pending"
+
+
+def test_bulk_approve_that_runs_and_fails_is_counted_failed(tree):
+    cfg = ConfigParser()
+    cfg.read_string("[respond]\nnever_act_on = 198.51.100.16/28\n")
+    api = make_api(tree, respond_settings=lambda: runtime.respond_settings(cfg))
+    status, body = bulk(api, "approve", [tree.ids["pending"]])
+    assert status == 200 and body["counts"]["failed"] == 1
+    assert body["results"][0]["approval"]["result"]["status"].startswith("refused: ")
+
+
+def test_bulk_expired_and_unknown_items_are_refused_with_the_single_route_errors(tree):
+    api = make_api(tree)
+    overdue, missing = tree.ids["overdue"], "a-000000000000"
+    status, body = api.post("/api/queue/bulk", {"verb": "approve", "items": [
+        {"id": overdue, "view_hash": api.view_of(overdue).digest},
+        {"id": missing, "view_hash": "0" * 64},
+        {"id": tree.ids["rejected"], "view_hash": "0" * 64}]})
+    assert status == 200
+    assert body["results"][0]["code"] == 400
+    assert body["results"][0]["error"].startswith(f"{overdue} expired at ")
+    assert body["results"][1] == {"id": missing, "code": 404, "error": "not found"}
+    assert body["results"][2] == {"id": tree.ids["rejected"], "code": 409, "error": "changed"}
+
+
+def test_bulk_duplicates_are_decided_once(tree):
+    api = make_api(tree)
+    aid = tree.ids["pending"]
+    status, body = bulk(api, "reject", [aid, aid, aid])
+    assert status == 200 and len(body["results"]) == 1
+    assert body["counts"]["duplicates"] == 2 and body["counts"]["decided"] == 1
+    assert len(audit(tree, aid)) == 1
+
+
+def test_bulk_bound_and_malformed_bodies_change_nothing(tree):
+    api = make_api(tree)
+    aid = tree.ids["pending"]
+    good = {"id": aid, "view_hash": queue_items(api)[aid]["view_hash"]}
+    before = snapshot(tree.root)
+    too_many = [{"id": f"a-{i:012x}", "view_hash": "0" * 64} for i in range(201)]
+    assert api.post("/api/queue/bulk", {"verb": "reject", "items": too_many}) == \
+        (400, {"error": "at most 200 items are decided in one request"})
+    for body in ({}, {"verb": "reject"}, {"verb": "reject", "items": []},
+                 {"verb": "execute", "items": [good]}, {"verb": None, "items": [good]},
+                 {"verb": "reject", "items": good}, {"verb": "reject", "items": [good, 5]},
+                 {"verb": "reject", "items": [good, {"id": aid}]},
+                 {"verb": "reject", "items": [good, {"id": aid, "view_hash": "ABC"}]},
+                 {"verb": "reject", "items": [good, {"id": "a-XYZ", "view_hash": "0" * 64}]},
+                 {"verb": "reject", "items": [good, {"id": "../x", "view_hash": "0" * 64}]},
+                 {"verb": "reject", "items": [good, {"id": aid * 100, "view_hash": "0" * 64}]},
+                 {"verb": "reject", "items": [good, {"id": 7, "view_hash": "0" * 64}]}):
+        status, out = api.post("/api/queue/bulk", body)
+        assert status == 400 and out["error"].startswith("body must be"), body
+        for value in HOSTILE:
+            assert value not in json.dumps(out)
+    assert snapshot(tree.root) == before
+    # Exactly the bound is taken: unknown ids are refused one by one.
+    status, body = api.post("/api/queue/bulk", {"verb": "reject", "items": too_many[:200]})
+    assert status == 200 and body["counts"]["refused"] == 200
+    assert snapshot(tree.root) == before
+
+
+def test_bulk_with_invalid_settings_decides_nothing(tree):
+    def broken():
+        raise ValueError("never_act_on: not an address or network: 'x'")
+
+    api = make_api(tree, respond_settings=broken)
+    hash_ = queue_items(make_api(tree))[tree.ids["pending"]]["view_hash"]
+    before = snapshot(tree.root)
+    status, body = api.post("/api/queue/bulk", {"verb": "reject", "items": [
+        {"id": tree.ids["pending"], "view_hash": hash_}]})
+    assert status == 500 and body["error"].startswith("[respond] settings are invalid")
+    assert snapshot(tree.root) == before
+
+
+def test_bulk_one_unexpected_error_never_stops_the_rest(tree, monkeypatch):
+    api = make_api(tree)
+    first, second = tree.ids["pending"], queue_for(tree, "ftp", "export_blocklist")
+    hashes = {aid: queue_items(api)[aid]["view_hash"] for aid in (first, second)}
+
+    def flaky(aid, *a, **kw):
+        if aid == first:
+            raise OSError("disk full")
+        return respond_reject(aid, *a, **kw)
+
+    monkeypatch.setattr(api_mod, "reject", flaky)
+    status, body = bulk(api, "reject", [first, second], hashes)
+    assert status == 200
+    assert body["results"][0] == {"id": first, "code": 500, "error": "internal error"}
+    assert body["results"][1]["approval"]["status"] == "rejected"
+
+
 # ---- end to end through the server ---------------------------------------------------------
 
 class Client:
@@ -533,8 +698,65 @@ def test_every_post_is_refused_by_a_read_only_server(tree, serve_api):
     before = snapshot(tree.root)
     for target, payload in ((f"/api/queue/{tree.ids['pending']}/approve", {"view_hash": hash_}),
                             (f"/api/queue/{tree.ids['pending']}/reject", {"view_hash": hash_}),
+                            ("/api/queue/bulk", {"verb": "reject", "items": [
+                                {"id": tree.ids["pending"], "view_hash": hash_}]}),
                             ("/api/blocklist/unblock", {"target": "198.51.100.7"})):
         assert c.post(target, payload) == (403, {"error": "read-only"})
     assert snapshot(tree.root) == before
     assert datetime.datetime.now(datetime.timezone.utc) < \
         datetime.datetime.fromisoformat(on_disk(tree, tree.ids["pending"])["expires_at"])
+
+
+def test_bulk_end_to_end_through_the_server_and_its_body_limit(tree, serve_api):
+    api = make_api(tree)
+    c = serve_api(api, actions=True)
+    extra = queue_for(tree, "ftp", "export_blocklist")
+    items = queue_items(api)
+    # 200 entries are larger than the 16 KiB every other POST takes.
+    filler = [{"id": f"a-{i:012x}", "view_hash": "0" * 64} for i in range(198)]
+    payload = {"verb": "reject", "items": [
+        {"id": aid, "view_hash": items[aid]["view_hash"]} for aid in (tree.ids["pending"], extra)
+    ] + filler}
+    assert len(json.dumps(payload)) > 16384
+    status, body = c.post("/api/queue/bulk", payload)
+    assert status == 200, body
+    assert body["counts"] == {"total": 200, "decided": 2, "failed": 0, "refused": 198,
+                              "duplicates": 0}
+    assert on_disk(tree, extra)["status"] == "rejected"
+    # Past 32 KiB the shell refuses the body before reading it.
+    huge = json.dumps({"verb": "reject", "items": filler, "pad": "x" * 32768}).encode()
+    csrf = c.get("/api/session")[1]["csrf"]
+    status, _, raw = c.request("POST", "/api/queue/bulk", body=huge, headers={
+        "Origin": f"http://{c.host}", "X-Winnie-CSRF": csrf, "Content-Type": "application/json"})
+    assert (status, json.loads(raw)) == (413, {"error": "body too large"})
+    # The single route keeps its own 16 KiB limit.
+    status, _, raw = c.request("POST", f"/api/queue/{extra}/reject",
+                               body=json.dumps({"pad": "x" * 17000}).encode(), headers={
+        "Origin": f"http://{c.host}", "X-Winnie-CSRF": csrf, "Content-Type": "application/json"})
+    assert status == 413
+
+
+def test_bulk_is_guarded_as_the_single_route_is(tree, serve_api):
+    api = make_api(tree)
+    c = serve_api(api, actions=True)
+    hash_ = queue_items(api)[tree.ids["pending"]]["view_hash"]
+    body = json.dumps({"verb": "reject", "items": [
+        {"id": tree.ids["pending"], "view_hash": hash_}]}).encode()
+    csrf = c.get("/api/session")[1]["csrf"]
+    good = {"Origin": f"http://{c.host}", "X-Winnie-CSRF": csrf,
+            "Content-Type": "application/json"}
+    before = snapshot(tree.root)
+    for target in ("/api/queue/bulk", f"/api/queue/{tree.ids['pending']}/reject"):
+        single = None if target.endswith("bulk") else json.dumps({"view_hash": hash_}).encode()
+        payload = single or body
+        assert c.request("POST", target, body=payload, headers={**good, "Origin":
+                         "http://evil.example"})[0] == 403
+        assert c.request("POST", target, body=payload, headers={**good, "X-Winnie-CSRF":
+                         "0" * 64})[0] == 403
+        assert c.request("POST", target, body=payload,
+                         headers={k: v for k, v in good.items() if k != "X-Winnie-CSRF"})[0] == 403
+        cookie, c.cookie = c.cookie, ""
+        assert c.request("POST", target, body=payload, headers=good)[0] == 401
+        c.cookie = cookie
+    assert snapshot(tree.root) == before
+    assert on_disk(tree, tree.ids["pending"])["status"] == "pending"

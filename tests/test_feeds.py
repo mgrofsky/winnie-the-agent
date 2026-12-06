@@ -921,7 +921,7 @@ def test_cli_passes_the_id_and_force(monkeypatch, tmp_path, argv):
 
 @pytest.mark.parametrize("argv", [
     ["wordlists", "verify", "extra"],
-    ["approve", "abc123", "def456"],
+    ["unblock", "198.51.100.7", "198.51.100.8"],
     ["queue", "first", "second"],
     ["netclass", "--force"],
     ["wordlists", "verify", "--force"],
