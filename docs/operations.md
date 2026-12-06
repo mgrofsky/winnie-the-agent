@@ -1868,9 +1868,10 @@ secret_env = "WINNIE_FEED_VENDOR_TAXII"
   host's checked, pinned address with the source's key header; a redirect is refused, and
   an answer that is not `application/taxii+json` is an error.
 - One fetch reads at most `[feeds] taxii_max_pages` (100) pages, `taxii_max_objects`
-  (50,000) objects and `rule_max_bytes` over all its pages, within one `timeout_seconds`.
-  A collection with more left than that is an error, and so is a page that is cut short or
-  not a TAXII envelope; in each case the last good copy stays.
+  (50,000) objects and `rule_max_bytes` over all its pages, both as sent and once
+  decompressed, within one `timeout_seconds`; one object is at most 1 MiB. A collection
+  with more left than that is an error, and so is a larger object or a page that is cut
+  short or not a TAXII envelope; in each case the last good copy stays.
 - After a full read, later fetches send `added_after` (the `X-TAXII-Date-Added-Last` of the
   last read) and merge what was added into the stored copy, the newest `modified` of each
   object winning. The collection is read in full again when the stored copy is stale or
@@ -2269,7 +2270,11 @@ How indicators load:
 
 - Each bundle file is read within `stix_max_file_bytes` (8 MiB), `stix_max_json_depth` (32)
   and `stix_max_objects` (50,000); a file past one is left out and counted. At most
-  `stix_max_indicators_per_source` (20,000) and `stix_max_indicators` (50,000) load.
+  `stix_max_indicators_per_source` (20,000) and `stix_max_indicators` (50,000) load; every
+  pattern parsed, kept or refused, counts toward the per-source cap. Compiling one source
+  takes at most `stix_compile_time_s` (30 seconds); past it the indicators compiled so far
+  are used and `rules status` shows the source as loaded only in part. A source is
+  compiled again only when its files or these settings change.
 - `indicator` objects with `pattern_type` `stix` are taken (a STIX 2.0 indicator, which has
   no `pattern_type`, too). Of several versions of one id, the newest `modified` is used. A
   revoked indicator, or one whose `valid_until` has passed, is counted and not matched;
@@ -2284,7 +2289,7 @@ How indicators load:
 - Each pattern is checked before it is parsed (`stix_max_pattern_length` 4,096 characters,
   `stix_max_pattern_depth` 16 brackets) and after (`stix_max_pattern_nodes` 200
   observations and comparisons, `stix_max_set_size` 256 values in one `IN`,
-  `stix_max_repeats` 100, a `WITHIN` of at most `stix_max_window_s`). `LIKE` and `MATCHES`
+  `stix_max_repeats` 32, at most the 32 ways each part of a pattern keeps, a `WITHIN` of at most `stix_max_window_s`). `LIKE` and `MATCHES`
   run on RE2, in linear time, at most `stix_max_regex_length` (1,024) characters each and
   `stix_max_regex_size_per_source` (2,000,000) compiled instructions per source; a pattern
   RE2 refuses (a backreference, say) leaves its indicator out. Timestamp, binary and hex
@@ -2313,8 +2318,12 @@ How patterns are matched:
   the value), `ISSUBSET` and `ISSUPERSET` (address ranges) and `EXISTS`, each with `NOT`;
   `AND` and `OR` inside an observation. A comparison on a property the event lacks, or on a
   value of another type, is false, `NOT` included. `[*]` takes any element of a list.
-- **Simple indicators** (one `=` on an address, a SHA-256, a domain name or a URL, without
-  a qualifier) are written to the feed store under the source's id, so triage lists the
+  Hashes compare without regard to case (`=`, `!=`, `IN`). On an address, `=` is equality
+  on the value: `[ipv4-addr:value = '198.51.100.0/24']` matches only the value
+  `198.51.100.0/24`, never an address in it (a single address written as `/32` or `/128`
+  is that address); `ISSUBSET` and `ISSUPERSET` test containment.
+- **Simple indicators** (one `=` on a single address, a SHA-256, a domain name or a URL,
+  without a qualifier) are written to the feed store under the source's id, so triage lists the
   addresses and hashes in `feed_matches` beside the other feeds. A row expires at the
   sooner of the source's expiry and the earliest `valid_until` it holds, and is written
   again before then; an indicator with less than `stix_feed_horizon_s` (2 hours) of
@@ -2322,13 +2331,19 @@ How patterns are matched:
   and URL are matched here instead. `stix_feed_store = false` matches every indicator here.
   The match stage writes these rows itself, so it needs write access to `feeds.sqlite`
   (with agents that have no egress, too); when it cannot write, the indicators are matched
-  here. A source left with no simple indicators (all revoked, say) has its row removed at
-  the next call.
+  here. A source left with no simple indicators (all revoked, say), or no longer loaded,
+  has its row removed at the next call, and with `stix_feed_store = false` every row the
+  stage wrote is removed. A rewrite that only an indicator's `valid_from` calls for waits
+  at least `stix_feed_min_rewrite_s` (10 minutes) after the last; until then that indicator
+  is matched here. As for every feed, the store keeps an IPv6 address as its /64, so a
+  simple IPv6 indicator matches in `feed_matches` any address of that /64, while one
+  matched here takes the exact address.
 - **Patterns over several events** (`AND`, `OR` and `FOLLOWEDBY` between observations,
   `REPEATS`, `WITHIN`, `START`/`STOP`) are matched per source address, over the events that
   met one of their observations, in state kept in `stixcorr_state.json` (mode 0600) between
   runs. `FOLLOWEDBY` goes by event time; `AND`, `FOLLOWEDBY` and `REPEATS` take distinct
-  events, and a match takes the events it was made of. At most `stix_max_sources` (1,000)
+  events, and a match takes the events it was made of and no others; a line read again
+  after a stop adds nothing and makes no second match. At most `stix_max_sources` (1,000)
   addresses and `stix_max_events` (100) events per address are kept, none older than
   `stix_max_window_s` (one day). A match over one event is of kind `event`, over several of
   kind `correlation`.
@@ -2423,8 +2438,9 @@ critical selects the playbook for every visitor. The shipped `rule_match_high` p
 asks for a match of level high or above and ships off (`enabled = false`); turn it on after
 uncommenting its `rule_sources` line with your trusted sources. See
 [Playbooks: rule match triggers](playbooks.md#rule-match-triggers) for the fields and an
-example. `rule_ids` names Sigma rules by their UUID; a STIX indicator match is selected by
-its source, level, technique or kind.
+example. `rule_ids` names Sigma rules by their UUID and STIX indicators by their id
+(`indicator--<uuid>`); a STIX indicator match can also be selected by its source, level,
+technique or kind.
 
 The safety model is the same as for every playbook: local steps (tarpit, budget mode,
 planted token, tag, fuller capture) apply inside the honeypot; an enforce step (a block, a

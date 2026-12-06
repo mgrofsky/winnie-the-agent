@@ -700,8 +700,9 @@ window; each captured file's YARA matches by its SHA-256, kept on the file entry
 on the record. Rule matches are shown on the record page, in the digest and as console signals
 (`rule.<source id>.<rule id>` and `attack.<technique id>`, and `rule.incomplete` for events
 whose matching did not finish), each title with its author.
-They never feed `judgement`, blocklists, playbooks, OTX, STIX or sightings, and the key is
-written only when there is a match.
+They never feed `judgement`, blocklists, OTX, STIX or sightings, and the key is written
+only when there is a match. Playbooks can trigger on them through the rule match conditions
+(`rule_ids`, `rule_sources`, `rule_level_at_least`, `rule_techniques`, `rule_kinds`).
 
 The `service_chain` and `client_mix` rules read `<state dir>/chain_ledger.json`, which
 triage updates from every line it reads and saves before its cursor moves: per source and
