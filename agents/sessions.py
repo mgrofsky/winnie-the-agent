@@ -193,6 +193,12 @@ def file_ops(protocol: str, ts: datetime.datetime, data: dict) -> list[FileOp]:
             found.append(op("write", data.get("path"), data.get("body_bytes")))
         elif method == "DELETE":
             found.append(op("delete", data.get("path")))
+    elif protocol == "llm":
+        digest = data.get("digests")
+        if data.get("operation") == "blob" and data.get("method") == "POST" \
+                and isinstance(digest, str) and digest:
+            found.append(op("write", f"blobs/sha256:{digest}", data.get("size"),
+                            sha256=captured_sha256(data)))
     return [f for f in found if f is not None]
 
 
@@ -734,7 +740,7 @@ def parse_log(path: os.PathLike | str, window_minutes: int = 60,
                 _bump(camp.file_names, fname)
             if task in conn_success and len(camp.post_login) < MAX_POST_LOGIN_KEPT:
                 camp.post_login.append(text)
-            if protocol in ("s3", "ftp", "http") and len(camp.files) < MAX_FILE_OPS_KEPT:
+            if protocol in ("s3", "ftp", "http", "llm") and len(camp.files) < MAX_FILE_OPS_KEPT:
                 for f in file_ops(protocol, ts, data):
                     if len(camp.files) < MAX_FILE_OPS_KEPT:
                         camp.files.append(f)

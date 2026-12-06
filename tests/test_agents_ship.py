@@ -430,6 +430,12 @@ SECRET_CASES = [
     ("http captured body", _event("http", "command", data={
         "capture_label": "http_body", "part_00": "{\"password\": \"httppw1\"}"}),
      [("data", "part_00")]),
+    ("llm captured body", _event("llm", "command", data={
+        "capture_label": "llm_body", "part_00": "{\"password\": \"llmpw1\"}"}),
+     [("data", "part_00")]),
+    ("mcp captured body", _event("mcp", "command", data={
+        "capture_label": "mcp_body", "part_00": "{\"password\": \"mcppw1\"}"}),
+     [("data", "part_00")]),
     ("ftp captured PASS", _event("ftp", "command", data={
         "capture_label": "ftp_command", "part_00": "PASS ftppw1\\x0d\\x0a"}),
      [("data", "part_00")]),

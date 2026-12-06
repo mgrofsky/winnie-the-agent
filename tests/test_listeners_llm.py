@@ -528,6 +528,14 @@ async def test_blob_upload_goes_to_the_quarantine(tmp_path):
     assert up["sha256"] == digest and up["stored"] is True and up["digest_match"] is True
     assert up["operation"] == "blob" and up["size"] == len(blob)
     assert (tmp_path / "q" / (ctx.quarantine.hashes[digest])).read_bytes() == blob
+    # A campaign carries the upload as a file with its hash, and no other blob event as one.
+    import datetime
+
+    from agents import sessions
+    ts = datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc)
+    ops = [f for e in commands(ctx) for f in sessions.file_ops("llm", ts, e["data"])]
+    assert [(f.op, f.name, f.size, f.sha256) for f in ops] == [
+        ("write", f"blobs/sha256:{digest}", len(blob), digest)]
 
 
 async def test_management_and_generation_open_no_file_socket_or_process(monkeypatch):
