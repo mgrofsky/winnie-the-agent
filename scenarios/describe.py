@@ -19,7 +19,8 @@ from typing import Optional
 from .loader import list_scenarios, load_scenario
 
 SERVICE_ORDER = ("sip", "ftp", "telnet", "postgres", "mysql", "mssql", "redis", "smtp",
-                 "http", "mllp", "s3")
+                 "http", "mllp", "s3", "llm")
+LLM_PORTS = {"ollama": 11434, "vllm": 8000, "litellm": 4000}
 
 
 def _policy(p) -> str:
@@ -82,7 +83,8 @@ def describe(name: str, seed: str = "describe", scenarios_dir: Optional[str] = N
             continue
         w("")
         state = "enabled" if svc.enabled else "disabled"
-        w(f"Service {svc_name}: {state}, port {svc.port}")
+        port = svc.port if svc.port is not None else LLM_PORTS.get(getattr(svc, "flavor", ""))
+        w(f"Service {svc_name}: {state}, port {port}")
         if svc.banner:
             w(f"  banner:  {svc.banner}")
         if svc.version:
@@ -117,6 +119,10 @@ def describe(name: str, seed: str = "describe", scenarios_dir: Optional[str] = N
                 w(f"  key {k.key} ({k.type})")
         if svc_name == "mllp":
             w(f"  sending facility: {svc.sending_facility}")
+        if svc_name == "llm":
+            w(f"  flavor: {svc.flavor}")
+            names = [m.name for m in svc.models]
+            w(f"  models: {', '.join(names) if names else '(built-in list)'}")
         if svc_name == "s3":
             w(f"  region: {svc.region}; downloads capped at {svc.get_max_bytes} bytes")
             for b in svc.buckets:

@@ -575,6 +575,37 @@ class S3Service(ServiceBase):
         return self
 
 
+LLM_MODEL_NAME_RE = r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$"
+
+
+class LlmModel(Strict):
+    """One model the LLM trap lists. Its size, digest and modified time are derived from
+    the sensor seed, so they stay the same across restarts."""
+
+    name: str = Field(pattern=LLM_MODEL_NAME_RE)
+    family: str = Field(default="llama", pattern=r"^[a-z0-9][a-z0-9_.-]{0,31}$")
+    parameter_size: str = Field(default="8.0B", pattern=r"^\d{1,4}(\.\d{1,2})?[MB]$")
+    quantization_level: str = Field(default="Q4_K_M", pattern=r"^[A-Z0-9_]{1,16}$")
+    format: str = Field(default="gguf", pattern=r"^[a-z0-9]{1,16}$")
+    embedding: bool = False      # an embedding model: answers embeddings, not prompts
+
+
+class LlmService(ServiceBase):
+    """An unprotected model server (``listeners/llm.py``). Without a port the flavor's own
+    port is used: ollama 11434, vllm 8000, litellm 4000."""
+
+    port: Optional[int] = Field(default=None, ge=0, le=65535)
+    flavor: Literal["ollama", "vllm", "litellm"] = "ollama"
+    models: list[LlmModel] = Field(default_factory=list, max_length=20)
+
+    @model_validator(mode="after")
+    def _models(self) -> "LlmService":
+        names = [m.name.lower() for m in self.models]
+        if len(names) != len(set(names)):
+            raise ValueError("duplicate llm model names")
+        return self
+
+
 class SshService(Strict):
     """SSH/Telnet persona settings consumed by agents.persona and agents.hooks."""
 
@@ -594,6 +625,7 @@ class Services(Strict):
     http: Optional[HttpService] = None
     mllp: Optional[MllpService] = None
     s3: Optional[S3Service] = None
+    llm: Optional[LlmService] = None
 
 
 # ---- sites: identities chosen by the host name a client asked for ------------------------

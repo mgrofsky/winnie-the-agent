@@ -505,6 +505,9 @@ KNOWN_NOT_SECRET = {
     "budget_exceeded": "bool",
     "api_key_header": "name of the API key header; the key itself is the password field",
     "form_keys": "names of the submitted form fields, not their values",
+    "bad_body": "model server: why a request body was refused (empty, json, depth)",
+    "digests": "model server: layer and blob SHA-256 digests a request names",
+    "digest_match": "model server: bool, the uploaded blob matched its claimed digest",
 }
 LOOKS_SECRET = re.compile(r"(?i)pass|pwd|secret|token|cred|auth|response|digest|body|"
                           r"scramble|salt|nonce|key|hash")

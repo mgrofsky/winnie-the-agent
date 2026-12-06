@@ -16,6 +16,10 @@ On top of that SSH honeypot this project adds:
   Redis, SMTP, HTTP, HL7 v2 over MLLP and an S3-compatible object store. Each one looks
   real long enough to capture
   credentials and intent, then fakes a working service after a fake login.
+- **Model server trap**: an unprotected Ollama, vLLM or LiteLLM server that lists decoy
+  models, answers prompts through the budgeted model or canned replies, and records model
+  pulls, creates and copies aimed at host files or internal addresses without performing
+  them. See [docs/operations.md](docs/operations.md#model-server-trap).
 - **Scenarios**: one TOML file describes the whole fake target (organisation, host, users,
   services, banners, accounts, fake data, HTTP pages and APIs, honeytokens), so every
   protocol on a sensor tells the same story. Seven scenarios ship with the project.
@@ -266,6 +270,7 @@ the old one with `ssh-keygen -R "[127.0.0.1]:12222"`.
 | SMTP | 12525 | SIP | 15060 (UDP and TCP) |
 | HTTP | 18080 | HL7 MLLP | 12575 |
 | MSSQL | 11433 | S3 | 19000 |
+| Model server | 21434 | | |
 
 Only the services enabled by the active scenario answer; nothing listens behind the other ports.
 

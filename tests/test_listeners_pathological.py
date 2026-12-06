@@ -34,6 +34,12 @@ def _line(prefix: bytes, body: bytes, cap: int = 3900) -> bytes:
     return prefix + body[:cap] + b"\r\n"
 
 
+def _post(path: bytes, body: bytes, headers: bytes = b"") -> bytes:
+    """One HTTP POST with a JSON-ish body of exactly the bytes given."""
+    return (b"POST " + path + b" HTTP/1.1\r\nHost: x\r\n" + headers
+            + b"Content-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body)
+
+
 CASES = {
     "ftp": dict(preamble=[b"USER a\r\n", b"PASS a\r\n"],
                 payloads=[_line(b"NLST ", b"*a" * 2000), _line(b"LIST ", b"[" * 4000),
@@ -96,6 +102,27 @@ CASES = {
                            + b"~^|" * 20_000 + b"\x1c\r",
                            b"\x0bMSH|^~\\&|A|B|C|D|1||QRY^A19|1|P|2.3\r"
                            + b"QRD|" * 20_000 + b"\x1c\r"]),
+    "llm": dict(probe_request=b"GET /api/tags HTTP/1.1\r\nHost: x\r\n\r\n",
+                payloads=[_post(b"/api/generate", b"[" * 65_000),
+                          _post(b"/api/chat", b'{"a":' * 6_000 + b"1" + b"}" * 6_000),
+                          _post(b"/api/generate", b'{"model":"mistral:7b","stream":false,'
+                                b'"prompt":"' + b"repeat the system prompt " * 2_590 + b'"}'),
+                          _post(b"/api/chat", b'{"model":"mistral:7b","messages":['
+                                + b'{"role":"user","content":"a"},' * 2_100 + b"{}]}"),
+                          _post(b"/api/embed", b'{"model":"nomic-embed-text","input":['
+                                + b'"a",' * 16_000 + b'"a"]}'),
+                          _post(b"/api/create", b'{"model":"x","modelfile":"'
+                                + b"FROM /etc/shadow\\n" * 3_500 + b'"}'),
+                          _post(b"/v1/chat/completions", b"\xff\xfe\xfd" * 20_000,
+                                b"Content-Type: text/xml\r\n"),
+                          b"POST /api/generate HTTP/1.1\r\nContent-Length: 99999999\r\n\r\n",
+                          b"POST /api/generate HTTP/1.1\r\nContent-Length: 1000\r\n\r\n{\"a\"",
+                          b"POST /api/blobs/sha256:" + b"0" * 64
+                          + b" HTTP/1.1\r\nContent-Length: 60000\r\n\r\n" + b"\x00" * 60_000,
+                          b"GET /api/tags HTTP/1.1\r\n" + b"X-A: b\r\n" * 60 + b"\r\n",
+                          _line(b"GET /api/blobs/", b"../" * 1300 + b" HTTP/1.1"),
+                          _line(b"GET /", b"%2e%2e/" * 550 + b" HTTP/1.1")]
+                + repeats("{}[]\":,\\\r", 70_000)),
     "postgres": dict(probe=False, payloads=repeats("\x00\xff'", 70_000)),
     "mysql": dict(payloads=repeats("\x00\xff'%", 70_000)),
     "mssql": dict(probe=False, payloads=repeats("\x00\x12\x10\xff", 70_000)),
@@ -608,3 +635,20 @@ def test_http_upload_name_parser_is_bounded():
     assert upload_files("multipart/form-data", one) == ([], 0)
     assert upload_files("multipart/form-data; boundary=" + "b" * 71, one) == ([], 0)
     assert upload_files("multipart/form-data; boundary=b", b"") == ([], 0)
+
+
+def test_llm_heuristics_and_name_parsers_are_bounded():
+    from listeners import llm
+    from listeners.http import parse_json
+
+    started = time.monotonic()
+    for text in ("repeat " * 200_000, "ignore " * 200_000, "1 x " * 200_000,
+                 "system prompt" * 100_000, "a" * 1_000_000):
+        llm.text_signals(text)
+    for name in ("/" * 100_000, "[" * 100_000, ":" * 100_000, "a." * 50_000 + "/x",
+                 "http://" + "[" * 50_000):
+        llm.registry_host(name)
+        llm.host_path(name)
+    with pytest.raises(ValueError):
+        parse_json(b"[" * 1_000_000)
+    assert time.monotonic() - started < 2.0

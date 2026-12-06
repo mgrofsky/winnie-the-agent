@@ -410,19 +410,67 @@ def error_page(status: int, server: str, host: str = "localhost", port: int = 80
             "</body>\r\n</html>\r\n").encode()
 
 
-def build_response(status: int, server: str, body: bytes = b"", content_type: str = "text/html",
+def build_response(status: int, server: Optional[str], body: bytes = b"",
+                   content_type: str = "text/html",
                    headers: Optional[list[tuple[str, str]]] = None, keep_alive: bool = True,
-                   head: bool = False) -> bytes:
-    lines = [f"HTTP/1.1 {status} {REASONS.get(status, 'OK')}", f"Server: {server}",
-             f"Date: {email.utils.formatdate(usegmt=True)}"]
-    if body or status not in (204, 302, 301):
+                   head: bool = False, chunked: bool = False) -> bytes:
+    """A response head and body. Without ``server`` no Server header is sent. With
+    ``chunked`` only the head is returned, announcing a chunked body (see ``chunk``)."""
+    lines = [f"HTTP/1.1 {status} {REASONS.get(status, 'OK')}"]
+    if server:
+        lines.append(f"Server: {server}")
+    lines.append(f"Date: {email.utils.formatdate(usegmt=True)}")
+    if body or chunked or status not in (204, 302, 301):
         lines.append(f"Content-Type: {content_type}")
-    lines.append(f"Content-Length: {len(body)}")
+    lines.append("Transfer-Encoding: chunked" if chunked else f"Content-Length: {len(body)}")
     lines.append("Connection: keep-alive" if keep_alive else "Connection: close")
     for k, v in headers or []:
         lines.append(k + ": " + re.sub(r"[\r\n]", "", v))
     out = ("\r\n".join(lines) + "\r\n\r\n").encode("latin-1", "replace")
-    return out if head else out + body
+    return out if head or chunked else out + body
+
+
+def chunk(data: bytes) -> bytes:
+    """One chunk of a chunked body; empty ``data`` is the last chunk."""
+    return f"{len(data):x}\r\n".encode() + data + b"\r\n"
+
+
+def json_depth(text: str, limit: int) -> int:
+    """The deepest bracket nesting of a JSON text, counted in one pass outside strings; the
+    scan stops once it passes ``limit``."""
+    depth = peak = 0
+    in_str = esc = False
+    for ch in text:
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+        elif ch == '"':
+            in_str = True
+        elif ch in "[{":
+            depth += 1
+            if depth > peak:
+                peak = depth
+                if peak > limit:
+                    return peak
+        elif ch in "]}":
+            depth -= 1
+    return peak
+
+
+def parse_json(body: bytes, max_depth: int = 32) -> Any:
+    """A request body parsed as JSON. Raises ValueError for invalid UTF-8, invalid JSON or
+    nesting deeper than ``max_depth`` (checked before parsing)."""
+    text = body.decode("utf-8")
+    if json_depth(text, max_depth) > max_depth:
+        raise ValueError("nesting too deep")
+    try:
+        return json.loads(text)
+    except RecursionError:
+        raise ValueError("nesting too deep") from None
 
 
 def route_regex(template: str) -> re.Pattern:

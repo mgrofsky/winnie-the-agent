@@ -38,7 +38,11 @@ provider, and a malicious operator.
   dials; SMTP accepts and discards; SIP never sends media or places a call; HL7 messages
   are acknowledged and logged only. The S3 trap serves scenario text, scenario tables and
   generated filler; object keys are only looked up in memory and never become file paths.
-- Uploaded files (FTP `STOR`, S3 `PutObject` and `UploadPart`) go to a capped quarantine (stored once per SHA-256, mode 0600) and are
+- The model server trap performs nothing a visitor asks for: a create never opens the
+  `FROM` path, a pull or push never contacts the registry (its host name is classified
+  from the text and never resolved), copy and delete only change that source's in-memory
+  model list, and LiteLLM keys are derived values that unlock nothing.
+- Uploaded files (FTP `STOR`, S3 `PutObject` and `UploadPart`, model server blobs) go to a capped quarantine (stored once per SHA-256, mode 0600) and are
   never read back, parsed or executed.
 - The HTTP trap's account flows answer with fixed local replies: a username check says
   whether the name is one of the scenario's accounts, a recovery request gets the same
@@ -105,6 +109,11 @@ line and appears in the daily digest.
   cap or a quota, with `aws-chunked` framing overhead capped; a download sends at most the
   scenario's `get_max_bytes` and a connection at most 64 MB; listings return at most 1,000
   keys per page; per-source upload and delete state is bounded and expires after an hour.
+- Model server trap: request bodies at 64 KB with JSON nesting checked before parsing (32
+  levels), 64 chat messages and 16,000 characters of prompt read, 4,000 characters of
+  conversation sent to the model, 16 embedding inputs, 16 extra model names and 64 blob
+  digests per source for up to 5,000 sources; prompt answers use the same per-session,
+  per-source and global budgets as every other model call.
 - HTTP web-deception state (routes shown, per-source markers issued, object IDs asked) is
   in memory and expires a day after a source's last request: request counters for up to
   65,536 sources, the rest for up to 8,192 sources, 200 IDs per route and 400,000 in all.
@@ -130,6 +139,7 @@ object (analysts).
 |---|---|---|
 | Persona (SSH, Telnet) | the text the attacker sees in that session | anything else: its output is sent to the attacker and logged, nothing more |
 | SQL / HTTP fallback | column names and capped cell values, or a JSON body, validated against a strict schema | protocol state, other connections, files |
+| Model server trap | the text of one prompt's answer (`{"text": ...}`, at most 1,200 characters sent), under a fixed system prompt; the visitor's own system prompt reaches it only as quoted text inside the untrusted block | the decoy's identity (an answer naming a vendor or another model family is replaced by a canned one), credential-shaped or markup output (screened the same way), anything outside that answer |
 | Triage analyst | intent, stage, skill, judgement, techniques, a narrative (headline, actions, assessment, not seen, paragraph) and extra IOCs, all schema-validated; who, volume and target are computed by code | severity below the deterministic floor; IOCs that do not appear verbatim in the transcript; which playbooks run beyond what those enum fields select |
 | Tuner ranking | the order of candidates the code generated, by index | any value written to the overlay |
 | Detect | a length-capped, character-restricted title and description | the rule body and selectors |

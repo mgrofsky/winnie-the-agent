@@ -600,8 +600,8 @@ class _Signals:
     techniques: tuple[tuple[str, str], ...]  # (id, name), first of each id
     covers: frozenset[str]                   # ids a technique filter matches: each id and
                                              # the parent of each sub-technique
-    signals: tuple[tuple[str, str, str], ...]  # (id, label, "behaviour", "indicator" or
-                                               # "feed")
+    signals: tuple[tuple[str, str, str], ...]  # (id, label, "behaviour", "indicator",
+                                               # "feed" or "trap")
     signal_ids: frozenset[str]
     behaviours: int
     indicators: int
@@ -620,6 +620,16 @@ def feed_signal_id(feed_id: str) -> str:
 
 MALWARE_SIGNAL_PREFIX = "malware."
 _SLUG_RUN = re.compile(r"[^a-z0-9]+")
+# Trap signals the console lists with the Signals (type "trap"), by name prefix: the model
+# server trap's. Other traps' signals show on the record only.
+TRAP_SIGNAL_PREFIXES = ("llm_",)
+
+
+def _trap_signals(r: TriageRecord) -> list[tuple[str, str, str]]:
+    """(id, label, "trap") for each listed trap signal on the record."""
+    return [(name, triage.SIGNAL_ACTIONS.get(name, name), "trap")
+            for name in sorted(r.high_signal)
+            if name.startswith(TRAP_SIGNAL_PREFIXES) and SIGNAL_RE.fullmatch(name)]
 
 
 def malware_signal_id(family: str) -> Optional[str]:
@@ -660,6 +670,8 @@ def _signals_of(r: TriageRecord, kinds: Optional[dict] = None) -> _Signals:
     for fe in r.files:
         if fe.family and (sid := malware_signal_id(fe.family)) is not None:
             signals.setdefault(sid, (sid, fe.family, "feed"))
+    for entry in _trap_signals(r):
+        signals.setdefault(entry[0], entry)
     return _Signals(frameworks=frameworks,
                     framework_keys=frozenset(f.casefold() for f in frameworks),
                     techniques=techniques,

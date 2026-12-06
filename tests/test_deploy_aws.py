@@ -840,10 +840,26 @@ def test_names_and_account_ids_are_parameters_only(sensor, bucket):
 
 # Packs the sensor template does not offer, with the reason.
 NOT_IN_TEMPLATE = {"dev_portal": "the template body is at CloudFormation's 51,200-byte limit"}
+# Listener services the sensor template does not publish, with the reason.
+SERVICES_NOT_IN_TEMPLATE = {"llm": "the template body is at CloudFormation's 51,200-byte limit"}
+
+
+def template_services() -> list[str]:
+    from listeners.base import SERVICES
+
+    return [s for s in SERVICES if s not in SERVICES_NOT_IN_TEMPLATE]
+
+
+def test_services_left_out_of_the_template_are_off_in_every_offered_scenario():
+    from scenarios.loader import list_scenarios, load_scenario
+
+    for name in list_scenarios():
+        services = load_scenario(name, "seed").scenario.services
+        for svc in SERVICES_NOT_IN_TEMPLATE:
+            assert not (getattr(services, svc) and getattr(services, svc).enabled), (name, svc)
 
 
 def test_scenario_mapping_matches_the_scenarios(sensor):
-    from listeners.base import SERVICES
     from scenarios.loader import list_scenarios, load_scenario
 
     names = [n for n in list_scenarios() if n not in NOT_IN_TEMPLATE]
@@ -853,17 +869,18 @@ def test_scenario_mapping_matches_the_scenarios(sensor):
     for name in names:
         services = load_scenario(name, "seed").scenario.services
         flags = mapping[name.replace("_", "-")]
-        for svc in SERVICES:
+        for svc in template_services():
             enabled = bool(getattr(services, svc) and getattr(services, svc).enabled)
             assert flags[svc.capitalize()] == ("true" if enabled else "false"), (name, svc)
 
 
 def test_published_ports_reach_the_listener_ports(sensor):
-    from listeners.base import DEFAULT_PORTS, SERVICES
+    from listeners.base import DEFAULT_PORTS
 
+    services = template_services()
     user_data = _lt(sensor)["UserData"]["Fn::Base64"]["Fn::Sub"][0]
     cases = dict(re.findall(r"^\s+([a-z0-9]+)\) PORTS=\"\$PORTS ([^\"]+)\"", user_data, re.M))
-    assert set(cases) == set(SERVICES)
+    assert set(cases) == set(services)
     for svc, ports in cases.items():
         container = {p.split(":")[1].split("/")[0] for p in ports.split()}
         assert str(DEFAULT_PORTS[svc]) in container, svc
@@ -871,7 +888,7 @@ def test_published_ports_reach_the_listener_ports(sensor):
     # Every service has an inbound rule gated on its own condition.
     rules = {r.get("Condition") for r in check.resources(sensor, "AWS::EC2::SecurityGroupIngress")
              .values()}
-    assert {f"{s.capitalize()}In" for s in SERVICES} <= rules
+    assert {f"{s.capitalize()}In" for s in services} <= rules
 
 
 def test_console_is_switched_by_a_profile_and_matches_the_compose_service(sensor):

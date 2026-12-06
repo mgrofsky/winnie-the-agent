@@ -65,7 +65,7 @@ another service's client:
 
 | `type` | Compared with |
 |---|---|
-| `user_agent` | the HTTP `User-Agent` of HTTP and S3 campaigns |
+| `user_agent` | the HTTP `User-Agent` of HTTP, S3 and model server (`llm`) campaigns |
 | `sip_user_agent` | the SIP `User-Agent` of SIP campaigns |
 | `ssh_client` | the client's SSH identification string (`SSH-2.0-...`) on SSH campaigns and sessions |
 | `client` | the client value of the trap named by `protocol`: MySQL connection attributes (`program_name`, `_client_name`, `_client_version`), the PostgreSQL `application_name`, the MSSQL application name and client interface, the SMTP `HELO`/`EHLO` name |

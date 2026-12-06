@@ -56,7 +56,7 @@ _KEYS = {**_KEY, CLIENT: CLIENT_KEY}
 # Services, in a fixed order: a stage's services are stored as a bit mask over this tuple,
 # so new names are only ever appended.
 SERVICES = ("ssh", "sip", "ftp", "telnet", "postgres", "mysql", "mssql", "redis", "smtp",
-            "http", "mllp", "s3")
+            "http", "mllp", "s3", "llm")
 _BIT = {name: 1 << i for i, name in enumerate(SERVICES)}
 # A client item is a family's hash shifted left by FAMILY_SHIFT, with the service's index in
 # SERVICES (OTHER_SERVICE for any other) in the low bits, so SERVICES stays under 15 names.
