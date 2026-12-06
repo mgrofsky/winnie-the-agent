@@ -34,8 +34,8 @@ stage lock, so ``run-all`` and the match loop both pick alerts up before triage:
   yet it waits up to ``record_wait_s`` for the event log to show it. An alert that waited
   that long, or that is not over TCP, is kept by source address only (no protocol): its
   source may be forged, so the match loop never acts on it.
-- Repeats of one signature from one source in one ``repeat_window_s`` window are one row
-  with a count (``rulematch.MatchStore.add_alerts``, which also keeps the ids of alerts
+- Repeats of one signature from one source on one connection in one ``repeat_window_s``
+  window are one row with a count (``rulematch.MatchStore.add_alerts``, which also keeps the ids of alerts
   counted, so a line read twice counts once). At most ``max_signatures_per_source`` new
   rows per source and ``max_rows_per_run`` in all come from one call.
 
@@ -503,9 +503,12 @@ def _clean_run(run: dict) -> dict:
     return out
 
 
-def _bucket_key(src: str, rule_id: str, protocol: str, ts: float, window: float) -> str:
+def _bucket_key(src: str, rule_id: str, protocol: str, session: str, ts: float,
+                window: float) -> str:
+    """The row repeats of one signature fall in: one per source, connection and window, so
+    an alert on another connection is a row of its own, tied to that connection."""
     bucket = int(ts // window)
-    return hashlib.sha256("\x1f".join((SOURCE_ID, src, rule_id, protocol,
+    return hashlib.sha256("\x1f".join((SOURCE_ID, src, rule_id, protocol, session,
                                        str(bucket))).encode()).hexdigest()
 
 
@@ -582,7 +585,7 @@ class Reader:
               techniques: tuple, when: str, protocol: str, session: str) -> bool:
         """Queue one alert for the store; False when the per-source bound leaves it out."""
         ts = parse_time(when).timestamp()
-        key = _bucket_key(src, rule_id, protocol, ts, self.settings.repeat_window_s)
+        key = _bucket_key(src, rule_id, protocol, session, ts, self.settings.repeat_window_s)
         keys = self._keys.setdefault(src, set())
         if key not in keys:
             if len(keys) >= self.settings.max_signatures_per_source:
@@ -624,7 +627,8 @@ class Reader:
         began = self.clock()
         waiting = []
         for e in self.state["pending"]:
-            if not self._resolve(e, final=False):
+            # Past the row bound the rest wait for the next call.
+            if self.run["rows"] >= s.max_rows_per_run or not self._resolve(e, final=False):
                 waiting.append(e)
         path = s.eve_file
         if not path.exists():
@@ -684,6 +688,10 @@ class Reader:
                 entry = self._pending_entry(alert, src)
                 if not self._resolve(entry, final=s.record_wait_s <= 0):
                     waiting.append(entry)
+                    if len(waiting) > s.max_pending:
+                        # No room to wait: the oldest is kept now by source address only.
+                        # It counts toward the row bound, which ends this call's reading.
+                        self._resolve(waiting.pop(0), final=True)
         except OSError:
             self.run["note"] = "file cannot be read"
         self.more = self.run["more_pending"]
@@ -691,9 +699,12 @@ class Reader:
 
     def _trim(self, waiting: list) -> list:
         """At most ``max_pending`` alerts wait; the oldest beyond it are kept now by source
-        address only."""
-        while len(waiting) > self.settings.max_pending:
+        address only, within the row bound (the rest wait for the next call)."""
+        while len(waiting) > self.settings.max_pending and \
+                self.run["rows"] < self.settings.max_rows_per_run:
             self._resolve(waiting.pop(0), final=True)
+        if len(waiting) > self.settings.max_pending:
+            self.more = self.run["more_pending"] = True
         self.run["waiting"] = len(waiting)
         return waiting
 

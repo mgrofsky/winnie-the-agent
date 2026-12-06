@@ -684,7 +684,7 @@ records each TCP source's recent activity (by address or IPv6 /64, bounded in so
 TCP alert of a known source is stored with that protocol. One with no activity yet waits in
 `suricata_state.json` for up to `record_wait_s`, then is stored by source address only
 (protocol and connection empty). Other protocols are stored by source address only at
-once. Repeats of a signature from a source and protocol within `repeat_window_s` are one row
+once. Repeats of a signature from a source on one connection within `repeat_window_s` are one row
 whose `count` grows. The `suricata_seen` table holds a digest of every alert stored, written
 in the same transaction, so a line read again after a stop is not counted twice. The cursor
 and the state are saved after the store commits. The match loop also wakes on a change to

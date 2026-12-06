@@ -761,8 +761,8 @@ stale_hours = 48
 # address only (then the match loop never acts on it).
 #slack_s = 120
 #record_wait_s = 300
-# Repeats of one signature from one source within repeat_window_s seconds are one match with a
-# count; at most max_signatures_per_source new matches per source per call.
+# Repeats of one signature from one source on one connection within repeat_window_s seconds
+# are one match with a count; at most max_signatures_per_source new matches per source per call.
 #repeat_window_s = 3600
 #max_signatures_per_source = 50
 # Alerts waiting for the source's activity, and sources whose recent activity is remembered.

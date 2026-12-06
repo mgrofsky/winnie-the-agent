@@ -2273,7 +2273,8 @@ What is kept: each alert becomes a rule match of format `suricata` with source i
 the severity (1 high, 2 medium, 3 low, 4 informational, anything else none). ATT&CK
 technique ids come from the rule's metadata (`mitre_technique_id`). The category,
 payload, HTTP fields and other metadata are not kept. Repeats of one signature from one
-source and protocol within `repeat_window_s` (3,600 s) are one match with a count. A source
+source on one connection within `repeat_window_s` (3,600 s) are one match with a count, and
+the match covers the time from its first alert to its last. A source
 gets at most `max_signatures_per_source` (50) new matches per call, and a call stores at
 most `max_rows_per_run` (2,000). An alert read twice is counted once.
 

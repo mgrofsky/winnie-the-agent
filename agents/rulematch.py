@@ -287,7 +287,7 @@ CREATE TABLE IF NOT EXISTS matches (
     format TEXT NOT NULL, kind TEXT NOT NULL, time TEXT NOT NULL, ts REAL NOT NULL,
     protocol TEXT NOT NULL, session TEXT NOT NULL, src_ip TEXT NOT NULL,
     src_net TEXT NOT NULL, added REAL NOT NULL, sha256 TEXT NOT NULL DEFAULT '',
-    seq INTEGER, count INTEGER NOT NULL DEFAULT 1
+    seq INTEGER, count INTEGER NOT NULL DEFAULT 1, last_ts REAL
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS suricata_seen (id TEXT PRIMARY KEY, ts REAL NOT NULL) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS suricata_seen_by_time ON suricata_seen (ts);
@@ -423,6 +423,8 @@ class MatchStore:
                 con.execute("ALTER TABLE matches ADD COLUMN seq INTEGER")
             if "count" not in columns:
                 con.execute("ALTER TABLE matches ADD COLUMN count INTEGER NOT NULL DEFAULT 1")
+            if "last_ts" not in columns:
+                con.execute("ALTER TABLE matches ADD COLUMN last_ts REAL")
             con.executescript(_SCHEMA_AFTER)
             con.execute(_SEQ_INDEX)
             con.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
@@ -473,8 +475,10 @@ class MatchStore:
         An alert whose id is already in ``suricata_seen`` is not counted again, so a line
         read twice (after a stop before the EVE cursor was saved) counts once. A new row
         gets the next insertion number, as ``add`` gives; a repeat of a stored row adds to
-        its ``count`` and keeps its number, so the match loop sees one match. Ids of alerts
-        older than ``seen_cutoff`` go. Returns (rows added, alerts counted)."""
+        its ``count`` and keeps its number, so the match loop sees one match, and moves the
+        row's ``last_ts`` to the latest alert counted, so the row covers the span of its
+        alerts. Ids of alerts older than ``seen_cutoff`` go. Returns (rows added, alerts
+        counted)."""
         if not alerts:
             return 0, 0
         with self._open() as con:
@@ -486,19 +490,24 @@ class MatchStore:
                                       "VALUES (?, ?)", (alert_id, _ts(m.time, now)))
                     if cur.rowcount != 1:
                         continue
+                    at = _ts(m.time, now)
                     if key in fresh:
                         fresh[key][1] += 1
+                        fresh[key][2] = max(fresh[key][2], at)
                     else:
-                        fresh[key] = [m, 1]
+                        fresh[key] = [m, 1, at]
                 found = con.execute("SELECT value FROM meta WHERE name = 'seq'").fetchone()
                 seq = int(found[0]) if found else 0
                 added = 0
-                for key, (m, n) in fresh.items():
-                    cur = con.execute("UPDATE matches SET count = MIN(count + ?, ?) WHERE key = ?",
-                                      (n, sigmamatch.COUNT_MAX, key))
+                for key, (m, n, last) in fresh.items():
+                    cur = con.execute(
+                        "UPDATE matches SET count = MIN(count + ?, ?), "
+                        "last_ts = MAX(COALESCE(last_ts, ts), ?) WHERE key = ?",
+                        (n, sigmamatch.COUNT_MAX, last, key))
                     if cur.rowcount:
                         continue
                     self._insert(con, [(key, dataclasses.replace(m, count=n))], now, seq)
+                    con.execute("UPDATE matches SET last_ts = ? WHERE key = ?", (last, key))
                     seq += 1
                     added += 1
                 con.execute("INSERT OR REPLACE INTO meta (name, value) VALUES ('seq', ?)",
@@ -511,7 +520,7 @@ class MatchStore:
             except BaseException:
                 con.execute("ROLLBACK")
                 raise
-        return added, sum(n for _m, n in fresh.values())
+        return added, sum(n for _m, n, _last in fresh.values())
 
     def add_file_scans(self, scans: list, set_digest: str, now: float, *,
                        partials: Iterable = (), sweep_after=_KEEP) -> int:
@@ -663,8 +672,8 @@ class MatchReader:
     def alerts_for(self, src_ip: str, protocol: str, start: Optional[datetime.datetime],
                    end: Optional[datetime.datetime]) -> list[dict]:
         """The stored Suricata alerts of a record, oldest first: those of its source address
-        (an IPv6 campaign's /64) whose time is within ``alert_slack_s`` of the span from
-        ``start`` to ``end``, and that were tied to the record's protocol or to none (an
+        (an IPv6 campaign's /64) whose alerts, from the first to the last counted, come
+        within ``alert_slack_s`` of the span from ``start`` to ``end``, and that were tied to the record's protocol or to none (an
         alert kept by source address only)."""
         if start is None:
             return []
@@ -683,8 +692,8 @@ class MatchReader:
         out = []
         for row in self._query(
                 f"SELECT {cols} FROM matches WHERE {where} AND format = ? "  # noqa: S608 - placeholders only
-                "AND (protocol = '' OR protocol = ?) AND ts >= ? AND ts <= ? "
-                "ORDER BY ts, key LIMIT ?",
+                "AND (protocol = '' OR protocol = ?) AND COALESCE(last_ts, ts) >= ? "
+                "AND ts <= ? ORDER BY ts, key LIMIT ?",
                 (*params, sigmamatch.SURICATA_FORMAT, protocol,
                  start.timestamp() - self.alert_slack_s, end.timestamp() + self.alert_slack_s,
                  MAX_LOOKUP_ROWS)):

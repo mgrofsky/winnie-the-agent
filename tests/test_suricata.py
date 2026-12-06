@@ -274,7 +274,7 @@ def test_an_ssh_session_and_an_ipv6_source(env):
     from agent_fakes import ssh_session
 
     v6 = "2001:db8:1::5"
-    _write(env.log, *ssh_session("session-a", IP, ["uname -a"]))
+    write_log(env.log, ssh_session("session-a", IP, ["uname -a"]))
     _write(env.log, trap_event("redis", "command", v6, "r6", minutes=0,
                                data={"input": "INFO"}))
     _write(env.eve, eve(minutes=0.1, dest_port=22, app_proto="ssh"),
@@ -476,6 +476,44 @@ def test_an_alert_with_no_record_is_kept_by_source_address_only(env):
                                data={"method": "GET", "path": "/"}))
     (record,) = env.records()
     assert [m.rule_id for m in record.rule_matches] == ["1:2000001"]
+
+
+def test_a_repeat_on_another_connection_is_a_match_of_its_own(env):
+    _write(env.log, _redis(task="r1", minutes=0), _redis(task="r2", minutes=30))
+    _write(env.eve, eve(minutes=0.1), eve(minutes=30.1))
+    env.run()
+    rows = env.rows()
+    assert sorted((r["session"], r.get("count", 1)) for r in rows) == [("r1", 1), ("r2", 1)]
+    reader = MatchReader(rulematch.store_path(env.state), alert_slack_s=env.alerts.slack_s)
+    at = T0 + datetime.timedelta(minutes=30)
+    assert [m["session"] for m in reader.alerts_for(IP, "redis", at, at)] == ["r2"]
+
+
+def test_a_row_of_repeats_covers_the_span_of_its_alerts(env):
+    # Kept by source address only: one row for the window, found by a record at either end.
+    _write(env.eve, eve(proto="UDP", minutes=0.1), eve(proto="UDP", minutes=30))
+    env.run()
+    (row,) = env.rows()
+    assert row["count"] == 2
+    reader = MatchReader(rulematch.store_path(env.state), alert_slack_s=env.alerts.slack_s)
+    for minutes, found in ((0, 1), (15, 1), (30, 1), (40, 0)):
+        at = T0 + datetime.timedelta(minutes=minutes)
+        assert len(reader.alerts_for(IP, "http", at, at)) == found, minutes
+
+
+def test_waiting_alerts_keep_to_the_row_bound(tmp_path):
+    env = Env(tmp_path, max_pending=2, max_rows_per_run=2)
+    _write(env.eve, *(eve(sid=100 + i, minutes=0.1) for i in range(10)))
+    out = env.run()
+    assert out["suricata"]["rows"] == 2 and out["suricata"]["waiting"] == 2
+    assert out["suricata"]["more_pending"] and len(env.rows()) == 2
+    # Later calls take the rest, never more than the bound in one call.
+    later = NOW + datetime.timedelta(seconds=env.alerts.record_wait_s + 1)
+    for i in range(8):
+        before = len(env.rows())
+        env.run(now=later + datetime.timedelta(seconds=i * (env.alerts.record_wait_s + 1)))
+        assert len(env.rows()) - before <= 2
+    assert len(env.rows()) == 10
 
 
 def test_an_alert_not_over_tcp_is_kept_by_address_only_at_once(env):
