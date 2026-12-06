@@ -1282,14 +1282,19 @@ class StixRules:
         self.stats: Counter = Counter()
         self.feed_counts: dict[str, int] = {}
         total = 0
+        regex_size = 0
         for src in self.sources:
             keep = []
             for item in src.indicators:
                 if total >= self.limits.max_indicators:
                     src.left_out[OVER_TOTAL_CAP] += 1
                     continue
+                if regex_size + item.regex_size > self.limits.max_regex_size:
+                    src.left_out[OVER_REGEX_BUDGET] += 1
+                    continue
                 keep.append(item)
                 total += 1
+                regex_size += item.regex_size
             src.indicators = keep
         self.route(None, frozenset())
 

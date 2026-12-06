@@ -156,6 +156,7 @@ def fetch(feed, settings, *, transport, resolver, previous=(), now: datetime.dat
 
     d = feed.feed
     base = feeds.check_url(d.url)
+    transport = transport if transport is not None else feeds.UrlTransport()
     try:
         check_collection_url(base)
     except ValueError as exc:

@@ -395,6 +395,12 @@ def test_the_regex_budget_and_the_indicator_caps():
     rules = StixRules([a, b], limits)
     assert rules.indicator_count == 4
     assert rules.source_status()[1]["left_out"] == {stixmatch.OVER_TOTAL_CAP: 2}
+    # The regular expression budget over all sources.
+    a = compiled(*[indicator(regex, i) for i in range(2)], source_id="a-stix")
+    b = compiled(*[indicator(regex, i) for i in range(2)], source_id="b-stix")
+    rules = StixRules([a, b], Limits(max_regex_size=one.regex_size * 3))
+    assert rules.indicator_count == 3
+    assert rules.source_status()[1]["left_out"] == {stixmatch.OVER_REGEX_BUDGET: 1}
 
 
 @pytest.mark.parametrize("pattern", [

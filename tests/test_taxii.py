@@ -102,6 +102,14 @@ def test_pages_are_followed_while_more_is_true_and_stored_as_one_source(tmp_path
     assert (info.kind, info.format) == ("stix", "taxii")
 
 
+def test_a_fetch_given_no_transport_uses_the_default_one(tmp_path, monkeypatch):
+    t = FakeTransport(page([ind(1)]))
+    monkeypatch.setattr(feeds, "UrlTransport", lambda: t)
+    out = fetch(settings(tmp_path), None)
+    assert out["feeds"]["rules-src"]["status"] == "fetched", out
+    assert len(t.calls) == 1
+
+
 def test_the_next_fetch_asks_only_for_what_was_added_and_merges_it(tmp_path):
     s = settings(tmp_path)
     fetch(s, FakeTransport(page([ind(1), ind(2)], added_last="2026-11-20T11:00:00.000Z")))
