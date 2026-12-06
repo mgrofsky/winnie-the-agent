@@ -746,6 +746,19 @@ SLOW_FILE = ("rule Slow_File { condition: for all i in (0..filesize) : "
              "(for all j in (0..filesize) : (uint8(i) != 256)) }\n")
 
 
+@pytest.fixture
+def timeout_clock(monkeypatch):
+    """The stage's clock counts one second per scan timeout and nothing else. The engine
+    counts a timeout in whole seconds from its own tick, so a one-second timeout can end
+    after any part of a second; a budget test must not depend on which."""
+    class Stage(yaramatch.FileStage):
+        def __init__(self, rules, *args, **kw):
+            base = time.monotonic()
+            super().__init__(rules, *args, clock=lambda: base + rules.stats["timeouts"], **kw)
+
+    monkeypatch.setattr(yaramatch, "FileStage", Stage)
+
+
 def _sources(*pairs, limits: Limits | None = None) -> YaraRules:
     limits = limits or Limits()
     return YaraRules([compiled(text, limits=limits, source_id=sid) for sid, text in pairs],
@@ -777,7 +790,7 @@ def test_a_source_that_keeps_timing_out_on_text_is_set_aside_for_the_run(tmp_pat
     assert "set aside after repeated timeouts: slow-src" in rulematch.status_text(status)
 
 
-def test_the_text_time_budget_stops_text_scanning_without_holding_lines(tmp_path):
+def test_the_text_time_budget_stops_text_scanning_without_holding_lines(tmp_path, timeout_clock):
     log, state, q = _stage(tmp_path)
     write_log(log, [_command("a" * 3000, task=f"t{i}", minutes=0.1 + i / 100)
                     for i in range(10)])
@@ -786,21 +799,19 @@ def test_the_text_time_budget_stops_text_scanning_without_holding_lines(tmp_path
     out = rulematch.run(_settings(q, yara=Limits(text_budget_s=1.5, source_timeouts=100)),
                         state, log, rules=_no_sigma(), yara_rules=rules, now=LATER)
     # Before, ten lines against three slow sources took thirty seconds. Now the first line
-    # spends the budget. The engine counts its timeout in whole seconds from its own tick,
-    # so the first scan may end early: two timeouts and the third source past the deadline,
-    # or all three on the first line.
+    # spends the budget (two timeouts: the third source is past the deadline).
     assert time.monotonic() - began < 30.0
-    assert rules.stats["timeouts"] in (2, 3)
+    assert rules.stats["timeouts"] == 2
     y = out["yara"]
-    assert y["text_budget_spent"] and y["texts_skipped"] in (9, 10)
+    assert y["text_budget_spent"] and y["texts_skipped"] == 10
     assert out["lines"] == 10 and not out["more_pending"]
     status = rulematch.status(_settings(q), state, log, rules=_no_sigma(), yara_rules=rules,
                               now=LATER)
-    assert status["yara_last_run"]["texts_skipped"] == y["texts_skipped"]
+    assert status["yara_last_run"]["texts_skipped"] == 10
     assert "(text time budget spent)" in rulematch.status_text(status)
 
 
-def test_the_file_time_budget_leaves_files_for_a_later_run(tmp_path):
+def test_the_file_time_budget_leaves_files_for_a_later_run(tmp_path, timeout_clock):
     log, state, q = _stage(tmp_path)
     shas = {put_capture(q, bytes([i]) * 200_000) for i in range(3)}
     write_log(log, [_command("ls")])
@@ -908,7 +919,7 @@ def _named_upload(sha: str, name: str, **kw) -> list[dict]:
     return events
 
 
-def test_a_first_line_whose_file_runs_past_the_budget_waits_and_keeps_what_finished(tmp_path):
+def test_a_first_line_whose_file_runs_past_the_budget_waits_and_keeps_what_finished(tmp_path, timeout_clock):
     log, state, q = _stage(tmp_path)
     sha = put_capture(q, MATCHING + b"\0" * 200_000)
     write_log(log, ftp_upload(ip=SRC, sha=sha))
@@ -932,7 +943,7 @@ def test_a_first_line_whose_file_runs_past_the_budget_waits_and_keeps_what_finis
         ("", "", "incomplete"), ("b-good", "Example_Dropper", "file")]
 
 
-def test_a_file_over_the_budget_every_run_ends_after_its_retries(tmp_path):
+def test_a_file_over_the_budget_every_run_ends_after_its_retries(tmp_path, timeout_clock):
     log, state, q = _stage(tmp_path)
     sha = put_capture(q, b"\0" * 200_000)
     write_log(log, ftp_upload(ip=SRC, sha=sha))
