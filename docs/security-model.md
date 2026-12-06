@@ -194,7 +194,9 @@ authentication only and are never rendered into a prompt.
 - **Tiers fixed in code.** Local actions change only this honeypot. Notify actions go only
   to connectors the operator enabled. Enforce actions (blocklist, detection publishing,
   tickets, block webhook) never run without `python -m agents approve <id>`, and only if
-  `[respond] queue_enforce = true`. Approvals expire. With `[respond]
+  `[respond] queue_enforce = true`. Approvals expire. Approving several items at once
+  (several ids, or `--all` with at least one filter, at most 200 per command) runs the
+  single-item approval for each, with every check it makes. With `[respond]
   track_before_enforce = true`, approving a blocklist entry only tracks it, and blocking
   takes a second decision by a person (`python -m agents enforce <address>` or the
   console's Enforce), which runs the approval checks again. Nothing triggers enforcement
@@ -677,7 +679,8 @@ loopback, and the bind guard is unchanged. What changes:
   rebinding. Every POST also needs an `Origin` exactly equal to `http://` plus that
   `Host` (so a page on another local port or under another loopback name cannot post),
   the session cookie, the `X-Winnie-CSRF` header, actions turned on, and a JSON object
-  body of at most 16 KiB.
+  body of at most 16 KiB (32 KiB for `POST /api/queue/bulk`, which lists up to 200 ids and
+  hashes).
 - A POST refused by any of those checks is answered before its body is read and the
   connection closed, so an unauthenticated client cannot hold a worker with a slow body.
   An accepted body must arrive within 10 seconds in total. At most 32 connections are
@@ -690,6 +693,11 @@ loopback, and the bind guard is unchanged. What changes:
 - Enforce takes one tracked entry exactly as listed, with a hash of the entry as the page
   showed it (address, status, times). An entry that changed, expired or was enforced since
   the page loaded gets a 409 and nothing changes.
+- A bulk queue decision (`POST /api/queue/bulk`) passes the same checks as a single one
+  and decides each item through the single-item path: its own `view_hash` against the file
+  on disk, the connector refusal, expiry and status under the queue lock. An item that
+  fails a check is refused on its own; the others are decided. The whole body is checked
+  before anything is decided, and more than 200 items is refused outright.
 
 **Displayed text is attacker-controlled.** Commands, usernames, passwords, HTTP requests
 and transcripts are all hostile input. The console renders them as text only, never as

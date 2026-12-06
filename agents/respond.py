@@ -931,8 +931,12 @@ def approve(aid: str, state_dir: os.PathLike | str, reports_dir: os.PathLike | s
             blocklist_file: Optional[os.PathLike | str] = None, blocklist_format: str = "plain",
             now: Optional[datetime.datetime] = None, blocklist_ttl_days: float = 30.0,
             expired_suppress_hours: float = 24.0, never_act_on: tuple[str, ...] = (),
-            track_before_enforce: bool = False, sensor: str = "") -> dict:
+            track_before_enforce: bool = False, sensor: str = "",
+            batch: Optional[dict] = None) -> dict:
     """Execute one queued enforce action after re-checking it. Returns the approval.
+
+    ``batch``, when given, names the bulk request this decision belongs to; it goes into the
+    audit record beside the approval and changes nothing else.
 
     With ``track_before_enforce``, ``export_blocklist`` and ``block_webhook`` add the source
     to the tracked list only and call nothing; an entry that is already enforced stays
@@ -1021,16 +1025,24 @@ def approve(aid: str, state_dir: os.PathLike | str, reports_dir: os.PathLike | s
     a["result"] = result
     _atomic_json(path, a)
     _atomic_json(reports_dir / "response" / f"{now.strftime('%Y%m%dT%H%M%SZ')}-{aid}.json",
-                 {"timestamp": _iso(now), "approval": a})
+                 _audit_record(now, a, batch))
     return a
+
+
+def _audit_record(now: datetime.datetime, a: dict, batch: Optional[dict]) -> dict:
+    record = {"timestamp": _iso(now), "approval": a}
+    if batch is not None:
+        record["batch"] = batch
+    return record
 
 
 def reject(aid: str, state_dir: os.PathLike | str, by: Optional[str] = None,
            now: Optional[datetime.datetime] = None, suppress_hours: float = 168,
-           reports_dir: Optional[os.PathLike | str] = None) -> dict:
+           reports_dir: Optional[os.PathLike | str] = None,
+           batch: Optional[dict] = None) -> dict:
     """Reject one queued action. The same (playbook, source, action) is not queued again
     for ``suppress_hours``. With ``reports_dir``, an audit record goes to its ``response``
-    directory, as for an approval."""
+    directory, as for an approval (with ``batch`` beside it when given)."""
     state_dir = Path(state_dir)
     now = now or _now()
     with _locked(state_dir):
@@ -1046,8 +1058,119 @@ def reject(aid: str, state_dir: os.PathLike | str, by: Optional[str] = None,
     if reports_dir is not None:
         _atomic_json(Path(reports_dir) / "response" /
                      f"{now.strftime('%Y%m%dT%H%M%SZ')}-{aid}.json",
-                     {"timestamp": _iso(now), "approval": a})
+                     _audit_record(now, a, batch))
     return a
+
+
+# ---- several decisions in one command ----------------------------------------------------
+
+BULK_MAX = 200
+
+
+class BulkError(ValueError):
+    """A bulk decision refused as a whole; nothing was decided."""
+
+
+def new_batch(size: int, via: str) -> dict:
+    """What the audit record of each decision in one bulk request carries."""
+    return {"id": "b-" + secrets.token_hex(6), "size": int(size), "via": via}
+
+
+def source_filter(value: str) -> str:
+    """``--source``: an address (its per-source key) or an IPv6 /64 key. Raises ValueError."""
+    text = str(value).strip()
+    try:
+        return ip_key(str(ipaddress.ip_address(text)))
+    except ValueError:
+        pass
+    net = ipaddress.ip_network(text, strict=True)
+    if net.version != 6 or net.prefixlen != 64:
+        raise ValueError("not an address or IPv6 /64")
+    return str(net)
+
+
+def select_pending(state_dir: os.PathLike | str, playbook: Optional[str] = None,
+                   action: Optional[str] = None, source: Optional[str] = None,
+                   now: Optional[datetime.datetime] = None) -> list[str]:
+    """Ids of the pending items that match every filter given, oldest first. A pure read
+    (``peek_queue``): an item past its expiry is not pending and is not selected."""
+    subject = source_filter(source) if source is not None else None
+    out = []
+    for a in peek_queue(state_dir, now):
+        if playbook is not None and a.get("playbook") != playbook:
+            continue
+        if action is not None and a.get("action") != action:
+            continue
+        if subject is not None and a.get("subject") != subject:
+            continue
+        if isinstance(a.get("id"), str):
+            out.append((str(a.get("created_at", "")), a["id"]))
+    return [aid for _, aid in sorted(out)]
+
+
+def bulk_decide(verb: str, ids: list[str], state_dir: os.PathLike | str, run,
+                dry_run: bool = False, now: Optional[datetime.datetime] = None) -> dict:
+    """Decide each id in order with ``run(aid)`` (the single-item ``approve`` or ``reject``),
+    so every check that applies to one item applies to each. Repeated ids are decided once.
+    One item failing never stops the rest. More than ``BULK_MAX`` ids raise ``BulkError``
+    and nothing is decided. ``dry_run`` reports what would be decided and writes nothing.
+
+    Returns ``{"items": [{id, action, target, ok, result}], "total", "ok", "failed"}``; an
+    item is ``ok`` when it ended ``done`` (approve) or ``rejected`` (reject)."""
+    unique = list(dict.fromkeys(ids))
+    if len(unique) > BULK_MAX:
+        raise BulkError(f"{len(unique)} items matched; at most {BULK_MAX} are decided in one "
+                        "command")
+    known = {a["id"]: a for a in peek_queue(state_dir, now, include_closed=True)
+             if isinstance(a.get("id"), str)}
+    rows = []
+    for aid in unique:
+        a = known.get(aid, {})
+        row = {"id": sanitize(aid, 32), "action": sanitize(a.get("action", "-"), 32),
+               "target": sanitize(a.get("subject", "-"), 64)}
+        if dry_run:
+            if not re.fullmatch(APPROVAL_ID_RE, aid or ""):
+                row.update(ok=False, result="bad approval id")
+            elif not a:
+                row.update(ok=False, result=f"no such approval {aid}")
+            elif a.get("status") != "pending":
+                row.update(ok=False, result=f"{aid} is {sanitize(a.get('status'), 16)}, "
+                                            "not pending")
+            else:
+                row.update(ok=True, result=f"would {verb}")
+            rows.append(row)
+            continue
+        try:
+            out = run(aid)
+        except ApprovalError as exc:
+            row.update(ok=False, result=sanitize(str(exc), 200))
+        except Exception as exc:  # noqa: BLE001 - one item never stops the rest
+            log.exception("bulk %s of %s failed", verb, row["id"])
+            row.update(ok=False, result=f"error: {type(exc).__name__}")
+        else:
+            status = str(out.get("status", ""))
+            result = out.get("result")
+            detail = f" ({sanitize(result.get('status', ''), 200)})" \
+                if isinstance(result, dict) and result.get("status") is not None else ""
+            row.update(action=sanitize(out.get("action", "-"), 32),
+                       target=sanitize(out.get("subject", "-"), 64),
+                       ok=status in ("done", "rejected"),
+                       result=sanitize(status, 16) + detail)
+        rows.append(row)
+    good = sum(1 for r in rows if r["ok"])
+    return {"items": rows, "total": len(rows), "ok": good, "failed": len(rows) - good}
+
+
+def bulk_text(verb: str, out: dict, dry_run: bool = False) -> str:
+    """One line per item (id, action, target, result) and a total."""
+    done = "approved" if verb == "approve" else "rejected"
+    lines = [f"{r['id']}  {r['action']}  {r['target']}  {r['result']}" for r in out["items"]]
+    if dry_run:
+        lines.append(f"dry run, nothing decided: {out['ok']} of {out['total']} would be {done}")
+    else:
+        lines.append(f"{out['total']} items: {out['ok']} {done}, {out['failed']} not {done} "
+                     "or failed")
+    return "\n".join(lines)
 
 
 # ---- per-source token registry ----------------------------------------------------------

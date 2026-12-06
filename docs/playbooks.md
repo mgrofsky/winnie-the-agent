@@ -290,12 +290,16 @@ python -m agents queue                 # pending approvals
 python -m agents queue --all           # include decided and expired ones
 python -m agents approve a-0123456789ab [--by alice]
 python -m agents reject  a-0123456789ab [--by alice]
+python -m agents reject  a-0123456789ab a-00000000002a   # several ids
+python -m agents approve --all --playbook noisy_brute_force --dry-run   # what would be approved
 python -m agents unblock 203.0.113.7   # or a network, e.g. 2001:db8:1:2::/64
 python -m agents enforce 198.51.100.7  # track before enforce only: block a tracked entry
 ```
 
 The operator console offers the same decisions when its actions are on, through the same
-functions and gates (see [operations.md](operations.md#operator-console)).
+functions and gates (see [operations.md](operations.md#operator-console)). Several items
+can be decided in one command or one console request, each through the same checks
+([Deciding several queue items](operations.md#deciding-several-queue-items)).
 
 - A queued item records the action, playbook, triggering record, subject (IPv4 address or
   IPv6 /64), parameters, a structured summary and an expiry (`approval_ttl_hours`,

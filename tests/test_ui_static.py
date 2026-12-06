@@ -41,6 +41,7 @@ API_LITERALS = {
     "/api/records/",
     "/api/queue",
     "/api/queue/",
+    "/api/queue/bulk",
     "/api/blocklist",
     "/api/blocklist/unblock",
     "/api/blocklist/enforce",

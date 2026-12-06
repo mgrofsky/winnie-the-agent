@@ -25,7 +25,7 @@ component even though it only listens on loopback (reached through an SSH or SSM
   ``serve`` prints at start). The token is compared first, so a correct one always signs
   in; only failures are throttled (globally).
 - POST: cookie, ``X-Winnie-CSRF``, ``[ui] actions`` on, JSON object body of at most 16 KiB
-  read within ``BODY_DEADLINE``. A POST refused before its body is read is answered at once
+  (32 KiB for a bulk queue decision, ``ROUTE_MAX_BODY``) read within ``BODY_DEADLINE``. A POST refused before its body is read is answered at once
   and the connection closed, so an unauthenticated client cannot hold a thread with a slow
   body. At most ``MAX_CONNECTIONS`` connections are served at once; the rest get a 503.
 - Responses: strict CSP and related headers on every response, JSON with ``<``, ``>``,
@@ -61,6 +61,8 @@ COOKIE_NAME = "winnie_ui"
 CSRF_HEADER = "X-Winnie-CSRF"
 MIN_TOKEN_LENGTH = 24
 MAX_BODY = 16384
+# Larger bodies some POST routes take: a bulk decision lists up to 200 ids and view hashes.
+ROUTE_MAX_BODY = {"/api/queue/bulk": 32768}
 MAX_QUERY_PARAMS = 32
 MAX_QUERY_VALUE = 512
 SOCKET_TIMEOUT = 15
@@ -543,7 +545,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 
     def _linger(self) -> None:
         """After answering a POST whose body was never read: half-close, then discard what
-        the client already sent for at most ``LINGER_SECONDS`` and ``MAX_BODY`` bytes.
+        the client already sent for at most ``LINGER_SECONDS`` and the largest body limit.
 
         The answer is already on the wire, so a client that never sends its body is not
         waited on for it. Closing with unread bytes queued makes the kernel send a reset,
@@ -554,7 +556,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self.wfile.flush()
             sock.shutdown(socket.SHUT_WR)
             deadline = time.monotonic() + LINGER_SECONDS
-            budget = MAX_BODY
+            budget = max(MAX_BODY, *ROUTE_MAX_BODY.values())
             while budget > 0:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
@@ -621,7 +623,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     return value
         return None
 
-    def _content_length(self) -> int:
+    def _content_length(self, limit: int = MAX_BODY) -> int:
         if self.headers.get_all("Transfer-Encoding"):
             raise _Reject(411, "content-length required")
         lengths = self.headers.get_all("Content-Length") or []
@@ -630,7 +632,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         if len(lengths) != 1 or not _LENGTH_RE.fullmatch(lengths[0].strip()):
             raise _Reject(400, "bad content-length")
         length = int(lengths[0])
-        if length > MAX_BODY:
+        if length > limit:
             raise _Reject(413, "body too large")
         return length
 
@@ -726,7 +728,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         if len(content_types) != 1 \
                 or content_types[0].split(";", 1)[0].strip().lower() != "application/json":
             raise _Reject(415, "content-type must be application/json")
-        length = self._content_length()
+        length = self._content_length(ROUTE_MAX_BODY.get(path, MAX_BODY))
         raw = self._read_body(length)
         if len(raw) != length:
             raise _Reject(400, "short body")
