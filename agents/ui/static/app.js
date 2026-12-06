@@ -48,8 +48,10 @@
   const COUNTRY_RE = /^[A-Z]{2}$/;
   const FRAMEWORK_RE = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}$/;
   const TECHNIQUE_RE = /^T\d{4}(\.\d{3})?$/;
-  // A behaviour, indicator, feed or technique id, or a Sigma rule's rule.<source>.<rule id>.
-  const SIGNAL_RE = /^(?:[a-z0-9][a-z0-9_.-]{1,63}|rule\.[a-z0-9][a-z0-9_-]{0,47}\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
+  // A behaviour, indicator, feed or technique id, or a rule's rule.<source>.<rule id> (a
+  // Sigma rule's UUID, a YARA rule's name or a STIX indicator's id), as agents/ui/api.py's
+  // RULE_SIGNAL_PATTERN.
+  const SIGNAL_RE = /^(?:[a-z0-9][a-z0-9_.-]{1,63}|rule\.[a-z0-9][a-z0-9_-]{0,47}\.(?:(?:indicator--)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[A-Za-z_][A-Za-z0-9_]{0,127}))$/;
   // What a record is (agents/identity.py), strongest first, with the words the console uses.
   const IDENTITIES = [["chain", "Multi-stage chain"], ["probe", "Single-GET prober"],
     ["behaviour", "Behaviour"], ["framework", "Framework-like"], ["tool", "Tool"],

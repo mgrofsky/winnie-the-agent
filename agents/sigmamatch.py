@@ -95,7 +95,14 @@ RULE_ID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-
 # A YARA rule's id is its name (``agents.yaramatch``).
 YARA_FORMAT = "yara"
 YARA_RULE_ID_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}")
-FORMATS = (FORMAT, YARA_FORMAT)
+# A STIX indicator's id (``agents.stixmatch``).
+STIX_FORMAT = "stix"
+STIX_RULE_ID_RE = re.compile(r"indicator--[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-"
+                             r"[0-9a-f]{12}")
+FORMATS = (FORMAT, YARA_FORMAT, STIX_FORMAT)
+# A STIX kill chain phase as a match keeps it: ``<kill chain name>:<phase name>``.
+PHASE_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}:[a-z0-9][a-z0-9._-]{0,63}")
+PHASES_MAX = 8
 SHA256_RE = re.compile(r"[0-9a-f]{64}")
 TECHNIQUE_RE = re.compile(r"T\d{4}(\.\d{3})?")
 PROTOCOL_RE = re.compile(r"[a-z0-9]{1,16}")
@@ -462,14 +469,20 @@ class RuleMatch:
     # The captured file a YARA rule matched (kind "file", or "incomplete" for a file whose
     # scan did not finish); empty otherwise.
     sha256: str = ""
+    # A STIX indicator's kill chain phases; empty for every other format.
+    phases: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         incomplete = self.kind == "incomplete"
         if incomplete and (self.source_id or self.rule_id or self.title != INCOMPLETE_TITLE
-                           or self.author or self.level or self.techniques):
+                           or self.author or self.level or self.techniques or self.phases):
             raise ValueError("rule match does not validate")
         yara = self.format == YARA_FORMAT
-        rule_re = YARA_RULE_ID_RE if yara else RULE_ID_RE
+        rule_re = rule_id_re(self.format)
+        if self.phases and (self.format != STIX_FORMAT or len(self.phases) > PHASES_MAX
+                            or not all(isinstance(p, str) and PHASE_RE.fullmatch(p)
+                                       for p in self.phases)):
+            raise ValueError("rule match does not validate")
         if (self.kind == "file") != (yara and bool(self.sha256) and not incomplete) or \
                 (self.sha256 and not (yara and SHA256_RE.fullmatch(self.sha256))) or \
                 (yara and self.kind == "correlation"):
@@ -496,7 +509,15 @@ class RuleMatch:
                "session": self.session, "src_ip": self.src_ip}
         if self.sha256:
             out["sha256"] = self.sha256
+        if self.phases:
+            out["phases"] = list(self.phases)
         return out
+
+
+def rule_id_re(fmt: str) -> re.Pattern:
+    """The pattern a rule id of format ``fmt`` must match: a Sigma rule's UUID, a YARA rule's
+    name, a STIX indicator's id."""
+    return {YARA_FORMAT: YARA_RULE_ID_RE, STIX_FORMAT: STIX_RULE_ID_RE}.get(fmt, RULE_ID_RE)
 
 
 def _is_address(value: str) -> bool:
@@ -518,7 +539,7 @@ def incomplete_match(data: dict, fmt: str = FORMAT, sha256: str = "") -> Optiona
 
 
 def _match(meta: RuleMeta, data: dict, kind: str = "event", fmt: str = FORMAT,
-           sha256: str = "") -> Optional[RuleMatch]:
+           sha256: str = "", phases: tuple = ()) -> Optional[RuleMatch]:
     try:
         src = data.get("src_ip", "")
         return RuleMatch(source_id=meta.source_id, rule_id=meta.rule_id, title=meta.title,
@@ -527,16 +548,16 @@ def _match(meta: RuleMeta, data: dict, kind: str = "event", fmt: str = FORMAT,
                          protocol=data.get("protocol", ""),
                          session=clean_label(data.get("session", ""), SESSION_MAX),
                          src_ip=src if isinstance(src, str) and _is_address(src) else "",
-                         sha256=sha256)
+                         sha256=sha256, phases=tuple(phases))
     except (ValueError, TypeError):
         return None
 
 
 def make_match(meta: RuleMeta, data: dict, *, kind: str, fmt: str,
-               sha256: str = "") -> Optional[RuleMatch]:
+               sha256: str = "", phases: tuple = ()) -> Optional[RuleMatch]:
     """A match of ``meta``'s rule on ``data`` (the fields ``event_data`` keeps), or None when
     it does not validate."""
-    return _match(meta, data, kind=kind, fmt=fmt, sha256=sha256)
+    return _match(meta, data, kind=kind, fmt=fmt, sha256=sha256, phases=phases)
 
 
 # ---- events ----------------------------------------------------------------------------------
