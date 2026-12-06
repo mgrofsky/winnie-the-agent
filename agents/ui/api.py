@@ -212,9 +212,11 @@ RECORD_FILE_RE = re.compile(r"[^.].*\.json")   # what triage.load_records globs 
 VIEW_HASH_RE = re.compile(r"[0-9a-f]{64}")
 FRAMEWORK_RE = re.compile(FRAMEWORK_PATTERN)
 TECHNIQUE_ID_RE = re.compile(TECHNIQUE_RE)
-# A behaviour, indicator, feed or technique id, or a rule's ``rule.<source id>.<rule id>``.
+# A behaviour, indicator, feed or technique id, or a rule's ``rule.<source id>.<rule id>``
+# (a Sigma rule's UUID or a YARA rule's name).
 RULE_SIGNAL_PATTERN = (r"^(?:rule\.[a-z0-9][a-z0-9_-]{0,47}\."
-                       r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+                       r"(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+                       r"|[A-Za-z_][A-Za-z0-9_]{0,127})"
                        r"|rule\.incomplete)$")
 SIGNAL_RE = re.compile(f"(?:{SIGNAL_ID_PATTERN})|(?:{RULE_SIGNAL_PATTERN})")
 # Signals on the Records list: technique ids on one item, and the facet entries served.
@@ -630,8 +632,9 @@ RULE_INCOMPLETE_SIGNAL = "rule.incomplete"
 
 
 def rule_signal_id(source_id: str, rule_id: str) -> str:
-    """The Signals id of a Sigma rule's matches: ``rule.<source id>.<rule id>``; for
-    events whose matching did not finish (no source or rule), ``rule.incomplete``."""
+    """The Signals id of a Sigma or YARA rule's matches: ``rule.<source id>.<rule id>``;
+    for events or files whose matching did not finish (no source or rule),
+    ``rule.incomplete``."""
     if not source_id and not rule_id:
         return RULE_INCOMPLETE_SIGNAL
     return f"{RULE_SIGNAL_PREFIX}{source_id}.{rule_id}"

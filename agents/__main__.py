@@ -35,9 +35,10 @@ shows the answers kept (``agents.bazaar``, ``[connector.malwarebazaar]``). ``shi
 ``run-all`` run the lookup when it is enabled.
 
 ``rules match`` matches the new event log lines against the Sigma rules of the rule sources
-that are on and stores the matches; ``rules status`` shows each source's rules loaded, left
-out and not applicable, its matches in the last day and the cursor lag (``agents.rulematch``,
-``[rules]``, off by default). ``run-all`` runs the match before triage when it is enabled,
+that are on, scans the captured files in the quarantine with their YARA rules
+(``agents.yaramatch``), and stores the matches; ``rules status`` shows each source's rules
+loaded, left out and not applicable, its matches in the last day, the files scanned and the
+cursor lag (``agents.rulematch``, ``[rules]``, off by default). ``run-all`` runs the match before triage when it is enabled,
 and triage puts the stored matches on each record.
 
 ``enforce <address>`` moves one tracked blocklist entry to enforced (``[respond]
@@ -677,9 +678,10 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
         return results
 
     def _rules_settings():
-        from agents import rulematch
+        from agents import otx, rulematch
 
-        return rulematch.RulesSettings.from_config(cp, state, detections)
+        return rulematch.RulesSettings.from_config(
+            cp, state, detections, quarantine_dir=otx.quarantine_dir(cp, base, args.data_dir))
     if args.command == "playbooks":
         from agents.playbooks import load_playbooks, tier_of
 
