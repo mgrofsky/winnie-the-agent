@@ -2571,10 +2571,9 @@ class Api:
 
     def _decide(self, aid: str, verb: str, body: dict,
                 settings: Optional[RespondSettings] = None,
-                by_id: Optional[dict[str, TriageRecord]] = None,
                 batch: Optional[dict] = None) -> tuple[int, object]:
-        """Decide one approval. A bulk request passes the settings and record set it read
-        once, and its ``batch`` for the audit record; every check is the same."""
+        """Decide one approval. A bulk request passes the settings it read once and its
+        ``batch`` for the audit record; every check is the same."""
         if not APPROVAL_RE.fullmatch(aid):
             return NOT_FOUND
         path = self.paths.state / "approvals" / f"{aid}.json"
@@ -2587,8 +2586,7 @@ class Api:
             settings = self._decision_settings()
         if settings is None:
             return BAD_SETTINGS
-        current = self.view_of(aid) if by_id is None else \
-            self._view(_Approval(aid, _read_json(path, {})), by_id)
+        current = self.view_of(aid)
         if current.reason is not None:
             # Approve and reject alike: reject also acts on the raw subject, playbook and
             # action (its suppression key), so it could be misdirected the same way.
@@ -2648,14 +2646,10 @@ class Api:
         if settings is None:
             return BAD_SETTINGS
         batch = new_batch(len(wanted), "console")
-        # Read fresh once, as view_of does per single decision.
-        self._records.invalidate()
-        by_id = self._records.get().by_id
         results, counts = [], {"decided": 0, "failed": 0, "refused": 0}
         for aid, given in wanted.items():
             try:
-                status, out = self._decide(aid, verb, {"view_hash": given}, settings, by_id,
-                                           batch)
+                status, out = self._decide(aid, verb, {"view_hash": given}, settings, batch)
             except Exception:  # noqa: BLE001 - one item never stops the rest
                 log.exception("bulk decision failed")
                 self._queue.invalidate()
