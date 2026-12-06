@@ -737,7 +737,7 @@ stale_hours = 48
 #yara_file_retries = 2
 # STIX indicators (rule sources of kind stix: STIX 2.1 bundles) are matched against each
 # event's source address, ports, protocols, HTTP request, login, captured file and command.
-# An indicator that is one equality on an address, a SHA-256, a domain name or a URL is
+# An indicator that is one equality on a single address, a SHA-256, a domain name or a URL is
 # written to the feed store under its source's id, and triage lists addresses and hashes
 # there in feed_matches; every other indicator is evaluated here. An indicator naming
 # anything else the sensor does not see is not applicable (counted). No pattern or matched
@@ -748,6 +748,9 @@ stale_hours = 48
 #stix_max_objects = 50000
 #stix_max_indicators_per_source = 20000
 #stix_max_indicators = 50000
+# Seconds to compile one source (every pattern parsed, kept or refused, counts toward
+# stix_max_indicators_per_source); past it the source is loaded only in part (rules status).
+#stix_compile_time_s = 30
 # One pattern: characters, bracket depth, observations and comparisons, values in one IN
 # set, REPEATS count, and characters of one LIKE or MATCHES pattern (run on RE2). Over one,
 # the indicator is left out and counted.
@@ -755,7 +758,7 @@ stale_hours = 48
 #stix_max_pattern_depth = 16
 #stix_max_pattern_nodes = 200
 #stix_max_set_size = 256
-#stix_max_repeats = 100
+#stix_max_repeats = 32
 #stix_max_regex_length = 1024
 # Compiled LIKE and MATCHES size (RE2 program instructions) per source and in all.
 #stix_max_regex_size_per_source = 2000000
@@ -777,6 +780,9 @@ stale_hours = 48
 # are evaluated here.
 #stix_feed_store = true
 #stix_feed_horizon_s = 7200
+# A rewrite of a source's feed store row that only an indicator's valid_from calls for
+# waits at least this many seconds after the last; until then that indicator is evaluated.
+#stix_feed_min_rewrite_s = 600
 
 # Where source addresses are: country, region, city and network owner (AS number), shown in
 # the console and the digest and stored on each triage record. Read from MaxMind-format

@@ -23,7 +23,7 @@ from a provider and are treated as hostile input:
   ``FOLLOWEDBY``; the qualifiers ``WITHIN``, ``REPEATS`` and ``START``/``STOP``. ``LIKE`` and
   ``MATCHES`` run on RE2 (linear time, ``MATCHES`` searches anywhere in the value); a
   pattern RE2 refuses leaves its indicator out.
-- Simple indicators (one ``=`` on an address, a SHA-256, a domain name or a URL, with no
+- Simple indicators (one ``=`` on a single address, a SHA-256, a domain name or a URL, with no
   qualifier) are written to the feed store under the source's id (``sync_feed_store``), so
   triage's ``feed_matches`` finds the addresses and hashes, the kinds it looks up. Domain
   names and URLs written there are evaluated here too; so is every other indicator.
@@ -55,6 +55,7 @@ import json
 import logging
 import math
 import re
+import sqlite3
 import time
 from collections import Counter
 from dataclasses import dataclass, field
@@ -92,11 +93,12 @@ OVER_REGEX_BUDGET = "over the regular expression budget"
 BAD_ADDRESS = "address literal not valid"
 OVER_SOURCE_CAP = "over the source's indicator cap"
 OVER_TOTAL_CAP = "over the indicator cap"
+OVER_COMPILE_TIME = "over the source's compile time"
 REASONS = (FILE_TOO_LARGE, NOT_UTF8, NOT_JSON, JSON_TOO_DEEP, NOT_A_BUNDLE, TOO_MANY_OBJECTS,
            INVALID_INDICATOR, NOT_STIX_PATTERN, PATTERN_TOO_LONG, PATTERN_TOO_DEEP,
            PATTERN_TOO_BIG, PATTERN_INVALID, SET_TOO_LONG, REPEATS_TOO_MANY, WINDOW_TOO_LONG,
            LITERAL_UNSUPPORTED, REGEX_TOO_LONG, REGEX_REFUSED, OVER_REGEX_BUDGET, BAD_ADDRESS,
-           OVER_SOURCE_CAP, OVER_TOTAL_CAP)
+           OVER_SOURCE_CAP, OVER_TOTAL_CAP, OVER_COMPILE_TIME)
 
 INDICATOR_ID_RE = sigmamatch.STIX_RULE_ID_RE
 _OBJECT_ID_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,62}--[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-"
@@ -117,13 +119,18 @@ class Limits:
     max_file_bytes: int = 8 * 1024 * 1024
     max_json_depth: int = 32
     max_objects: int = 50_000                  # objects in one file
+    # Indicators compiled per source (kept or refused) and indicators loaded in all.
     max_indicators_per_source: int = 20_000
     max_indicators: int = 50_000
+    # Seconds to compile one source; past it the indicators compiled so far are used and the
+    # source is reported as loaded only in part.
+    compile_time_s: float = 30.0
     max_pattern_length: int = 4_096
     max_pattern_depth: int = 16               # nested brackets and parentheses
     max_pattern_nodes: int = 200              # observations and comparisons
     max_set_size: int = 256                   # values in one IN set
-    max_repeats: int = 100
+    # A REPEATS count; never above MAX_BINDINGS or max_events, which no larger count could meet.
+    max_repeats: int = 32
     max_regex_length: int = 1_024             # one LIKE or MATCHES pattern
     # RE2 program instructions of the LIKE and MATCHES patterns, per source and in all.
     max_regex_size_per_source: int = 2_000_000
@@ -143,6 +150,10 @@ class Limits:
     # left; nearer their end they are evaluated here, so none matches after valid_until.
     feed_store: bool = True
     feed_horizon_s: int = 7_200
+    # A source's feed store row is rewritten for the passing of time (a valid_from arriving,
+    # a valid_until near) at most this often; meanwhile the indicators not in it are
+    # evaluated here. A change of the source's content rewrites it at once.
+    feed_min_rewrite_s: int = 600
 
 
 class _Refused(Exception):
@@ -199,8 +210,8 @@ def observation(data: dict) -> dict:
         except ValueError:
             ip = None
         if ip is not None:
-            obs["ipv6-addr" if ip.version == 6 else "ipv4-addr"] = {"value": src}
-            nt["src_ref"] = {"value": src}
+            obs["ipv6-addr" if ip.version == 6 else "ipv4-addr"] = {"value": str(ip)}
+            nt["src_ref"] = {"value": str(ip)}
     for name in ("src_port", "dst_port"):
         if isinstance(data.get(name), int):
             nt[name] = data[name]
@@ -232,7 +243,7 @@ def observation(data: dict) -> dict:
     if isinstance(data.get("file_size"), int):
         file["size"] = data["file_size"]
     if data.get("file_sha256"):
-        file["hashes"] = {"sha-256": data["file_sha256"]}
+        file["hashes"] = {"sha-256": str(data["file_sha256"]).lower()}
     if file:
         obs["file"] = file
     if data.get("command"):
@@ -496,7 +507,10 @@ class _Builder:
         if isinstance(ctx, P.ObservationExpressionRepeatedContext):
             self._count()
             n = int(ctx.repeatedQualifier().IntPosLiteral().getText())
-            if not 1 <= n <= self.limits.max_repeats:
+            # More repeats than the ways kept per node, or the events kept per address,
+            # could never be met.
+            if not 1 <= n <= min(self.limits.max_repeats, MAX_BINDINGS,
+                                 self.limits.max_events):
                 raise _Refused(REPEATS_TOO_MANY)
             return _Qual("repeats", self.observations(ctx.observationExpression()), n)
         if isinstance(ctx, P.ObservationExpressionStartStopContext):
@@ -540,7 +554,7 @@ class _Builder:
                 always[0] = True
             return _Test(otype, steps, "exists", None, neg)
         if isinstance(ctx, P.PropTestEqualContext):
-            value = _literal(ctx.primitiveLiteral())
+            value = _equality_literal(otype, steps, _literal(ctx.primitiveLiteral()))
             # "a != b" is "a NOT = b".
             return _Test(otype, steps, "=", value, neg != (ctx.NEQ() is not None))
         if isinstance(ctx, P.PropTestOrderContext):
@@ -551,7 +565,9 @@ class _Builder:
             items = ctx.setLiteral().primitiveLiteral()
             if len(items) > self.limits.max_set_size:
                 raise _Refused(SET_TOO_LONG)
-            return _Test(otype, steps, "in", tuple(_literal(i) for i in items), neg)
+            return _Test(otype, steps, "in",
+                         tuple(_equality_literal(otype, steps, _literal(i)) for i in items),
+                         neg)
         if isinstance(ctx, P.PropTestLikeContext):
             text = _string(ctx.StringLiteral().getText())
             return _Test(otype, steps, "like", self.regex(_like_regex(text), len(text)), neg)
@@ -639,6 +655,36 @@ def _literal(ctx):
     raise _Refused(LITERAL_UNSUPPORTED)
 
 
+_ADDRESS_PATHS = {("ipv4-addr", ("value",)), ("ipv6-addr", ("value",)),
+                  ("network-traffic", ("src_ref", "value"))}
+
+
+def canonical_address(value: object) -> object:
+    """A single address (also written as a /32 or /128) in its canonical text; anything
+    else, a wider network included, unchanged."""
+    if not isinstance(value, str):
+        return value
+    try:
+        net = ipaddress.ip_network(value.strip(), strict=True)
+    except ValueError:
+        return value
+    return str(net.network_address) if net.prefixlen == net.max_prefixlen else value
+
+
+def _equality_literal(otype: str, steps: tuple, value: object) -> object:
+    """An ``=`` or ``IN`` literal as the observation holds its kind: a hash in lower case
+    (hashes compare without regard to case), an address in canonical text. A network
+    literal stays as written: ``=`` compares the value, so it never equals one address
+    (``ISSUBSET`` asks for containment)."""
+    if not isinstance(value, str):
+        return value
+    if otype == "file" and len(steps) == 2 and steps[0] == "hashes":
+        return value.lower()
+    if (otype, steps) in _ADDRESS_PATHS:
+        return canonical_address(value)
+    return value
+
+
 def _like_regex(text: str) -> str:
     """A ``LIKE`` pattern as a regular expression: ``%`` any run, ``_`` one character."""
     out = []
@@ -704,6 +750,12 @@ def _simple_entry(root) -> Optional[tuple[str, str]]:
     if kind is None:
         return None
     if kind == "address":
+        # Only an equality on one address: "=" on a network compares the value, which
+        # never equals a single address, and the feed store would match the whole range.
+        try:
+            ipaddress.ip_address(t.value)
+        except ValueError:
+            return None
         nets, _reason = feedparse.normalize_address(t.value)
         if len(nets) != 1:
             return None
@@ -867,6 +919,8 @@ class CompiledSource:
     files: int = 0
     regex_size: int = 0
     key: tuple = ()
+    compiled: int = 0             # patterns compiled, kept or refused
+    partial: bool = False         # compile time ran out: loaded only in part
 
     @property
     def loaded(self) -> int:
@@ -874,9 +928,14 @@ class CompiledSource:
 
 
 def compile_source(source_id: str, files: Iterable[tuple[str, bytes]], limits: Limits,
-                   now: Optional[datetime.datetime] = None) -> CompiledSource:
-    """One source's bundle files as indicators. Never raises for content."""
+                   now: Optional[datetime.datetime] = None, *,
+                   clock=time.monotonic) -> CompiledSource:
+    """One source's bundle files as indicators. Never raises for content. At most
+    ``max_indicators_per_source`` patterns are compiled, kept or refused; past
+    ``compile_time_s`` (checked between indicators) the rest are left out and the source is
+    marked ``partial``."""
     now_ts = (now or datetime.datetime.now(UTC)).timestamp()
+    deadline = clock() + limits.compile_time_s
     out = CompiledSource(source_id)
     objects: list = []
     for _name, data in files:
@@ -914,8 +973,15 @@ def compile_source(source_id: str, files: Iterable[tuple[str, bytes]], limits: L
                 latest[oid] = obj
     compiler: Optional[_Compiler] = None
     for oid, ind in latest.items():
-        if len(out.indicators) >= limits.max_indicators_per_source:
+        if out.partial:
+            out.left_out[OVER_COMPILE_TIME] += 1
+            continue
+        if out.compiled >= limits.max_indicators_per_source:
             out.left_out[OVER_SOURCE_CAP] += 1
+            continue
+        if clock() > deadline:
+            out.partial = True
+            out.left_out[OVER_COMPILE_TIME] += 1
             continue
         if ind.get("revoked") is True:
             out.revoked += 1
@@ -950,6 +1016,7 @@ def compile_source(source_id: str, files: Iterable[tuple[str, bytes]], limits: L
                                  phases=_phases(ind.get("kill_chain_phases"))) is None:
             out.left_out[INVALID_INDICATOR] += 1
             continue
+        out.compiled += 1
         try:
             if compiler is None:
                 compiler = _Compiler(limits)
@@ -1064,10 +1131,17 @@ class StixState:
         self.sources[src] = found          # now the address seen last
         return found
 
-    def add(self, src: str, ts: float, digest: str, hits: dict[str, list[int]]) -> int:
+    def add(self, src: str, ts: float, digest: str,
+            hits: dict[str, list[int]]) -> Optional[int]:
         """Record one event's leaf hits (indicator key -> leaf indices) for the address;
-        returns the event's observation number. A line read again adds nothing."""
+        returns the event's observation number. A line read again adds nothing, and a line
+        whose observations a match already took returns None (a replay after a stop makes
+        no new match). One event records at most ``max_events`` rows (the rest are counted
+        ``rows_cut``); past ``max_events`` rows per address the oldest go."""
         entry = self.entry(src)
+        if digest in entry.get("c", ()):
+            self.stats["replayed"] += 1
+            return None
         cutoff = ts - self.limits.max_window_s
         for key in list(entry["h"]):
             kept = [h for h in entry["h"][key] if h[1] >= cutoff]
@@ -1075,27 +1149,39 @@ class StixState:
                 entry["h"][key] = kept
             else:
                 del entry["h"][key]
+        pairs = [(key, leaf) for key, leaves in hits.items() for leaf in leaves]
+        if len(pairs) > self.limits.max_events:
+            self.stats["rows_cut"] += len(pairs) - self.limits.max_events
+            pairs = pairs[:self.limits.max_events]
         oid = None
-        for key, leaves in hits.items():
+        seen: dict[str, set] = {}
+        for key, leaf in pairs:
             rows = entry["h"].setdefault(key, [])
-            for leaf in leaves:
-                again = next((h for h in rows if h[3] == digest and h[2] == leaf), None)
-                if again is not None:
-                    oid = again[0]
-                    self.stats["repeated"] += 1
-                    continue
-                if oid is None:
-                    oid = entry["n"]
-                    entry["n"] += 1
-                rows.append([oid, ts, leaf, digest])
+            if key not in seen:
+                seen[key] = {(h[3], h[2]): h[0] for h in rows}
+            again = seen[key].get((digest, leaf))
+            if again is not None:
+                oid = again
+                self.stats["repeated"] += 1
+                continue
+            if oid is None:
+                oid = entry["n"]
+                entry["n"] += 1
+            rows.append([oid, ts, leaf, digest])
+            seen[key][(digest, leaf)] = oid
         total = sum(len(v) for v in entry["h"].values())
-        while total > self.limits.max_events:
-            key = min(entry["h"], key=lambda k: entry["h"][k][0][1])
-            entry["h"][key].pop(0)
-            if not entry["h"][key]:
-                del entry["h"][key]
-            total -= 1
-            self.stats["events_evicted"] += 1
+        if total > self.limits.max_events:
+            # One sort, oldest first; the excess goes.
+            every = sorted((row for rows in entry["h"].values() for row in rows),
+                           key=lambda r: (r[1], r[0]))
+            gone = {id(r) for r in every[:total - self.limits.max_events]}
+            for key in list(entry["h"]):
+                kept = [r for r in entry["h"][key] if id(r) not in gone]
+                if kept:
+                    entry["h"][key] = kept
+                else:
+                    del entry["h"][key]
+            self.stats["events_evicted"] += len(gone)
         return entry["n"] - 1 if oid is None else oid
 
     def hits(self, src: str, key: str) -> dict:
@@ -1105,10 +1191,25 @@ class StixState:
             out.setdefault(leaf, []).append((oid, ts))
         return out
 
-    def consume(self, src: str, key: str) -> None:
-        """A match takes the observations it was made of: the indicator starts over for the
-        address."""
-        self.sources.get(src, {}).get("h", {}).pop(key, None)
+    def consume(self, src: str, key: str, used: Iterable[int]) -> None:
+        """A match takes the observations it was made of (``used``), and only those; their
+        line digests are remembered (at most ``max_events``) so a replay does not add them again."""
+        entry = self.sources.get(src)
+        if entry is None or key not in entry["h"]:
+            return
+        used = set(used)
+        kept, taken = [], []
+        for row in entry["h"][key]:
+            (taken if row[0] in used else kept).append(row)
+        if kept:
+            entry["h"][key] = kept
+        else:
+            del entry["h"][key]
+        done = entry.setdefault("c", [])
+        for row in taken:
+            if row[3] not in done:
+                done.append(row[3])
+        del done[:-self.limits.max_events]
 
     def to_dict(self) -> dict:
         return {"version": STATE_VERSION, "sources": self.sources}
@@ -1151,7 +1252,13 @@ class StixState:
                         count += len(kept[key])
                 if count > limits.max_events:
                     raise ValueError
+                done = entry.get("c", [])
+                if not (isinstance(done, list) and all(
+                        isinstance(d, str) and _DIGEST_RE.fullmatch(d) for d in done)):
+                    raise ValueError
                 state.sources[src] = {"n": entry["n"], "h": kept}
+                if done:
+                    state.sources[src]["c"] = done[-limits.max_events:]
         except (ValueError, TypeError, KeyError, AttributeError):
             state.sources = {}
             state.note = "the STIX pattern state is malformed; starting empty"
@@ -1309,11 +1416,16 @@ class StixRules:
             src, pts = point
             oid = state.add(src, pts, line[:16], temporal)
             for item, _leaves in hit_leaves.values():
-                if item.single or item.key not in temporal:
+                if oid is None or item.single or item.key not in temporal:
+                    continue
+                if deadline is not None and clock() > deadline:
+                    complete = False
+                    self.stats["indicators_skipped"] += 1
                     continue
                 found = _bindings(item.root, state.hits(src, item.key))
-                if any(oid in b[0] for b in found):
-                    state.consume(src, item.key)
+                used = next((b[0] for b in found if oid in b[0]), None)
+                if used is not None:
+                    state.consume(src, item.key, used)
                     m = sigmamatch.make_match(item.meta, data, kind="correlation",
                                               fmt=FORMAT, phases=item.phases)
                     if m is not None:
@@ -1331,7 +1443,7 @@ class StixRules:
                  "feed_store": self.feed_counts.get(s.source_id, 0),
                  "evaluated": evaluated.get(s.source_id, 0),
                  "not_applicable": s.not_applicable, "revoked": s.revoked,
-                 "expired": s.expired, "files": s.files,
+                 "expired": s.expired, "files": s.files, "partial": s.partial,
                  "left_out": dict(sorted(s.left_out.items()))} for s in self.sources]
 
     def feed_entries(self, source_id: str) -> list:
@@ -1439,7 +1551,7 @@ def _copy(src: CompiledSource) -> CompiledSource:
                           indicators=list(src.indicators), left_out=Counter(src.left_out),
                           not_applicable=src.not_applicable, revoked=src.revoked,
                           expired=src.expired, files=src.files, regex_size=src.regex_size,
-                          key=src.key)
+                          key=src.key, compiled=src.compiled, partial=src.partial)
 
 
 # ---- simple indicators in the feed store ------------------------------------------------------
@@ -1477,8 +1589,12 @@ def sync_feed_store(rules: StixRules, feeds_settings, state_dir,
     indicator's ``valid_from`` arrives; the row expires at that ``valid_until`` or at the
     source's own expiry, whichever is sooner, so no feed store entry outlives its
     indicator. ``<state dir>/stix_feed_state.json`` (mode 0600) keeps when each row was
-    written. A failed write leaves that source's simple indicators to evaluation. Returns
-    counts: ``written`` (rows written now) and ``failed``."""
+    written. A rewrite that only an indicator's ``valid_from`` calls for waits at least
+    ``feed_min_rewrite_s`` after the last one; until then that indicator is evaluated.
+    With ``feed_store`` off, or for a source no longer loaded, the rows this function wrote
+    (kind ``stix``) are removed. A failed write leaves that source's simple indicators to
+    evaluation. Returns counts: ``written`` (rows written now), ``removed`` and
+    ``failed``."""
     from agents import feeds, feedstore, rulematch
 
     path = Path(state_dir) / FEED_STATE_FILE
@@ -1486,17 +1602,46 @@ def sync_feed_store(rules: StixRules, feeds_settings, state_dir,
     old = raw.get("sources", {}) if isinstance(raw, dict) else {}
     old = old if isinstance(old, dict) else {}
     horizon = float(rules.limits.feed_horizon_s)
+    floor = float(rules.limits.feed_min_rewrite_s)
     now_ts = now.timestamp()
     out = {"written": 0, "failed": 0, "removed": 0}
-    if not rules.limits.feed_store or feeds_settings is None:
+    if feeds_settings is None or (not old and not rules.sources):
         rules.route(now_ts, {})
         return out
     store = feeds_settings.store
-    reader = feedstore.FeedReader(store)
     try:
-        rows = {s.feed_id: s for s in reader.feeds_status(now)}
-    finally:
-        reader.close()
+        reader = feedstore.FeedReader(store)
+        try:
+            rows = {s.feed_id: s for s in reader.feeds_status(now)}
+        finally:
+            reader.close()
+    except (feedstore.FeedStoreError, OSError, ValueError, sqlite3.Error):
+        log.warning("rules: the feed store cannot be read; STIX indicators are evaluated")
+        rules.route(now_ts, {})
+        return out
+    loaded = {s.source_id for s in rules.sources} if rules.limits.feed_store else set()
+    kept_old: dict = {}
+    for sid in old:
+        if sid in loaded:
+            continue
+        row = rows.get(sid)
+        if row is not None and row.kind == FEED_KIND:
+            try:
+                feedstore.remove_feed(store, sid)
+                out["removed"] += 1
+            except (feedstore.FeedStoreError, OSError, ValueError, sqlite3.Error):
+                out["failed"] += 1
+                kept_old[sid] = old[sid]     # tried again next call
+                log.warning("rules: a STIX source's feed store row could not be removed")
+    if not rules.limits.feed_store:
+        if old:
+            try:
+                rulematch._write_private(path, json.dumps(
+                    {"version": 1, "sources": kept_old}, separators=(",", ":")).encode())
+            except OSError:
+                log.warning("rules: %s not written", FEED_STATE_FILE)
+        rules.route(now_ts, {})
+        return out
     names: dict = {}
     try:
         active, _unknown = feeds.load_feeds(feeds_settings)
@@ -1504,7 +1649,7 @@ def sync_feed_store(rules: StixRules, feeds_settings, state_dir,
     except Exception:  # noqa: BLE001 - the source id stands in for its name
         names = {}
     expiry = {s.get("source_id"): _iso_ts(s.get("expires_at")) for s in rules.status}
-    state: dict = {}
+    state: dict = dict(kept_old)
     written: dict = {}
     for src in rules.sources:
         sid = src.source_id
@@ -1527,8 +1672,9 @@ def sync_feed_store(rules: StixRules, feeds_settings, state_dir,
                 try:
                     feedstore.remove_feed(store, sid)
                     out["removed"] += 1
-                except (feedstore.FeedStoreError, OSError, ValueError):
+                except (feedstore.FeedStoreError, OSError, ValueError, sqlite3.Error):
                     out["failed"] += 1
+                    state[sid] = {"pool": "", "at": now_ts, "next": now_ts, "count": -1}
                     log.warning("rules: a STIX source's feed store row could not be removed")
             continue
         included = sorted(set(_included(pool, now_ts, horizon)))
@@ -1537,7 +1683,10 @@ def sync_feed_store(rules: StixRules, feeds_settings, state_dir,
         ends = [t for t in (expiry.get(sid), min(untils) if untils else None)
                 if t is not None]
         row_expires = min(ends) if ends else now_ts + 86_400
-        starts = [f for _k, _v, f, _u in pool if f is not None and f > now_ts]
+        # An indicator's valid_from calls for a rewrite no sooner than the floor after this
+        # one (staggered starts would otherwise rewrite the row every call).
+        starts = [max(f, now_ts + floor) for _k, _v, f, _u in pool
+                  if f is not None and f > now_ts]
         due = [row_expires - horizon / 2, *starts]
         next_due = max(now_ts + 1, min(due))
         name = names.get(sid) or sid
@@ -1547,7 +1696,7 @@ def sync_feed_store(rules: StixRules, feeds_settings, state_dir,
                     sid, name[:feedstore.MAX_NAME_LEN], FEED_KIND, fetched_at=now,
                     expires_at=datetime.datetime.fromtimestamp(row_expires, UTC)),
                 included, allow_empty=True)
-        except (feedstore.FeedStoreError, OSError, ValueError, TypeError):
+        except (feedstore.FeedStoreError, OSError, ValueError, TypeError, sqlite3.Error):
             out["failed"] += 1
             log.warning("rules: a STIX source's simple indicators could not be written to "
                         "the feed store; they are evaluated instead")

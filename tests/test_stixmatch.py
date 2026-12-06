@@ -956,3 +956,194 @@ def test_nothing_is_logged_while_loading_hostile_content(caplog):
              indicator(f"[process:command_line = '{marker}'", 1),
              indicator(VERY_DEEP.replace("22", f"'{marker}'"), 2))
     assert marker not in caplog.text
+
+
+# ---- review: bounds, consistency and replays --------------------------------------------------
+
+def _many_temporal(n: int, limits: Limits | None = None) -> StixRules:
+    return stixset(*[indicator(f"[network-traffic:dst_port = 22] FOLLOWEDBY "
+                               f"[process:command_line = 'never-{i}']", i) for i in range(n)],
+                   limits=limits)
+
+
+def test_the_deadline_is_checked_in_the_path_over_several_events(monkeypatch):
+    rules = _many_temporal(6)
+    now = [0.0]
+    real = stixmatch._bindings
+
+    def slow(*a, **kw):
+        now[0] = 100.0           # one indicator's bindings take the whole budget
+        return real(*a, **kw)
+
+    monkeypatch.setattr(stixmatch, "_bindings", slow)
+    found, complete = rules.match(event(ssh_command("ls")), fresh(rules), "0000000000000001",
+                                  deadline=50.0, clock=lambda: now[0])
+    assert found == [] and not complete
+    assert rules.stats["indicators_skipped"] == 5
+
+
+def test_one_event_adds_at_most_max_events_rows_and_eviction_keeps_the_newest():
+    limits = Limits(max_events=3)
+    rules = _many_temporal(5, limits)
+    st = fresh(rules)
+    rules.match(event(ssh_command("ls", minutes=1)), st, "0000000000000001")
+    (entry,) = st.sources.values()
+    assert sum(len(r) for r in entry["h"].values()) == 3
+    assert st.stats["rows_cut"] == 2
+    # A later event pushes out the oldest rows, by event time.
+    rules.match(event(ssh_command("ls", minutes=2)), st, "0000000000000002")
+    rows = [r for rs in entry["h"].values() for r in rs]
+    assert len(rows) == 3 and all(r[3] == "0000000000000002" for r in rows)
+
+
+def test_compiling_a_source_is_bounded_in_time_and_marked_partial(tmp_path):
+    objs = [indicator(f"[network-traffic:dst_port = {i}]", i) for i in range(10)]
+    src = stixmatch.compile_source("test-stix", [("a.json", bundle(*objs))],
+                                   Limits(compile_time_s=3.5), LATER, clock=Ticks())
+    assert src.partial and 0 < src.loaded < 10
+    assert src.loaded + src.left_out[stixmatch.OVER_COMPILE_TIME] == 10
+    rules = StixRules([src], Limits(), [{"source_id": "test-stix", "stale": False,
+                                         "fetched_at": None, "expires_at": None}])
+    assert rules.source_status()[0]["partial"] is True
+    state = tmp_path / "state"
+    state.mkdir()
+    write_log(tmp_path / "events.jsonl", [])
+    text = rulematch.status_text(rulematch.status(
+        RulesSettings(enabled=True, quarantine_dir=tmp_path / "q"), state,
+        tmp_path / "events.jsonl", rules=sigmamatch.SigmaRules([]), stix_rules=rules,
+        now=LATER))
+    assert "loaded only in part (compile time bound)" in text
+
+
+def test_refused_patterns_count_toward_the_source_cap():
+    bad = [indicator("[network-traffic:dst_port = ", i) for i in range(3)]
+    good = [indicator(f"[network-traffic:dst_port = {i}]", 10 + i) for i in range(2)]
+    src = compiled(*bad, *good, limits=Limits(max_indicators_per_source=3))
+    assert src.loaded == 0
+    assert src.left_out[stixmatch.PATTERN_INVALID] == 3
+    assert src.left_out[stixmatch.OVER_SOURCE_CAP] == 2
+
+
+def test_staggered_valid_from_does_not_rewrite_the_row_every_call(tmp_path):
+    from test_feeds import NOW
+
+    data = bundle(indicator("[ipv4-addr:value = '198.51.100.30']", 0),
+                  *[indicator(f"[ipv4-addr:value = '198.51.100.{31 + i}']", 1 + i,
+                              valid_from=f"2026-11-20T12:0{1 + i}:00Z") for i in range(5)])
+    s, now = _stix_source(tmp_path, data, now=NOW)
+    written = []
+    for seconds in (0, 90, 150, 210):
+        at = now + datetime.timedelta(seconds=seconds)
+        rules = stixmatch.load(s, now=at)
+        written.append(stixmatch.sync_feed_store(rules, s, tmp_path / "st", at)["written"])
+    assert written == [1, 0, 0, 0]
+    # Between rewrites, an indicator that became valid after the row was written is
+    # evaluated here, so nothing is missed.
+    assert iid(1) in [i.meta.rule_id for i in rules.evaluated]
+    found, _ = rules.match(event(ssh_command("ls", ip="198.51.100.32",
+                                             minutes=(at - T0).total_seconds() / 60)))
+    assert ids(found) == [iid(2)]
+    # Past the floor the row is written again with them.
+    at = now + datetime.timedelta(seconds=stixmatch.Limits().feed_min_rewrite_s + 1)
+    rules = stixmatch.load(s, now=at)
+    assert stixmatch.sync_feed_store(rules, s, tmp_path / "st", at)["written"] == 1
+    assert rules.evaluated == []
+
+
+def test_repeats_over_the_bindings_kept_is_left_out():
+    assert Limits().max_repeats <= stixmatch.MAX_BINDINGS
+    src = compiled(indicator("[network-traffic:dst_port = 23] REPEATS 33 TIMES", 0),
+                   indicator("[network-traffic:dst_port = 23] REPEATS 32 TIMES", 1),
+                   limits=Limits(max_repeats=1000, max_events=1000))
+    assert [i.meta.rule_id for i in src.indicators] == [iid(1)]
+    assert src.left_out[stixmatch.REPEATS_TOO_MANY] == 1
+    import configparser
+
+    cfg = configparser.ConfigParser()
+    cfg.read_string("[rules]\nstix_max_repeats = 100\n")
+    with pytest.raises(rulematch.ConfigError, match="stix_max_repeats"):
+        RulesSettings.from_config(cfg, "/nonexistent/state", "/nonexistent/det")
+
+
+@pytest.mark.parametrize("pattern, hit", [
+    (f"[file:hashes.'SHA-256' = '{SHA.upper()}']", True),
+    (f"[file:hashes.'SHA-256' IN ('{'b' * 64}', '{SHA.upper()}')]", True),
+    (f"[file:hashes.'SHA-256' != '{SHA.upper()}']", False),
+])
+def test_hashes_compare_without_regard_to_case(pattern, hit):
+    rules = stixset(indicator(pattern))
+    found, _ = rules.match(event(upload()))
+    assert ids(found) == ([iid(0)] if hit else [])
+
+
+def test_address_equality_is_on_the_value_and_only_single_addresses_are_simple():
+    rules = stixset(indicator("[ipv4-addr:value = '198.51.100.0/24']", 0),
+                    indicator("[ipv4-addr:value = '198.51.100.23/32']", 1),
+                    indicator("[ipv4-addr:value ISSUBSET '198.51.100.0/24']", 2))
+    found, _ = rules.match(event(ssh_command("ls")))
+    assert ids(found) == [iid(1), iid(2)]
+    entries = {i.meta.rule_id: i.feed_entry for s in rules.sources for i in s.indicators}
+    assert entries[iid(0)] is None
+    assert entries[iid(1)] == ("address", SRC + "/32")
+
+
+def test_a_match_takes_only_the_events_it_used():
+    rules = temporal("[process:command_line = 'id'] FOLLOWEDBY [process:command_line = 'w']")
+    st = fresh(rules)
+    got = feed(rules, st, ssh_command("id", minutes=1), ssh_command("id", minutes=2),
+               ssh_command("w", minutes=3), ssh_command("w", minutes=4))
+    assert got == [iid(0), iid(0)]
+
+
+def test_a_replay_after_a_stop_makes_no_new_match():
+    rules = temporal("[process:command_line = 'id'] FOLLOWEDBY [process:command_line = 'w']")
+    st = fresh(rules)
+    recs = [ssh_command("id", minutes=1), ssh_command("id", minutes=2),
+            ssh_command("w", minutes=3)]
+    assert feed(rules, st, *recs) == [iid(0)]
+    saved = json.loads(json.dumps(st.to_dict()))
+    # The state was saved, the cursor was not: the same lines are read again.
+    again = StixState.from_dict(saved, rules.limits, rules.active_keys())
+    assert feed(rules, again, *recs) == []
+    assert again.stats["replayed"] == 2
+    bad = json.loads(json.dumps(saved))
+    next(iter(bad["sources"].values()))["c"] = ["not-a-digest"]
+    assert StixState.from_dict(bad, rules.limits, rules.active_keys()).note
+
+
+def test_a_feed_store_error_falls_back_to_evaluation(tmp_path, monkeypatch):
+    from agents import feedstore
+
+    s, now = _stix_source(tmp_path, SIMPLE)
+
+    def full(*_a, **_k):
+        raise sqlite3.OperationalError("database or disk is full")
+
+    monkeypatch.setattr(feedstore, "replace_feed", full)
+    rules = stixmatch.load(s, now=now)
+    out = stixmatch.sync_feed_store(rules, s, tmp_path / "st", now)
+    assert out["failed"] == 1 and out["written"] == 0
+    assert rules.rule_count == 7
+
+
+def test_rows_are_removed_when_the_feed_store_is_off_or_the_source_is_gone(tmp_path):
+    from agents import feedstore
+
+    def held(s, at):
+        reader = feedstore.FeedReader(s.store)
+        try:
+            return [m.feed_id for m in reader.lookup_address(SRC, now=at)]
+        finally:
+            reader.close()
+
+    for off in (True, False):
+        (tmp_path / str(off)).mkdir()
+        s, now = _stix_source(tmp_path / str(off), SIMPLE)
+        st = tmp_path / str(off) / "st"
+        stixmatch.sync_feed_store(stixmatch.load(s, now=now), s, st, now)
+        assert held(s, now) == ["rules-src"]
+        rules = stixmatch.load(s, Limits(feed_store=False), now=now) if off else \
+            StixRules([], Limits())
+        assert stixmatch.sync_feed_store(rules, s, st, now)["removed"] == 1
+        assert held(s, now) == []
+        assert stixmatch.sync_feed_store(rules, s, st, now)["removed"] == 0

@@ -270,7 +270,10 @@ class RulesSettings:
             max_pattern_depth=num("stix_max_pattern_depth", s.max_pattern_depth, 2, 64),
             max_pattern_nodes=num("stix_max_pattern_nodes", s.max_pattern_nodes, 1, 1_000),
             max_set_size=num("stix_max_set_size", s.max_set_size, 1, 10_000),
-            max_repeats=num("stix_max_repeats", s.max_repeats, 1, 10_000),
+            max_repeats=num("stix_max_repeats", s.max_repeats, 1, stixmatch.MAX_BINDINGS),
+            compile_time_s=num("stix_compile_time_s", s.compile_time_s, 0.1, 3_600, float),
+            feed_min_rewrite_s=num("stix_feed_min_rewrite_s", s.feed_min_rewrite_s, 0,
+                                   86_400),
             max_regex_length=num("stix_max_regex_length", s.max_regex_length, 16, 65_536),
             max_regex_size_per_source=num("stix_max_regex_size_per_source",
                                           s.max_regex_size_per_source, 1_000, 100_000_000),
@@ -1035,9 +1038,9 @@ def run(settings: RulesSettings, state_dir, log_path, *, rules=None, dry_run: bo
         return {"error": log_error}
     stix_run = None
     # Simple indicators go to the feed store first; what it answers for is not evaluated
-    # here. A source left with none (all revoked, say) has its row removed. A dry run writes
-    # nothing and evaluates them all.
-    if stix.sources and not dry_run:
+    # here. A source left with none (all revoked, say), or no longer loaded, has its row
+    # removed. A dry run writes nothing and evaluates them all.
+    if not dry_run:
         summary["stix_feed_store"] = stixmatch.sync_feed_store(stix, settings.feeds,
                                                               state_dir, now)
     if stix.indicator_count:
@@ -1376,7 +1379,8 @@ def status_text(out: dict) -> str:
                    if left else "")
                 + f", {s.get('expired', 0)} expired, {s.get('revoked', 0)} revoked"
                 + f", {s.get('matches_last_day', 0)} matches in the last day"
-                + (", stale" if s.get("stale") else ""))
+                + (", stale" if s.get("stale") else "")
+                + (", loaded only in part (compile time bound)" if s.get("partial") else ""))
             continue
         if s.get("format") == yaramatch.FORMAT:
             lines.append(
