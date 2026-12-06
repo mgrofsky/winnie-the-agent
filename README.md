@@ -93,8 +93,8 @@ On top of that SSH honeypot this project adds:
 <!-- field-stats:start -->
 ## What one sensor sees
 
-One sensor on the public internet logged this between 16 November 2026 and 6 December 2026 (2.7
-weeks). The operator's own test traffic and duplicate export lines are left out.
+One sensor on the public internet logged this over 2.7 weeks. The operator's own test traffic
+and duplicate export lines are left out.
 
 | | |
 |---|---|
