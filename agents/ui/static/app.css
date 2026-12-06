@@ -1079,6 +1079,42 @@ tr.focused {
   flex: 1;
 }
 
+.card-select {
+  display: inline-flex;
+  align-items: center;
+}
+
+.card-select input {
+  width: 1.1rem;
+  height: 1.1rem;
+  margin: 0;
+}
+
+.bulk-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s3);
+  margin-bottom: var(--s3);
+}
+
+.bulk-bar[hidden] {
+  display: none;
+}
+
+.bulk-bar .spacer {
+  flex: 1;
+}
+
+.bulk-count {
+  color: var(--text-muted);
+}
+
+.bulk-results {
+  margin: var(--s2) 0 0;
+  padding-left: var(--s5);
+}
+
 .label {
   margin-bottom: var(--s2);
   color: var(--text-muted);

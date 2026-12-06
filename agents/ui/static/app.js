@@ -37,6 +37,8 @@
   // Same patterns the server enforces (agents/ui/api.py).
   const RECORD_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/;
   const APPROVAL_ID_RE = /^a-[0-9a-f]{12}$/;
+  // Targets named in a bulk confirmation before "and N more".
+  const BULK_TARGETS_SHOWN = 3;
   const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
   const DETECTION_RE = /^[0-9a-f]{8}-[a-z0-9-]{1,60}\.yml$/;
   const TOKEN_NAME_RE = /^[A-Za-z0-9_.-]{1,64}$/;
@@ -90,6 +92,7 @@
     queue: "/api/queue",
     approve: (id) => "/api/queue/" + enc(id) + "/approve",
     reject: (id) => "/api/queue/" + enc(id) + "/reject",
+    bulk: "/api/queue/bulk",
     blocklist: "/api/blocklist",
     unblock: "/api/blocklist/unblock",
     enforce: "/api/blocklist/enforce",
@@ -1374,6 +1377,12 @@
         el("code", { text: "python -m agents reject <id>" }),
         ", or restart the console with actions enabled."));
     }
+    // Outside the redrawn list, so it and its confirmation stay put while the list refreshes.
+    const bulkBar = actions ? el("div", { cls: "bulk-bar", attrs: { role: "group", "aria-label": "Selected items" } }) : null;
+    if (bulkBar) {
+      bulkBar.hidden = true;
+      main.append(bulkBar);
+    }
     main.append(pendingBody);
     if (closed) main.append(closed.node);
     main.append(block.node);
@@ -1385,7 +1394,12 @@
       reload: () => refreshView("manual"),
       say: (level, ...kids) => noticeBox.replaceChildren(notice(level, ...kids)),
       cards: new Map(),
+      // id -> what was shown when its box was ticked (id, view hash, action, target).
+      selected: new Map(),
+      shown: [],
+      updateBar: () => {},
     };
+    if (bulkBar) ctx.updateBar = bulkControls(bulkBar, ctx);
 
     function focusItem() {
       if (!ctx.focusId || ctx.focusDone) return;
@@ -1418,12 +1432,119 @@
 
   function drawPending(data, ctx) {
     ctx.track = obj(data.mode).track_before_enforce === true;
+    ctx.shown = [];
     const items = arr(data.items).filter((it) => obj(obj(it).approval).status === "pending");
-    if (!items.length) return empty("Nothing is waiting for a decision.");
     const more = typeof data.total === "number" && data.total > arr(data.items).length
       ? el("p", { cls: "muted", text: "Showing the newest " + num(arr(data.items).length) + " of " + num(data.total) + " pending items." })
       : null;
-    return [more, el("div", "cards", items.map((it) => approvalCard(obj(it), ctx)))];
+    const out = items.length ? [more, el("div", "cards", items.map((it) => approvalCard(obj(it), ctx)))]
+      : empty("Nothing is waiting for a decision.");
+    // A selection holds only items still shown exactly as they were when ticked.
+    const shown = new Map(ctx.shown.map((s) => [s.id, s]));
+    for (const [id, sel] of ctx.selected) {
+      if (!shown.has(id) || shown.get(id).viewHash !== sel.viewHash) ctx.selected.delete(id);
+    }
+    ctx.updateBar();
+    return out;
+  }
+
+  // The bar above the pending list: select all shown, the count selected, and approve or
+  // reject the selection in one request. Returns the function that redraws its state.
+  function bulkControls(bar, ctx) {
+    const count = el("span", { cls: "bulk-count", attrs: { "aria-live": "polite" } });
+    const selectAll = button("Select all shown", () => {
+      const all = ctx.shown.length > 0 && ctx.shown.every((s) => ctx.selected.has(s.id));
+      ctx.selected.clear();
+      if (!all) for (const s of ctx.shown) ctx.selected.set(s.id, s);
+      for (const s of ctx.shown) s.box.checked = ctx.selected.has(s.id);
+      update();
+    }, "btn-small");
+    const approveSel = button("Approve selected", () => confirmBulk("approve"), "btn-small btn-primary");
+    const rejectSel = button("Reject selected", () => confirmBulk("reject"), "btn-small");
+    bar.append(selectAll, count, el("span", "spacer"), rejectSel, approveSel);
+
+    function update() {
+      const n = ctx.selected.size;
+      bar.hidden = ctx.shown.length === 0;
+      count.textContent = plural(n, "item selected", "items selected");
+      const all = ctx.shown.length > 0 && ctx.shown.every((s) => ctx.selected.has(s.id));
+      selectAll.textContent = all ? "Clear selection" : "Select all shown";
+      approveSel.disabled = n === 0;
+      rejectSel.disabled = n === 0;
+    }
+
+    function confirmBulk(verb) {
+      const picked = [...ctx.selected.values()];
+      if (!picked.length) return;
+      const items = verb === "approve" ? picked.filter((s) => s.canApprove) : picked;
+      const left = picked.length - items.length;
+      const leftText = left ? plural(left, "selected item is", "selected items are") +
+        " left out: approving needs a connector this console does not have. Approve " +
+        (left === 1 ? "it" : "them") + " with the CLI in the agents container." : "";
+      if (!items.length) {
+        ctx.say("warn", leftText);
+        return;
+      }
+      const tracking = verb === "approve" && ctx.track === true &&
+        items.some((s) => s.action === "export_blocklist" || s.action === "block_webhook");
+      const note = verb === "reject" ? "Nothing is executed. Each item is closed as rejected."
+        : "Approving runs each action now, one after another." + (tracking
+          ? " export_blocklist and block_webhook items are added to the tracked list only; nothing is blocked." : "");
+      openConfirm(bar, {
+        title: (verb === "approve" ? "Approve " : "Reject ") + plural(items.length, "item", "items") + "?",
+        rows: bulkRows(items),
+        note: left ? note + " " + leftText : note,
+        confirmLabel: verb === "approve" ? "Approve selected" : "Reject selected",
+        danger: verb === "approve",
+        onConfirm: () => decideBulk(verb, items, left, ctx),
+      });
+    }
+
+    update();
+    return update;
+  }
+
+  // What a bulk decision covers: the count per action and the first few targets.
+  function bulkRows(items) {
+    const byAction = new Map();
+    for (const s of items) byAction.set(s.action, (byAction.get(s.action) || 0) + 1);
+    const rows = [...byAction].map(([action, n]) => [action, plural(n, "item", "items")]);
+    const first = items.slice(0, BULK_TARGETS_SHOWN).map((s) => s.target);
+    const rest = items.length - first.length;
+    rows.push(["Targets", el("span", "mono wrap", first.join(", ") + (rest ? " and " + num(rest) + " more" : ""))]);
+    return rows;
+  }
+
+  async function decideBulk(verb, items, left, ctx) {
+    const label = verb === "approve" ? "Approve selected" : "Reject selected";
+    try {
+      const res = obj(await apiPost(API.bulk, {
+        verb: verb, items: items.map((s) => ({ id: s.id, view_hash: s.viewHash })),
+      }));
+      const counts = obj(res.counts);
+      const results = arr(res.results).map((r) => obj(r));
+      const notDone = results.filter((r) => !(r.code === 200 &&
+        ["done", "rejected"].includes(obj(r.approval).status)));
+      const lines = notDone.map((r) => {
+        const a = obj(r.approval);
+        const why = r.code === 200
+          ? str(a.status) + (obj(a.result).status !== undefined ? ": " + str(obj(a.result).status) : "")
+          : r.code === 409 ? "changed after this page loaded; review it and decide again" : str(r.error);
+        return el("li", null, mono(r.id), " ", el("span", { cls: "wrap", text: why }));
+      });
+      const summary = label + ": " + num(counts.decided) + " decided, " + num(counts.failed) +
+        " failed, " + num(counts.refused) + " refused" +
+        (left ? ", " + num(left) + " left out (need a connector)" : "") + ".";
+      ctx.say(notDone.length ? "warn" : "ok", el("div", { text: summary }),
+        lines.length ? el("ul", "bulk-results", lines) : null);
+    } catch (err) {
+      if (err.status === 401) return;
+      ctx.say("bad", label + " was refused: ", el("span", { cls: "mono wrap", text: err.message }));
+    }
+    ctx.selected.clear();
+    ctx.cards.clear();
+    await ctx.reload();
+    updatePendingBadge();
   }
 
   // The detection files a publish_detection approval names, as the server listed them
@@ -1523,6 +1644,21 @@
         ? "Approve and publish " + plural(names.length, "detection file", "detection files") + ": " + names.join(", ") + "?"
         : tracking ? "Approve and track " + target + "?"
           : "Approve and run " + action + " on " + target + "?";
+      // The selection for the bulk buttons above the list. A ticked box keeps the hash it
+      // was ticked with; drawPending drops it when the item is no longer shown that way.
+      const box = el("input", { attrs: { type: "checkbox" } });
+      const sel = { id: id, viewHash: viewHash, action: action, target: target,
+        canApprove: item.can_approve_here === true, box: box };
+      const prior = ctx.selected.get(id);
+      box.checked = !!prior && prior.viewHash === viewHash;
+      box.addEventListener("change", () => {
+        if (box.checked) ctx.selected.set(id, sel);
+        else ctx.selected.delete(id);
+        ctx.updateBar();
+      });
+      ctx.shown.push(sel);
+      headRow.prepend(el("label", "card-select", box,
+        el("span", { cls: "visually-hidden", text: "Select " + action + " on " + target + " (" + id + ")" })));
       // Reject works for every pending item. Approve only when this process can run the
       // action (open_ticket and block_webhook need a connector the console usually lacks).
       if (item.can_approve_here !== true) {
