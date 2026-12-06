@@ -2152,7 +2152,9 @@ own, at most `yara_max_event_chars` (4,096) characters of it, with a timeout of
 matched, so a rule whose condition is only about a file's structure (`filesize`, a module)
 does not match every command. A match is stored as kind `event` on that line, in the same
 shape as a Sigma match with format `yara`; a scan cut short is stored as kind `incomplete`
-on the line. `yara_scan_events = false` turns event text off and leaves files on. Event text
+on the line. Text scanning is bounded per call by the stage's own line, byte and time
+bounds: the time bound is checked before each line, so a call runs past it by at most one
+line's scans. `yara_scan_events = false` turns event text off and leaves files on. Event text
 is scanned even when there is no quarantine.
 
 ### Commands
