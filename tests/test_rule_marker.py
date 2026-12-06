@@ -400,16 +400,52 @@ def _console_answers(api, record, day: str) -> list:
             "activity/session/([^/]+)": "activity/session/r1",
             "digests/([^/]+)": f"digests/{day}",
             "detections/([^/]+)/([^/]+)": f"detections/pending/{ui_fixture.DETECTION_PENDING}"}
+    source = next(m.source_id for m in record.rule_matches if m.source_id)
+    extra = {"records": [{}, {"per": "200"}],
+             "rules": [{}, {"days": "30"}],
+             "rules/covered": [{"source": source, "min_records": "1", "days": "30"}]}
     out = []
     for pattern, _handler in api._routes:
         path = fill.get(pattern.pattern, pattern.pattern)
         assert "(" not in path, f"a console route with no filled value: {pattern.pattern}"
-        queries = [{}] + ([{"per": "200"}] if path == "records" else [])
-        for query in queries:
+        for query in extra.get(path, [{}]):
             code, body = api.get("/api/" + path, query)
             assert code in (200, NOT_FOUND[0]), (path, code)
             out.append(body)
     return out
+
+
+SHIPPED_BEHAVIOUR = "cross-service-chain"
+
+
+def _shipped():
+    from agents.behaviours import load_rules
+    from agents.indicators import load_indicators
+    return load_indicators(), load_rules(), {"indicators": True, "behaviours": True}
+
+
+def _with_shipped_match(reports: Path, record):
+    """The record again with a shipped behaviour rule's match beside its fetched ones, so the
+    Rules screen lists the fetched rules under "Also covered by"."""
+    from agents.behaviours import BehaviourMatch
+    from agents.triage import write_record
+
+    write_record(record.model_copy(update={"behaviours": [
+        *record.behaviours,
+        BehaviourMatch(id=SHIPPED_BEHAVIOUR, label="chain", confidence="low", count=1)]}),
+        reports)
+    (again,) = [r for r in load_records(reports) if r.id == record.id]
+    return again
+
+
+def _covered_by(outputs: list) -> list:
+    """What the Rules screen answers listed under "Also covered by" for the shipped rule."""
+    found = [c for body in outputs if isinstance(body, dict) and "sections" in body
+             for r in body.get("rules", [])
+             if (r.get("kind"), r.get("id")) == ("behaviour", SHIPPED_BEHAVIOUR)
+             for c in r.get("covered_by", [])]
+    assert found, "the Rules screen listed nothing as covering the shipped rule"
+    return found
 
 
 def _everything(tmp_path, scen: Scenario, *, show_titles: bool = True,
@@ -552,11 +588,15 @@ def _everything(tmp_path, scen: Scenario, *, show_titles: bool = True,
     outputs += [transport.calls, mail, otx_fake.calls, s3.puts + tracked_s3.puts]
 
     # The console: every GET route, rule titles where they show.
-    api = Api(tree.api_paths(), cache_seconds=0, feed_settings=fs,
-              suricata_show_titles=alerts.show_titles if alerts else True)
+    api = Api(tree.api_paths(), cache_seconds=0, feed_settings=fs, now=lambda: LATER,
+              suricata_show_titles=alerts.show_titles if alerts else True,
+              shipped_rules=_shipped)
     (record,) = [r for r in load_records(reports)
                  if r.rule_matches and r.protocol == "redis"]
+    record = _with_shipped_match(reports, record)
     outputs += _console_answers(api, record, day)
+    covered = _covered_by(outputs)                                  # not vacuous
+    assert {c["rule_id"] for c in covered} & set(scen.rule_ids)
     files = [p for p in _every_file(state, tree.root, tmp_path / "otx", q)
              if (state / "rules") not in p.parents]
     return outputs, files
@@ -580,6 +620,7 @@ def test_a_marker_in_any_rule_reaches_no_output(tmp_path, caplog, capfd, kind, p
     text = json.dumps(outputs, default=str)
     for title in scen.titles:                                      # not vacuous
         assert title in text, title
+    assert {c["title"] for c in _covered_by(outputs)} & set(scen.titles)
     (record,) = [r for r in load_records(tmp_path / "tree" / "reports")
                  if r.rule_matches and r.protocol == "redis"]
     assert set(scen.rule_ids) & {m.rule_id for m in record.rule_matches}
@@ -601,6 +642,7 @@ def test_with_show_titles_off_a_marker_in_a_title_reaches_no_output(
     shown = {m.rule_id for m in record.rule_matches}
     assert set(scen.rule_ids) & shown                               # not vacuous
     assert all(m.title == m.rule_id and m.author == "" for m in record.rule_matches)
+    assert all(c["title"] == c["rule_id"] and c["author"] == "" for c in _covered_by(outputs))
     text = json.dumps(outputs, default=str)
     for rid in set(scen.rule_ids) & shown:
         assert rid in text, rid
@@ -633,9 +675,10 @@ def test_records_written_before_titles_were_hidden_follow_the_switch(
     answers_before = set((reports / "response").iterdir())
 
     api = Api(tree.api_paths(), cache_seconds=0, feed_settings=fs, connectors=lambda: conn,
-              now=lambda: LATER)
+              now=lambda: LATER, shipped_rules=_shipped)
     (record,) = [r for r in load_records(reports) if r.rule_matches and r.protocol == "redis"]
     outputs: list = _console_answers(api, record, LATER.date().isoformat())
+    assert all(c["title"] == c["rule_id"] for c in _covered_by(outputs))
     later = LATER + datetime.timedelta(minutes=5)
     # Decided after the switch: from the console, and as the CLI does.
     card = next(c for c in api.get("/api/queue", {})[1]["items"]
