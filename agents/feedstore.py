@@ -42,8 +42,6 @@ from agents import feedparse
 
 SCHEMA_VERSION = 1
 MAX_MATCHES_PER_LOOKUP = 8
-# Rows read for one lookup limited to some feed ids, before that limit and the cap apply.
-_ONLY_SCAN = 4096
 MAX_NAME_LEN = 120
 MAX_ERROR_LEN = 300
 MAX_FEEDS = 500
@@ -74,14 +72,14 @@ _NET_LOOKUP_V4 = (
     "SELECT f.id, f.name, f.kind, n.family, n.prefix, n.value, f.fetched_at "
     "FROM q CROSS JOIN feed_nets n ON n.family = 4 AND n.prefix = q.p AND n.value = q.v "
     "JOIN feeds f ON f.num = n.fnum "
-    "WHERE f.expires_at IS NULL OR f.expires_at > ? "
+    "WHERE (f.expires_at IS NULL OR f.expires_at > ?) "
     "ORDER BY n.prefix DESC, f.id LIMIT ?")
 _NET_LOOKUP_V6 = (
     "WITH q(p, v) AS (VALUES " + ", ".join(["(?, ?)"] * len(V6_PREFIXES)) + ") "
     "SELECT f.id, f.name, f.kind, n.family, n.prefix, n.value, f.fetched_at "
     "FROM q CROSS JOIN feed_nets n ON n.family = 6 AND n.prefix = q.p AND n.value = q.v "
     "JOIN feeds f ON f.num = n.fnum "
-    "WHERE f.expires_at IS NULL OR f.expires_at > ? "
+    "WHERE (f.expires_at IS NULL OR f.expires_at > ?) "
     "ORDER BY n.prefix DESC, f.id LIMIT ?")
 _VALUE_LOOKUP = (
     "SELECT f.id, f.name, f.kind, f.fetched_at FROM feed_values v "
@@ -221,7 +219,7 @@ def _ro_uri(path: Path) -> str:
 def _writer_lock(path: Path) -> Iterator[None]:
     """One writer at a time per store; released when the lock file closes."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(str(path) + ".lock", os.O_RDWR | os.O_CREAT, 0o600)
+    fd = os.open(str(path) + ".lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "r+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         yield
@@ -583,15 +581,17 @@ class FeedReader:
                 for p in V6_PREFIXES:
                     params += [p, _to_signed64((upper >> (64 - p)) << (64 - p))]
                 sql = _NET_LOOKUP_V6
-            allowed = None if only is None else frozenset(only)
-            params += [_now_epoch(now),
-                       MAX_MATCHES_PER_LOOKUP if allowed is None else _ONLY_SCAN]
+            params.append(_now_epoch(now))
+            if only is not None:
+                ids = sorted({i for i in only if isinstance(i, str)})[:MAX_FEEDS]
+                if not ids:
+                    return []
+                sql = sql.replace("ORDER BY", "AND f.id IN (%s) ORDER BY"
+                                  % ", ".join("?" * len(ids)))
+                params += ids
+            params.append(MAX_MATCHES_PER_LOOKUP)
             out = []
             for fid, name, kind, family, prefix, val, fetched in self._query(sql, params):
-                if allowed is not None and fid not in allowed:
-                    continue
-                if len(out) >= MAX_MATCHES_PER_LOOKUP:
-                    break
                 if family == 4:
                     net = ipaddress.IPv4Network((val, prefix))
                 else:

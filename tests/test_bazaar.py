@@ -329,6 +329,15 @@ def test_a_second_lookup_waits_out_while_one_holds_the_answer_file(tmp_path, key
     assert after["looked_up"] == 3 and cache(tmp_path)["day_count"] == 3
 
 
+def test_a_lock_that_is_a_symlink_is_refused_as_an_error(tmp_path, key):
+    target = tmp_path / "elsewhere"
+    (tmp_path / (bazaar.CACHE_FILE + ".lock")).symlink_to(target)
+    t = FakeTransport(by_hash=lambda sha: NOT_FOUND)
+    out = lookup(tmp_path, H[:2], t)
+    assert out["status"] == "error" and "lookup lock" in out["error"]
+    assert t.calls == [] and not target.exists()
+
+
 def test_answers_are_rechecked_after_recheck_days_or_with_force(tmp_path, key):
     s = settings(recheck_days=3)
     t = FakeTransport(by_hash=lambda sha: NOT_FOUND)

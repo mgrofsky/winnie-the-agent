@@ -524,19 +524,27 @@ def run_lookup(settings: BazaarSettings, state_dir, hashes: Iterable[str], *,
     if dry_run:
         return _run_lookup(settings, state_dir, hashes, force=force, dry_run=True,
                            transport=transport, resolver=resolver, now=now, base_url=base_url)
-    with _lookup_lock(cache_path(Path(state_dir))) as held:
+    try:
+        lock = _lookup_lock(cache_path(Path(state_dir)))
+        held = lock.__enter__()
+    except OSError as exc:
+        return {"status": "error",
+                "error": f"cannot open the lookup lock ({type(exc).__name__})"}
+    try:
         if not held:
             return {"status": "busy", "looked_up": 0, "found": 0, "not_found": 0,
                     "refused": 0}
         return _run_lookup(settings, state_dir, hashes, force=force, dry_run=False,
                            transport=transport, resolver=resolver, now=now, base_url=base_url)
+    finally:
+        lock.__exit__(None, None, None)
 
 
 @contextlib.contextmanager
 def _lookup_lock(path: Path):
     """One lookup at a time per answer file; yields False when another holds it."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(str(path) + ".lock", os.O_RDWR | os.O_CREAT, 0o600)
+    fd = os.open(str(path) + ".lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "r+") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

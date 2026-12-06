@@ -555,6 +555,18 @@ def test_meta_is_checked(store):
     assert not store.exists()
 
 
+def test_many_feeds_that_are_off_do_not_hide_one_that_is_on(store):
+    """The id filter is part of the query, so rows of feeds that are off take no place."""
+    for i in range(40):
+        replace_feed(store, meta("off%02d" % i), [net("192.0.2.9/32")])
+    replace_feed(store, meta("zz-on"), [net("192.0.2.0/24")])
+    with public_for_tests("192.0.2.0/24"):
+        r = FeedReader(store)
+        assert [m.feed_id for m in r.lookup_address("192.0.2.9", only=["zz-on"])] == ["zz-on"]
+        assert r.lookup_address("192.0.2.9", only=[]) == []
+        assert len(r.lookup_address("192.0.2.9")) == feedstore.MAX_MATCHES_PER_LOOKUP
+
+
 # ---- speed ----------------------------------------------------------------------------------
 
 @pytest.mark.slow
