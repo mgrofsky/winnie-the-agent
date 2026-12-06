@@ -608,6 +608,12 @@ change them. The agents read the front-end volume read-only and do not mount the
 repository. A compromised listener therefore cannot alter what the agents produce, and a
 compromised agents process cannot change the front-ends' code or configuration.
 
+The optional Suricata sidecar (`suricata` profile, off unless chosen) is the exception: it
+parses traffic on the host's network with `NET_RAW` and `NET_ADMIN`, starts as root to hand
+its directories to its own user, and has a writable root filesystem. A compromised sidecar
+reaches the host's network stack and can write anything to `eve.json`, but mounts nothing of
+Winnie's. That is why the agents read the EVE file read-only and treat it as untrusted.
+
 ## Operator console
 
 `python -m agents ui` (see [operations.md](operations.md#operator-console)) is a web
