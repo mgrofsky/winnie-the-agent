@@ -210,6 +210,24 @@ def _ui(args, cp: ConfigParser, base: Path, *, data_dir: Path, reports: Path, st
         suricata_titles: Optional[bool] = suricata.SuricataSettings.from_config(cp).show_titles
     except Exception:  # noqa: BLE001 - an unreadable [suricata] hides every rule title
         suricata_titles = None
+
+    def shipped_rules():
+        # The configured shipped rules, listed even when their section is off.
+        from agents.behaviours import load_rules, paths_from_config
+        from agents.indicators import DEFAULT_DIR as INDICATORS_DIR
+        from agents.indicators import load_indicators
+
+        def on(section: str) -> bool:
+            value = cp[section].get("enabled", "true") if section in cp else "true"
+            return str(value).strip().lower() in ("1", "true", "yes", "on")
+
+        raw = str(cp["indicators"].get("path", "")).strip() if "indicators" in cp else ""
+        ind_path = (Path(raw) if Path(raw).is_absolute() else REPO_ROOT / raw) if raw \
+            else INDICATORS_DIR
+        rules_dir, data_dir = paths_from_config(cp)
+        return (load_indicators(ind_path), load_rules(rules_dir, data_dir),
+                {"indicators": on("indicators"), "behaviours": on("behaviours")})
+
     api = Api(ApiPaths(reports=reports, state=state, data=data_dir, detections=detections,
                        overlay=overlay, source_state=source_state,
                        log=Path(log_path) if log_path else None, budget_state=budget_state),
@@ -226,7 +244,7 @@ def _ui(args, cp: ConfigParser, base: Path, *, data_dir: Path, reports: Path, st
               shodan=internetdb_reader(cp, state), indicators=indicators_from_config(cp),
               map_home=map_home, map_label=map_label, rule_kinds=_rule_kinds(cp),
               feed_settings=feed_settings, feed_settings_error=feed_error,
-              suricata_show_titles=suricata_titles)
+              suricata_show_titles=suricata_titles, shipped_rules=shipped_rules)
     try:
         serve(settings, api)
     except (ValueError, OSError) as exc:
@@ -331,7 +349,7 @@ def _rule_kinds(cp: ConfigParser) -> dict[str, str]:
 
 def _behaviours(cp: ConfigParser, log_path: Optional[str], sample: int = 5,
                 use_rdns: bool = False, validate: bool = False,
-                rules_path: Optional[str] = None) -> dict:
+                rules_path: Optional[str] = None, state: Optional[Path] = None) -> dict:
     """``behaviours``: the configured behaviour rules and indicators evaluated over the log,
     read only (no model, no records, and nothing written to the state directory), with each
     record's identity counted per class. Reverse DNS stays off unless ``use_rdns`` (its
@@ -340,7 +358,10 @@ def _behaviours(cp: ConfigParser, log_path: Optional[str], sample: int = 5,
     are not an error. With ``validate`` and no log, only the rule files are checked: a
     refused file is an error. ``rules_path`` (``--rules``), a folder of rule files or one
     file, is read in place of ``[behaviours] path``, so one log can be checked against
-    copies of a rule with other thresholds."""
+    copies of a rule with other thresholds. The operator's choices in ``state``'s
+    ``rule_choices.toml`` (the console's Rules screen) turn shipped rules and indicators on
+    or off as in triage; rules read with ``--rules`` are taken as written."""
+    from agents import rulechoices
     from agents.behaviours import from_config as rules_from_config
     from agents.behaviours import load_rules, paths_from_config
     from agents.indicators import from_config as indicators_from_config
@@ -362,18 +383,25 @@ def _behaviours(cp: ConfigParser, log_path: Optional[str], sample: int = 5,
         return out
     if not log_path or not Path(log_path).is_file():
         return {"error": f"no log file at {log_path}"}
+    choices, choices_error = rulechoices.load_or_default(state)
     if rules_path is not None:
         rules = load_rules(rules_dir, data_dir)
     else:
-        rules = rules_from_config(cp)
+        rules = rulechoices.apply_behaviours(rules_from_config(cp), choices)
     if rules is None:
         return {"error": "[behaviours] enabled is off"}
-    indicators = indicators_from_config(cp)
+    indicators = rulechoices.apply_indicators(indicators_from_config(cp), choices)
     rdns = rdns_from_config(cp, None, force=True) if use_rdns else None
     report = behaviour_report(log_path, rules, indicators=indicators, rdns=rdns, sample=sample)
     report["rule_errors"] = rules.errors
     report["inactive_rules"] = rules.inactive
     report["indicator_errors"] = indicators.errors if indicators is not None else []
+    report["rules_off_by_choice"] = sorted(
+        [f"behaviour {r}" for r, on in choices.behaviours.items()
+         if not on and rules_path is None]
+        + [f"indicator {r}" for r, on in choices.indicators.items() if not on])
+    if choices_error:
+        report["rule_choices_error"] = choices_error
     out = {"text": json.dumps(report, indent=2), **{k: v for k, v in report.items()
                                                      if k not in ("rules", "indicators",
                                                                   "identity")}}
@@ -739,7 +767,7 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
     if args.command == "behaviours":
         results["behaviours"] = _behaviours(cp, log_path, sample=args.sample,
                                             use_rdns=args.rdns, validate=args.validate,
-                                            rules_path=args.rules)
+                                            rules_path=args.rules, state=state)
         return results
     if args.command == "wordlists":
         results["wordlists"] = _wordlists(cp, args.target)
@@ -1357,7 +1385,11 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
 
                 from agents.triage import MAX_RECORDS_PER_RUN, RECORD_RETENTION_DAYS
 
+                from agents import rulechoices
+
                 def _triage():
+                    # The operator's Rules screen choices over the shipped defaults.
+                    choices, _ = rulechoices.load_or_default(state)
                     return run_triage(
                         log_path, reports, llm, max_llm_calls=max_calls, dry_run=args.dry_run,
                         state_dir=state,
@@ -1366,7 +1398,9 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
                         retention_days=float(agents_cfg.get("record_retention_days",
                                                             RECORD_RETENTION_DAYS)),
                         geo=_geo(), shodan=_shodan(),
-                        indicators=indicators_from_config(cp), rules=rules_from_config(cp),
+                        indicators=rulechoices.apply_indicators(indicators_from_config(cp),
+                                                                choices),
+                        rules=rulechoices.apply_behaviours(rules_from_config(cp), choices),
                         analyses_store=_analyses_store(cp, state, llm),
                         rdns=rdns_from_config(cp, state), feeds=_feed_matcher(),
                         bazaar=_bazaar_reader(), rule_matches=_rule_reader(),

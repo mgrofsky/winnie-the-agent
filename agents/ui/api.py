@@ -127,6 +127,7 @@ from agents.tuner import history as tuner_history
 from agents.ui import activity, logindex, rollup
 from agents.ui.activity import EventIndex
 from agents.ui.feedscreen import FeedsScreen
+from agents.ui.rulescreen import RulesScreen
 from agents.ui.logindex import DEFAULT_MAX_SESSIONS, RangeTooLarge, SessionIndex
 from scenarios.loader import load_overlay
 
@@ -1096,6 +1097,10 @@ class Api:
     # ``[suricata] show_titles``; None when ``[suricata]`` does not read, which hides every
     # rule title, as a refused ``[feeds]`` does.
     suricata_show_titles: Optional[bool] = True
+    # The shipped indicator and behaviour rules for the Rules screen: a callable returning
+    # (IndicatorSet or None, RuleSet or None, {"indicators": on, "behaviours": on}); None
+    # reads the files under ``paths.detections``.
+    shipped_rules: Optional[Callable[[], tuple]] = None
 
     def __post_init__(self) -> None:
         self._sightings = SightingsReader(self.sightings.file(self.paths.state), self.sightings)
@@ -1125,7 +1130,11 @@ class Api:
                                   now=self.now, clock=self.clock,
                                   transport=self.feed_transport, resolver=self.feed_resolver,
                                   settings_error=self.feed_settings_error)
+        self._rules = RulesScreen(state=p.state, reports=p.reports, records=self._dated_records,
+                                  shipped=self.shipped_rules or self._shipped_rules,
+                                  by=self._by, now=self.now, clock=self.clock)
         self._post_routes: dict[str, Callable[[dict], tuple[int, object]]] = {
+            "rules/switch": self._rules.switch, "rules/bulk_off": self._rules.bulk_off,
             "feeds/switch": self._feeds.switch, "feeds/add": self._feeds.add,
             "feeds/remove": self._feeds.remove, "feeds/test": self._feeds.test,
             "feeds/titles": self._feed_titles}
@@ -1148,6 +1157,8 @@ class Api:
             (re.compile(r"detections/([^/]+)/([^/]+)"), self.detection),
             (re.compile(r"honeytokens"), self.honeytokens),
             (re.compile(r"feeds"), self.feeds_view),
+            (re.compile(r"rules"), self.rules_view),
+            (re.compile(r"rules/covered"), self.rules_covered),
         ]
 
     # -- Routes protocol --
@@ -1200,6 +1211,26 @@ class Api:
         return NOT_FOUND
 
     # -- loaders --
+
+    def _dated_records(self) -> list:
+        """The records as shown (titles hidden as set), newest first, with their times."""
+        recs = self._records.get()
+        return [(r, recs.stamps.get(r.id)) for r in recs.newest]
+
+    def _shipped_rules(self) -> tuple:
+        from agents.behaviours import load_rules
+        from agents.indicators import load_indicators
+
+        base = self.paths.detections
+        return (load_indicators(base / "indicators"),
+                load_rules(base / "behaviours", base / "data"),
+                {"indicators": True, "behaviours": True})
+
+    def rules_view(self, query: dict[str, str]) -> tuple[int, object]:
+        return self._rules.view(query)
+
+    def rules_covered(self, query: dict[str, str]) -> tuple[int, object]:
+        return self._rules.preview(query)
 
     def _feed_titles(self, body: dict) -> tuple[int, object]:
         """The Feeds screen's titles switch; the records are shown again with it next."""
