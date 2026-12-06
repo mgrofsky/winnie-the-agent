@@ -2320,6 +2320,10 @@ How patterns are matched:
   again before then; an indicator with less than `stix_feed_horizon_s` (2 hours) of
   validity left, an address the store does not keep (not public), and every domain name
   and URL are matched here instead. `stix_feed_store = false` matches every indicator here.
+  The match stage writes these rows itself, so it needs write access to `feeds.sqlite`
+  (with agents that have no egress, too); when it cannot write, the indicators are matched
+  here. A source left with no simple indicators (all revoked, say) has its row removed at
+  the next call.
 - **Patterns over several events** (`AND`, `OR` and `FOLLOWEDBY` between observations,
   `REPEATS`, `WITHIN`, `START`/`STOP`) are matched per source address, over the events that
   met one of their observations, in state kept in `stixcorr_state.json` (mode 0600) between

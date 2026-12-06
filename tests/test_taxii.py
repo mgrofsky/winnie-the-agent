@@ -144,6 +144,20 @@ def test_a_stale_copy_or_an_old_full_fetch_reads_everything_again(tmp_path):
     assert loaded(s, much_later).indicator_count == 1
 
 
+def test_a_fresh_copy_is_read_in_full_again_expires_hours_after_the_last_full_read(tmp_path):
+    s = settings(tmp_path)
+    fetch(s, FakeTransport(page([ind(1), ind(2)])))
+    fulls = []
+    for hours in (25, 50, 75):
+        t = FakeTransport(page([ind(1)]))
+        out = fetch(s, t, now=NOW + datetime.timedelta(hours=hours))
+        fulls.append((out["feeds"]["rules-src"]["full"], "added_after" in queries(t)[0]))
+    # The copy is never stale (each fetch renews it); at 75 hours the last full read is 75
+    # hours old, past expires_hours (72).
+    assert fulls == [(False, True), (False, True), (True, False)]
+    assert loaded(s, NOW + datetime.timedelta(hours=75)).indicator_count == 1
+
+
 @pytest.mark.parametrize("answer, why", [
     ((200, {"Content-Type": TAXII}, b'{"objects": [], "more": tru'), "not valid JSON"),
     ((200, {"Content-Type": TAXII}, b'[1, 2]'), "not a TAXII envelope"),

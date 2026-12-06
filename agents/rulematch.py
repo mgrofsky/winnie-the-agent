@@ -1034,12 +1034,13 @@ def run(settings: RulesSettings, state_dir, log_path, *, rules=None, dry_run: bo
     if log_error:
         return {"error": log_error}
     stix_run = None
+    # Simple indicators go to the feed store first; what it answers for is not evaluated
+    # here. A source left with none (all revoked, say) has its row removed. A dry run writes
+    # nothing and evaluates them all.
+    if stix.sources and not dry_run:
+        summary["stix_feed_store"] = stixmatch.sync_feed_store(stix, settings.feeds,
+                                                              state_dir, now)
     if stix.indicator_count:
-        # Simple indicators go to the feed store first; what it answers for is not
-        # evaluated here. A dry run writes nothing and evaluates them all.
-        if not dry_run:
-            summary["stix_feed_store"] = stixmatch.sync_feed_store(stix, settings.feeds,
-                                                                  state_dir, now)
         stix_state = load_stix_state(stix_state_path(state_dir), stix) \
             if stix.has_temporal else None
         if stix_state is not None and stix_state.note:

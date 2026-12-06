@@ -761,6 +761,36 @@ def test_feed_store_rows_survive_the_next_fetch_and_triage_finds_them(tmp_path):
     assert [(m.feed_id, m.kind) for m in hashes] == [("rules-src", "hash")]
 
 
+def test_a_revoked_simple_indicator_leaves_the_feed_store_at_the_next_run(tmp_path):
+    from test_feeds import FakeTransport, ok
+    from test_feeds import run as fetch
+
+    from agents import feedstore
+
+    s, now = _stix_source(tmp_path, bundle(indicator("[ipv4-addr:value = '198.51.100.23']"),
+                                           indicator("[process:pid = 1]", 1)))
+    settings = RulesSettings(enabled=True, quarantine_dir=tmp_path / "q", feeds=s)
+    _run(tmp_path, [ssh_command("ls", minutes=1)], now, settings=settings)
+
+    def held(at):
+        reader = feedstore.FeedReader(s.store)
+        try:
+            return [m.feed_id for m in reader.lookup_address(SRC, now=at)]
+        finally:
+            reader.close()
+
+    assert held(now) == ["rules-src"]
+    later = now + datetime.timedelta(minutes=5)
+    fetch(s, FakeTransport(ok(bundle(
+        indicator("[ipv4-addr:value = '198.51.100.23']", revoked=True,
+                  modified="2026-06-01T00:00:00Z"),
+        indicator("[process:pid = 1]", 1)))), now=later, force=True)
+    stixmatch._CACHE.clear()
+    out = _run(tmp_path, [ssh_command("ls", minutes=2)], later, append=True, settings=settings)
+    assert out["stix_feed_store"]["removed"] == 1
+    assert held(later) == []
+
+
 def test_with_the_feed_store_off_every_indicator_is_evaluated(tmp_path):
     s, now = _stix_source(tmp_path, SIMPLE)
     rules = stixmatch.load(s, Limits(feed_store=False), now=now)
