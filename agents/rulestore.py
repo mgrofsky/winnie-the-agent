@@ -355,6 +355,9 @@ class _CountingGunzip(io.RawIOBase):
                     self.d = zlib.decompressobj(16 + zlib.MAX_WBITS)
                     self.body, self.pos = rest + self.body[self.pos:], 0
                     continue
+                if not self.d.eof:
+                    # The body ends inside a gzip member: a cut download, not an archive end.
+                    raise RuleSourceError("the gzip stream is cut short")
                 return b""
             try:
                 chunk = self.d.decompress(src, want)
@@ -404,6 +407,10 @@ def _read_tar(body: bytes, gzipped: bool, tally: Tally, sink: Sink) -> None:
 
                 _entry(tally, sink, member.name, regular=regular, link=link,
                        declared=member.size, read=read)
+            # Read to the end of the body: a gzip stream cut after the last entry, or
+            # missing its trailer, is a cut download and is refused whole.
+            while stream.read(65536):
+                pass
     except RuleSourceError:
         raise
     except (tarfile.TarError, EOFError, OSError, ValueError, UnicodeError, zlib.error,

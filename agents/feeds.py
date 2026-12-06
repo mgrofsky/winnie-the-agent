@@ -75,6 +75,7 @@ import logging
 import os
 import re
 import tempfile
+import time
 import tomllib
 import zlib
 from dataclasses import dataclass, field, fields, replace
@@ -1065,7 +1066,7 @@ def _key_header(feed: ActiveFeed) -> dict[str, str]:
 
 
 def _get(url: str, headers: dict, settings: FeedsSettings, max_bytes: int, transport,
-         resolver) -> tuple[int, dict, bytes]:
+         resolver, timeout: Optional[float] = None) -> tuple[int, dict, bytes]:
     """One GET to the host's checked, pinned address. Raises ``FeedFetchError`` with fixed
     text; nothing from the headers or the URL reaches a message."""
     host = urlsplit(url).hostname or ""
@@ -1081,8 +1082,8 @@ def _get(url: str, headers: dict, settings: FeedsSettings, max_bytes: int, trans
     status, got, body = 0, {}, b""
     try:
         status, got, body = transport.fetch("GET", url, headers, None,
-                                            settings.timeout_seconds, address,
-                                            max_bytes=max_bytes)
+                                            settings.timeout_seconds if timeout is None
+                                            else timeout, address, max_bytes=max_bytes)
         status = int(status)
     except ResponseTooLarge:
         failure = f"the download is larger than {max_bytes} bytes"
@@ -1136,6 +1137,7 @@ def download(feed: ActiveFeed, settings: FeedsSettings, *, transport=None, resol
     plain_headers = dict(headers)
     headers.update(_key_header(feed))
     transport = transport if transport is not None else UrlTransport()
+    started = time.monotonic()
     status, got, body = _get(url, headers, settings, max_bytes, transport, resolver)
     if status == 304:
         if conditional is None:
@@ -1145,8 +1147,13 @@ def download(feed: ActiveFeed, settings: FeedsSettings, *, transport=None, resol
             status in (301, 302, 303, 307, 308):
         target = _redirect_target(got.get("location"), feed.feed.redirect_hosts)
         # A fresh set of headers: the key header is never sent to the redirect's host.
+        # One deadline covers both requests: the target gets what the first one left.
+        left = settings.timeout_seconds - (time.monotonic() - started)
+        if left <= 0:
+            raise FeedFetchError(
+                f"the download took longer than {settings.timeout_seconds:g} seconds")
         status, got, body = _get(target, dict(plain_headers), settings, max_bytes,
-                                 transport, resolver)
+                                 transport, resolver, timeout=left)
         if status == 304:
             if conditional is None:
                 raise FeedFetchError("a not-modified answer to a request that asked for "

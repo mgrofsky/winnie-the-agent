@@ -140,6 +140,24 @@ def test_a_tar_gz_and_a_plain_tar_are_read_by_content_not_name():
         assert tally.left_out == {rulestore.EXTENSION: 1}
 
 
+def test_a_tar_gz_cut_after_a_whole_entry_is_refused():
+    """A cut download can end on an entry boundary; the gzip stream still has to finish."""
+    import os
+    members = [reg("a.yml", SIGMA + os.urandom(900).hex()),
+               reg("b.yml", SIGMA_2 + os.urandom(900).hex()),
+               reg("c.yml", SIGMA + os.urandom(900).hex())]
+    body = make_tar(members)
+    refused = 0
+    for cut in range(len(body) - 1, 20, -37):
+        try:
+            _, sink = collect("sigma", "archive", body=body[:cut])
+        except rulestore.RuleSourceError:
+            refused += 1
+            continue
+        raise AssertionError(f"a body cut at {cut} of {len(body)} kept {len(sink)} files")
+    assert refused > 10
+
+
 def test_a_download_that_is_not_an_archive_is_refused():
     with pytest.raises(rulestore.RuleSourceError, match="neither a zip nor a tar.gz"):
         rulestore.collect("sigma", "archive", body=SIGMA.encode())

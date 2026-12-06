@@ -1312,6 +1312,22 @@ def test_a_redirect_outside_the_rules_is_refused(tmp_path, monkeypatch, location
     assert location[8:] not in err or not location
 
 
+def test_one_deadline_covers_the_redirect_and_its_target(tmp_path, monkeypatch):
+    monkeypatch.setenv("WINNIE_TEST_RULE_KEY", KEY)
+    s = _redirect_settings(tmp_path)
+    clock = iter([100.0, 100.0 + s.timeout_seconds * 0.75])
+    monkeypatch.setattr(feeds.time, "monotonic", lambda: next(clock))
+    t = FakeTransport((302, {"location": ASSET}, b""), ok(rule_zip()))
+    run(s, t)
+    assert t.calls[0]["timeout"] == s.timeout_seconds
+    assert t.calls[1]["timeout"] == pytest.approx(s.timeout_seconds * 0.25)
+    # Nothing is left: the target is not asked.
+    clock = iter([100.0, 100.0 + s.timeout_seconds + 1])
+    t = FakeTransport((302, {"location": ASSET}, b""), ok(rule_zip()))
+    out = feeds.try_feed(s, "rules-src", transport=t, resolver=resolver_for(SERVER))
+    assert len(t.calls) == 1 and "took longer" in str(out)
+
+
 def test_a_second_redirect_is_refused(tmp_path, monkeypatch):
     monkeypatch.setenv("WINNIE_TEST_RULE_KEY", KEY)
     s = _redirect_settings(tmp_path)
