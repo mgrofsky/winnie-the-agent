@@ -64,7 +64,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, Optional
 
-from agents import sigmamatch, yaramatch
+from agents import sigmamatch, stixmatch, yaramatch
 from agents.sessions import Cursor, iter_records
 
 log = logging.getLogger(__name__)
@@ -77,6 +77,8 @@ STORE_FILE = "rulematches.sqlite"
 CORRELATION_FILE = "rulecorr_state.json"
 PENDING_FILE = "rulematch_pending.json"
 YARA_RUN_FILE = "yara_last_run.json"
+STIX_STATE_FILE = "stixcorr_state.json"
+STIX_RUN_FILE = "stix_last_run.json"
 MAX_PENDING_FILE = 4 * 1024 * 1024
 DEFAULT_MAX_RUN_SECONDS = 60.0
 DEFAULT_MAX_PENDING = 200
@@ -159,6 +161,8 @@ class RulesSettings:
     # file scans.
     yara: yaramatch.Limits = field(default_factory=yaramatch.Limits)
     quarantine_dir: Optional[Path] = None
+    # STIX bounds (``[rules] stix_*``).
+    stix: stixmatch.Limits = field(default_factory=stixmatch.Limits)
 
     @classmethod
     def from_config(cls, config, state_dir, detections_dir,
@@ -249,8 +253,38 @@ class RulesSettings:
             source_timeouts=num("yara_source_timeouts", y.source_timeouts, 1, 1_000),
             file_wait_s=num("yara_file_wait_s", y.file_wait_s, 0, 86_400, float),
             file_retries=num("yara_file_retries", y.file_retries, 0, 100))
+        s = stixmatch.Limits()
+        feed_raw = (local.get("stix_feed_store", "") or "").strip().lower()
+        if feed_raw not in ("", "true", "false", "yes", "no", "on", "off", "1", "0"):
+            raise ConfigError("[rules] stix_feed_store must be true or false")
+        stix = stixmatch.Limits(
+            max_file_bytes=num("stix_max_file_bytes", s.max_file_bytes, 1024,
+                               16 * 1024 * 1024),
+            max_json_depth=num("stix_max_json_depth", s.max_json_depth, 4, 128),
+            max_objects=num("stix_max_objects", s.max_objects, 1, 1_000_000),
+            max_indicators_per_source=num("stix_max_indicators_per_source",
+                                          s.max_indicators_per_source, 1, 500_000),
+            max_indicators=num("stix_max_indicators", s.max_indicators, 1, 1_000_000),
+            max_pattern_length=num("stix_max_pattern_length", s.max_pattern_length, 16,
+                                   65_536),
+            max_pattern_depth=num("stix_max_pattern_depth", s.max_pattern_depth, 2, 64),
+            max_pattern_nodes=num("stix_max_pattern_nodes", s.max_pattern_nodes, 1, 1_000),
+            max_set_size=num("stix_max_set_size", s.max_set_size, 1, 10_000),
+            max_repeats=num("stix_max_repeats", s.max_repeats, 1, 10_000),
+            max_regex_length=num("stix_max_regex_length", s.max_regex_length, 16, 65_536),
+            max_regex_size_per_source=num("stix_max_regex_size_per_source",
+                                          s.max_regex_size_per_source, 1_000, 100_000_000),
+            max_regex_size=num("stix_max_regex_size", s.max_regex_size, 1_000, 400_000_000),
+            max_sources=num("stix_max_sources", s.max_sources, 1, 100_000),
+            max_events=num("stix_max_events", s.max_events, 2, 10_000),
+            max_window_s=num("stix_max_window_s", s.max_window_s, 1, 30 * 86_400),
+            budget_s=num("stix_budget_s", s.budget_s, 0.1, 3_600, float),
+            max_field_chars=num("stix_max_field_chars", s.max_field_chars, 64, 65_536),
+            feed_store=feed_raw in ("", "true", "yes", "on", "1"),
+            feed_horizon_s=num("stix_feed_horizon_s", s.feed_horizon_s, 60, 30 * 86_400))
         return cls(feeds=feed_settings, enabled=raw in ("true", "yes", "on", "1"),
-                   yara=yara, quarantine_dir=Path(quarantine_dir) if quarantine_dir else None,
+                   yara=yara, stix=stix,
+                   quarantine_dir=Path(quarantine_dir) if quarantine_dir else None,
                    max_lines_per_run=num("max_lines_per_run", DEFAULT_MAX_LINES, 1,
                                          1_000_000),
                    max_bytes_per_run=num("max_bytes_per_run", DEFAULT_MAX_BYTES, 65_536,
@@ -274,7 +308,7 @@ CREATE TABLE IF NOT EXISTS matches (
     format TEXT NOT NULL, kind TEXT NOT NULL, time TEXT NOT NULL, ts REAL NOT NULL,
     protocol TEXT NOT NULL, session TEXT NOT NULL, src_ip TEXT NOT NULL,
     src_net TEXT NOT NULL, added REAL NOT NULL, sha256 TEXT NOT NULL DEFAULT '',
-    seq INTEGER
+    seq INTEGER, phases TEXT NOT NULL DEFAULT '[]'
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS meta (name TEXT PRIMARY KEY, value INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS matches_by_session ON matches (session);
@@ -305,7 +339,7 @@ _KEEP = object()
 # Run after the matches table is brought up to date (a store from before the sha256 column).
 _SCHEMA_AFTER = "CREATE INDEX IF NOT EXISTS matches_by_file ON matches (sha256);"
 _COLUMNS = ("source_id", "rule_id", "title", "author", "level", "techniques", "format",
-            "kind", "time", "protocol", "session", "src_ip", "sha256")
+            "kind", "time", "protocol", "session", "src_ip", "sha256", "phases")
 
 
 def store_path(state_dir) -> Path:
@@ -346,8 +380,12 @@ def _match_from_row(row: Iterable) -> Optional[dict]:
     values = dict(zip(_COLUMNS, row))
     try:
         techniques = json.loads(values["techniques"])
-        m = sigmamatch.RuleMatch(**{**values, "techniques": tuple(techniques)})
-    except (ValueError, TypeError, KeyError):
+        phases = json.loads(values.get("phases") or "[]")
+        if not isinstance(techniques, list) or not isinstance(phases, list):
+            return None
+        m = sigmamatch.RuleMatch(**{**values, "techniques": tuple(techniques),
+                                    "phases": tuple(phases)})
+    except (ValueError, TypeError, KeyError, RecursionError):
         return None
     return m.as_dict()
 
@@ -404,6 +442,8 @@ class MatchStore:
                 con.execute("ALTER TABLE matches ADD COLUMN sha256 TEXT NOT NULL DEFAULT ''")
             if "seq" not in columns:
                 con.execute("ALTER TABLE matches ADD COLUMN seq INTEGER")
+            if "phases" not in columns:
+                con.execute("ALTER TABLE matches ADD COLUMN phases TEXT NOT NULL DEFAULT '[]'")
             con.executescript(_SCHEMA_AFTER)
             con.execute(_SEQ_INDEX)
             con.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
@@ -419,13 +459,13 @@ class MatchStore:
         con.executemany(
             "INSERT OR IGNORE INTO matches (key, source_id, rule_id, title, author, "
             "level, techniques, format, kind, time, ts, protocol, session, src_ip, "
-            "src_net, added, sha256, seq) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
-            "?, ?, ?)",
+            "src_net, added, sha256, seq, phases) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
+            "?, ?, ?, ?, ?, ?, ?)",
             [(key, m.source_id, m.rule_id, m.title, m.author, m.level,
               json.dumps(list(m.techniques)), m.format, m.kind, m.time,
               _ts(m.time, now), m.protocol, m.session, m.src_ip,
               source_network(m.src_ip), now, m.sha256,
-              None if seq is None else seq + i + 1)
+              None if seq is None else seq + i + 1, json.dumps(list(m.phases)))
              for i, (key, m) in enumerate(rows)])
 
     def add(self, rows: list[tuple[str, sigmamatch.RuleMatch]], now: float) -> int:
@@ -912,11 +952,65 @@ def _file_stage(settings: RulesSettings, state_dir: Path, yara_rules,
                                now=now)
 
 
+def stix_state_path(state_dir) -> Path:
+    return Path(state_dir) / STIX_STATE_FILE
+
+
+def load_stix_state(path, rules: "stixmatch.StixRules") -> "stixmatch.StixState":
+    """The saved state of the STIX patterns over several events, for the indicators loaded
+    now; as ``load_correlation_state``. Never raises."""
+    path = Path(path)
+    raw, note = _read_private_json(path, MAX_CORRELATION_FILE)
+    state = stixmatch.StixState.from_dict(raw, rules.limits, rules.active_keys())
+    if note:
+        state.note = note
+    if state.note:
+        log.warning("rules: %s", state.note)
+    return state
+
+
+def save_stix_state(path, state: "stixmatch.StixState") -> None:
+    """Write the state atomically, mode 0600, within the read cap (the addresses seen
+    longest ago go first). A link at the path is refused (``OSError``)."""
+    payload = state.to_dict()
+    data = json.dumps(payload, separators=(",", ":")).encode()
+    while len(data) > MAX_CORRELATION_FILE and payload["sources"]:
+        names = list(payload["sources"])
+        for name in names[:max(1, len(names) // 10)]:
+            del payload["sources"][name]
+        data = json.dumps(payload, separators=(",", ":")).encode()
+    _write_private(Path(path), data)
+
+
+STIX_RUN_COUNTS = ("events", "events_skipped", "events_cut_short")
+
+
+def _stix_run_note(stix: dict, now: datetime.datetime) -> dict:
+    """What ``rules status`` shows of the last run's STIX evaluation. Counts only."""
+    return {"at": now.isoformat(timespec="seconds"),
+            **{k: int(stix.get(k, 0)) for k in STIX_RUN_COUNTS},
+            "budget_spent": bool(stix.get("budget_spent"))}
+
+
+def load_stix_run(state_dir) -> Optional[dict]:
+    """The last run's ``_stix_run_note``, or None. Never raises."""
+    raw, _note = _read_private_json(Path(state_dir) / STIX_RUN_FILE, 64 * 1024)
+    if not isinstance(raw, dict) or not isinstance(raw.get("at"), str) or len(raw["at"]) > 40:
+        return None
+    try:
+        return {"at": raw["at"], **{k: max(0, int(raw.get(k, 0))) for k in STIX_RUN_COUNTS},
+                "budget_spent": raw.get("budget_spent") is True}
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
 def run(settings: RulesSettings, state_dir, log_path, *, rules=None, dry_run: bool = False,
-        now: Optional[datetime.datetime] = None, yara_rules=None) -> dict:
+        now: Optional[datetime.datetime] = None, yara_rules=None, stix_rules=None,
+        clock=time.monotonic) -> dict:
     """Match the log lines past the cursor; see the module docstring. ``rules`` is a loaded
-    ``sigmamatch.SigmaRules`` and ``yara_rules`` a loaded ``yaramatch.YaraRules`` (each
-    loaded from the rule sources when None). A store failure is returned as an error and
+    ``sigmamatch.SigmaRules``, ``yara_rules`` a loaded ``yaramatch.YaraRules`` and
+    ``stix_rules`` a loaded ``stixmatch.StixRules`` (each loaded from the rule sources when
+    None). ``clock`` times the STIX budget. A store failure is returned as an error and
     leaves the cursor where it was."""
     if not settings.enabled:
         return {"status": "disabled"}
@@ -928,6 +1022,8 @@ def run(settings: RulesSettings, state_dir, log_path, *, rules=None, dry_run: bo
     if rules is None:
         rules = sigmamatch.load(settings.feeds, settings.limits, now=now)
     files = _file_stage(settings, state_dir, yara_rules, now)
+    stix = stix_rules if stix_rules is not None else \
+        stixmatch.load(settings.feeds, settings.stix, now=now)
     summary: dict = {"rules": rules.rule_count, "correlations": rules.correlation_count,
                      "lines": 0, "events": 0, "matches": 0, "correlation_matches": 0,
                      "stored": 0, "malformed": 0, "more_pending": False}
@@ -937,6 +1033,19 @@ def run(settings: RulesSettings, state_dir, log_path, *, rules=None, dry_run: bo
         return summary
     if log_error:
         return {"error": log_error}
+    stix_run = None
+    if stix.indicator_count:
+        # Simple indicators go to the feed store first; what it answers for is not
+        # evaluated here. A dry run writes nothing and evaluates them all.
+        if not dry_run:
+            summary["stix_feed_store"] = stixmatch.sync_feed_store(stix, settings.feeds,
+                                                                  state_dir, now)
+        stix_state = load_stix_state(stix_state_path(state_dir), stix) \
+            if stix.has_temporal else None
+        if stix_state is not None and stix_state.note:
+            summary["stix_state_note"] = stix_state.note
+        stix_run = stixmatch.StixRun(stix, stix_state, clock=clock)
+    summary["stix_indicators"] = stix.rule_count
     corr_state = None
     if rules.has_correlations:
         corr_state = load_correlation_state(correlation_path(state_dir), rules)
@@ -1010,7 +1119,7 @@ def run(settings: RulesSettings, state_dir, log_path, *, rules=None, dry_run: bo
         if rec is None:
             summary["malformed"] += 1
             continue
-        if not rec or not (rules.rule_count or files is not None):
+        if not rec or not (rules.rule_count or files is not None or stix_run is not None):
             continue
         # The line's digest names its rows, lets the correlation state count a line read
         # again (after a stop before the cursor was saved) only once, and finds the line
@@ -1019,6 +1128,9 @@ def run(settings: RulesSettings, state_dir, log_path, *, rules=None, dry_run: bo
         event = normevent.normalize(rec)
         if files is not None:
             rows.extend((row_key(digest, m), m) for m in files.for_text(event))
+        if stix_run is not None:
+            rows.extend((row_key(digest, m), m)
+                        for m in stix_run.match(event, digest[:STATE_LINE_DIGEST]))
         if not rules.rule_count:
             continue
         found, complete = rules.match_detail(event, corr_state, digest[:STATE_LINE_DIGEST])
@@ -1032,6 +1144,13 @@ def run(settings: RulesSettings, state_dir, log_path, *, rules=None, dry_run: bo
     if files is not None:
         files.sweep(deadline)
         summary["yara"] = files.summary()
+    if stix_run is not None:
+        summary["stix"] = stix_run.summary()
+        if stix_run.state is not None:
+            summary["stix"]["state"] = {
+                "sources": len(stix_run.state.sources),
+                **{k: stix_run.state.stats.get(k, 0)
+                   for k in ("sources_evicted", "events_evicted", "repeated")}}
     summary["pending"] = len(waiting)
     summary["matches"] = len(rows)
     summary["correlation_matches"] = sum(m.kind == "correlation" for _, m in rows)
@@ -1071,6 +1190,12 @@ def run(settings: RulesSettings, state_dir, log_path, *, rules=None, dry_run: bo
                 _yara_run_note(summary["yara"], now), separators=(",", ":")).encode())
         except OSError as exc:      # only what status shows: the run goes on
             log.warning("rules: %s not written (%s)", YARA_RUN_FILE, type(exc).__name__)
+    if stix_run is not None:
+        try:
+            _write_private(Path(state_dir) / STIX_RUN_FILE, json.dumps(
+                _stix_run_note(summary["stix"], now), separators=(",", ":")).encode())
+        except OSError as exc:      # only what status shows: the run goes on
+            log.warning("rules: %s not written (%s)", STIX_RUN_FILE, type(exc).__name__)
     if corr_state is not None:
         try:
             save_correlation_state(correlation_path(state_dir), corr_state)
@@ -1078,6 +1203,13 @@ def run(settings: RulesSettings, state_dir, log_path, *, rules=None, dry_run: bo
                 corr_state.stats.get("sources_trimmed", 0)
         except OSError as exc:
             summary["error"] = f"correlation state not written ({type(exc).__name__})"
+            log.error("rules: %s; the cursor stays where it was", summary["error"])
+            return summary
+    if stix_run is not None and stix_run.state is not None:
+        try:
+            save_stix_state(stix_state_path(state_dir), stix_run.state)
+        except OSError as exc:
+            summary["error"] = f"STIX pattern state not written ({type(exc).__name__})"
             log.error("rules: %s; the cursor stays where it was", summary["error"])
             return summary
     try:
@@ -1110,8 +1242,20 @@ def triage_bound(state_dir, log_path, max_pending: int = DEFAULT_MAX_PENDING) ->
 
 # ---- status --------------------------------------------------------------------------------
 
+def _stix_feed_written(state_dir) -> dict:
+    """Source id -> when its simple indicators were last written to the feed store
+    (``stixmatch.FEED_STATE_FILE``), for status. Never raises."""
+    raw, _note = _read_private_json(Path(state_dir) / stixmatch.FEED_STATE_FILE,
+                                    stixmatch.MAX_FEED_STATE)
+    sources = raw.get("sources") if isinstance(raw, dict) else None
+    return {sid: float(v["at"]) for sid, v in (sources or {}).items()
+            if isinstance(sid, str) and isinstance(v, dict)
+            and isinstance(v.get("at"), (int, float)) and not isinstance(v.get("at"), bool)}
+
+
 def status(settings: RulesSettings, state_dir, log_path, *, rules=None,
-           now: Optional[datetime.datetime] = None, yara_rules=None) -> dict:
+           now: Optional[datetime.datetime] = None, yara_rules=None,
+           stix_rules=None) -> dict:
     """Per source: rules loaded, left out by reason, not applicable, matches in the last
     day; the captured files YARA scanned in the last day; and the cursor's lag behind the
     log. No rule text."""
@@ -1121,6 +1265,9 @@ def status(settings: RulesSettings, state_dir, log_path, *, rules=None,
         rules = sigmamatch.load(settings.feeds, settings.limits, now=now)
     if yara_rules is None:
         yara_rules = yaramatch.load(settings.feeds, settings.yara, now=now)
+    if stix_rules is None:
+        stix_rules = stixmatch.load(settings.feeds, settings.stix, now=now)
+    stix_rules.route(now.timestamp(), _stix_feed_written(state_dir))
     reader = MatchReader(store_path(state_dir))
     day = reader.counts_since(now.timestamp() - 86400)
     incomplete = reader.incomplete_since(now.timestamp() - 86400)
@@ -1144,6 +1291,16 @@ def status(settings: RulesSettings, state_dir, log_path, *, rules=None,
             if k != "source_id"})
         entry["matches_last_day"] = day.get(info["source_id"], 0)
         sources.append(entry)
+    stix_by_id = {s["source_id"]: s for s in stix_rules.source_status()}
+    for info in stix_rules.status:
+        entry = {"source_id": info["source_id"], "stale": info["stale"],
+                 "fetched_at": info["fetched_at"]}
+        entry.update({k: v for k, v in stix_by_id.get(info["source_id"], {
+            "format": stixmatch.FORMAT, "indicators": 0, "feed_store": 0, "evaluated": 0,
+            "not_applicable": 0, "revoked": 0, "expired": 0, "left_out": {}}).items()
+            if k != "source_id"})
+        entry["matches_last_day"] = day.get(info["source_id"], 0)
+        sources.append(entry)
     cursor = Cursor(state_dir / CURSOR_FILE)
     lag = None
     if log_path:
@@ -1160,6 +1317,8 @@ def status(settings: RulesSettings, state_dir, log_path, *, rules=None,
         "quarantine": settings.quarantine_dir is not None,
         "files_scanned_last_day": reader.files_scanned_since(now.timestamp() - 86400),
         "yara_last_run": load_yara_run(state_dir),
+        "stix_indicators": stix_rules.indicator_count,
+        "stix_last_run": load_stix_run(state_dir),
         "loop": read_heartbeat(state_dir, now)}
 
 
@@ -1193,11 +1352,31 @@ def status_text(out: dict) -> str:
                if last.get("out_of_retries") else "")
             + f", {last.get('waiting_for_file', 0)} lines waiting for their file"
             + (f"; set aside after repeated timeouts: {', '.join(aside)}" if aside else ""))
+    stix_last = out.get("stix_last_run")
+    lines.append(f"STIX indicators loaded: {out.get('stix_indicators', 0)}"
+                 + (f"; last run ({stix_last.get('at', '-')}): {stix_last.get('events', 0)} "
+                    f"events evaluated, {stix_last.get('events_skipped', 0)} not evaluated"
+                    + (" (STIX time budget spent)" if stix_last.get("budget_spent") else "")
+                    + f", {stix_last.get('events_cut_short', 0)} evaluated only in part"
+                    if stix_last else ""))
     from agents.matchloop import heartbeat_text
 
     lines.append(heartbeat_text(out.get("loop")))
     for s in out.get("sources", []):
         left = Counter(s.get("left_out") or {})
+        if s.get("format") == stixmatch.FORMAT:
+            lines.append(
+                f"{s['source_id']} (stix): {s.get('indicators', 0)} indicators loaded, "
+                f"{s.get('feed_store', 0)} written to the feed store, "
+                f"{s.get('evaluated', 0)} evaluated, "
+                f"{s.get('not_applicable', 0)} not applicable, "
+                f"{sum(left.values())} left out"
+                + (" (" + ", ".join(f"{k}: {n}" for k, n in sorted(left.items())) + ")"
+                   if left else "")
+                + f", {s.get('expired', 0)} expired, {s.get('revoked', 0)} revoked"
+                + f", {s.get('matches_last_day', 0)} matches in the last day"
+                + (", stale" if s.get("stale") else ""))
+            continue
         if s.get("format") == yaramatch.FORMAT:
             lines.append(
                 f"{s['source_id']} (yara): {s.get('rules', 0)} loaded from "
