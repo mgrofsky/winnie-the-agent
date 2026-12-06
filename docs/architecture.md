@@ -19,7 +19,7 @@ halves share files, never a network connection.
 | Budgets | `agents/budget.py` | Spend and concurrency limits for every model call, shared by the SSH and listener processes. |
 | Triage | `agents/triage.py`, `agents/sessions.py` | Turns the log into one validated record per SSH session or trap campaign; writes the daily digest. |
 | Response | `agents/respond.py`, `agents/playbooks.py`, `agents/source_state.py`, `agents/connectors/` | Runs playbooks on new records. See [playbooks.md](playbooks.md). |
-| Rule matching | `agents/rulematch.py`, `agents/sigmamatch.py`, `agents/normevent.py` | Matches the operator's Sigma rules against this sensor's normalized events; `run-all` runs it before triage. See [operations.md](operations.md#rule-matching). |
+| Rule matching | `agents/rulematch.py`, `agents/sigmamatch.py`, `agents/normevent.py` | Matches the operator's Sigma rules against this sensor's normalized events; `run-all` runs it before triage. YARA rules (`agents/yaramatch.py`) and STIX indicators (`agents/stixmatch.py`, `agents/taxii.py`) run in the same stage. See [operations.md](operations.md#rule-matching). |
 | Match loop | `agents/matchloop.py` | `python -m agents match --follow`: runs the match stage as lines arrive and applies rule-triggered playbooks' local steps to the per-source state within seconds; the hourly run does the rest. See [operations.md](operations.md#the-match-loop). |
 | Tuner | `agents/tuner.py` | Adjusts fake accounts, SIP extensions, lures and login thresholds in the overlay. |
 | Detect | `agents/detect.py` | Writes Sigma rule drafts and blocklist candidates to `detections/pending/`. |
@@ -556,7 +556,7 @@ With `[rules] enabled`, a record also carries the Sigma rules that matched its e
 
 | Field | What it holds | Cap |
 |---|---|---|
-| `rule_matches` | per rule source, rule, kind and format: `source_id`, `format` (`sigma` or `yara`), `kind` (`event`, `correlation`, `file` for a YARA rule that matched a captured file, or `incomplete` with no source or rule: matching did not finish), `rule_id` (a Sigma rule's UUID or a YARA rule's name), `title`, `author`, `level`, `techniques` (ATT&CK ids from the rule's tags or metadata), `time` and `session` (the first matching event's time and connection) and `count` | 50; titles and authors of 200 printable characters |
+| `rule_matches` | per rule source, rule, kind and format: `source_id`, `format` (`sigma`, `yara` or `stix`), `kind` (`event`, `correlation`, `file` for a YARA rule that matched a captured file, or `incomplete` with no source or rule: matching did not finish), `rule_id` (a Sigma rule's UUID, a YARA rule's name or a STIX indicator's id), `title`, `author`, `level`, `techniques` (ATT&CK ids from the rule's tags or metadata), `phases` (a STIX indicator's kill chain phases as `chain:phase`, present only when there are some), `time` and `session` (the first matching event's time and connection) and `count` | 50; titles and authors of 200 printable characters |
 | `files[].rule_matches` | the YARA rules that matched that captured file's bytes, in the same shape, kind `file` or `incomplete` | 20 per file |
 
 The rule match stage (`agents/rulematch.py`, `python -m agents rules match`, and the first
@@ -671,6 +671,27 @@ format `yara`. Per call, file scanning and text scanning each have a time budget
 over is not scanned. A line naming a file not yet in the quarantine rereads the sidecars and,
 if it is recent (`yara_file_wait_s`), waits. What the last call left undone is kept in
 `yara_last_run.json` for `rules status`.
+
+STIX indicators (`agents/stixmatch.py`) are matched in the same stage. Each `stix` rule
+source's bundle files are read within size, JSON depth and object caps; each indicator's
+pattern is checked for length, bracket depth and operator count, parsed with
+`stix2-patterns`, and compiled into Winnie's own tree of comparisons (RE2 for `LIKE` and
+`MATCHES`), cached by the source's content digest. A TAXII 2.1 collection (`agents/taxii.py`,
+feed format `taxii`) is read page by page through the feed fetcher's GET and written to the
+rule store as bundle files; later reads send `added_after` and merge. Simple indicators (one
+`=` on an address, SHA-256, domain or URL) go to `feeds.sqlite` as one row of kind `stix`
+per source, holding entries of several kinds, whose expiry is the sooner of the source's
+and the earliest `valid_until` written; `<state dir>/stix_feed_state.json` records when
+each row was written, and an indicator near its `valid_until` is matched in the stage
+instead. Every other indicator is matched against one observation per event built from
+the normalized fields, through an index of the object paths its comparisons read. Patterns
+over several events keep per-address state in `<state dir>/stixcorr_state.json` (mode
+0600, renamed into place, a link refused, a size cap on read): indicator keys, event times,
+which comparisons an event met, and line digests. A call's pattern evaluation has a time
+budget; what it leaves is counted in `stix_last_run.json`. Matches are stored as rows of
+format `stix` (rule id the indicator id) with the kill chain phases in the `phases` column,
+which a store from before it gains on first open. Write order: store, correlation state,
+STIX state, queue, cursor.
 
 Triage reads the store read-only: an SSH session's matches by its connection id; a
 campaign's by the connection ids it kept, and, when it counted connections it did not keep
