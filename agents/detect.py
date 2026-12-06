@@ -35,13 +35,14 @@ import secrets
 import tempfile
 import uuid
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from agents import sigmamatch
 from agents.addresses import is_public
 from agents.llm import JsonLLM, LLMOutputError, LLMRequestError, LLMUnavailable, untrusted_block
 from agents.triage import (
@@ -290,10 +291,70 @@ class Draft:
     kind: str                # fixed part of the file name
     rule: dict
     records: list[str]       # triage record ids the draft was built from
+    # Normalized events (agents/normevent.py's fields) rebuilt from those records: what the
+    # draft must match before it is written (``check_evidence``).
+    evidence: list[dict] = field(default_factory=list)
 
     @property
     def file_name(self) -> str:
         return f"{self.rule['id'][:8]}-{self.kind}.yml"
+
+
+# The evidence a draft is checked against ------------------------------------------------
+
+MAX_EVIDENCE = 200
+SQL_PROTOCOLS = frozenset({"postgres", "mysql", "mssql"})
+EVIDENCE_SOURCE = "draft"
+MATCHED, REFUSED, UNCHECKED = "matched", "refused", "unchecked"
+
+
+def _command_event(protocol: str, text: str) -> dict:
+    """A record's command (or SQL statement) as the normalized event it came from."""
+    name = "statement" if protocol in SQL_PROTOCOLS else "command"
+    return {"protocol": protocol, "event": "command", name: text}
+
+
+def _ioc_evidence(records: list[TriageRecord], value: str) -> list[dict]:
+    """The commands an indicator was found in: each record's sampled commands that hold it,
+    or the indicator itself when none does (it was taken from a command the sample left
+    out or clipped)."""
+    out: list[dict] = []
+    for r in records:
+        hits = [c for c in r.command_sample if value in c] or [value]
+        out.extend(_command_event(r.protocol, c) for c in hits)
+    return out[:MAX_EVIDENCE]
+
+
+def _signal_evidence(records: list[TriageRecord], name: str) -> list[dict]:
+    """The events behind a high signal: the relay attempt the SMTP front end logged, or
+    the sampled commands of the records that raised it."""
+    out: list[dict] = []
+    for r in records:
+        if name == "smtp_relay_attempt":
+            out.append({"protocol": r.protocol, "event": "command",
+                        "message": "SMTP relay attempt"})
+        else:
+            out.extend(_command_event(r.protocol, c) for c in r.command_sample)
+    return out[:MAX_EVIDENCE]
+
+
+def check_evidence(rule: dict, evidence: list[dict]) -> tuple[str, str]:
+    """(outcome, reason): ``matched`` when Winnie's own matcher (agents/sigmamatch.py) finds
+    the draft in at least one event it was drafted from; ``refused`` when it can evaluate
+    the draft and no event matches, or cannot load it; ``unchecked`` when the draft is not
+    applicable on this sensor (a DNS rule) or there is no evidence to try."""
+    if not evidence:
+        return UNCHECKED, "no evidence events"
+    source = sigmamatch.compile_rules(EVIDENCE_SOURCE, [rule])
+    if not source.rules:
+        if source.not_applicable:
+            return UNCHECKED, "not applicable to this sensor's events"
+        return REFUSED, "the matcher cannot load it (" + \
+            ", ".join(sorted(source.left_out)) + ")"
+    rules = sigmamatch.SigmaRules([source])
+    if any(rules.match_event(ev) for ev in evidence):
+        return MATCHED, ""
+    return REFUSED, f"matches none of the {len(evidence)} events it was drafted from"
 
 
 def build_drafts(records: list[TriageRecord], llm: Optional[JsonLLM] = None,
@@ -307,6 +368,7 @@ def build_drafts(records: list[TriageRecord], llm: Optional[JsonLLM] = None,
     # IOC rules: indicator seen in >= MIN_SESSIONS records or from >= 2 source IPs.
     seen: dict[tuple[str, str], dict] = defaultdict(lambda: {"records": set(), "ips": set(), "tags": set()})
     records = [r for r in records if not r.unverified_source]
+    by_id = {r.id: r for r in records}
     for r in records:
         for ioc in r.iocs:
             if ioc.type not in IOC_RULES:
@@ -335,9 +397,11 @@ def build_drafts(records: list[TriageRecord], llm: Optional[JsonLLM] = None,
                 calls += 1
                 text = _model_text(llm, f"{itype} indicator seen in {len(entry['records'])} "
                                         f"sessions from {len(entry['ips'])} IPs", fallback)
+        ids = sorted(entry["records"])
         drafts.append(Draft(key, kind, sigma_rule(
             key, text.title, text.description, logsource, field_name, [value],
-            list(entry["tags"]), day=day), sorted(entry["records"])[:MAX_RELATED_RECORDS]))
+            list(entry["tags"]), day=day), ids[:MAX_RELATED_RECORDS],
+            _ioc_evidence([by_id[i] for i in ids], value)))
     # Behaviour rules from high-signal events.
     sig: dict[str, set] = defaultdict(set)
     sig_records: dict[str, set] = defaultdict(set)
@@ -352,9 +416,11 @@ def build_drafts(records: list[TriageRecord], llm: Optional[JsonLLM] = None,
         key = f"signal:{name}"
         text = known_text.get(str(uuid.uuid5(SIGMA_NAMESPACE, key))) or SigmaText(
             title=spec["title"], description=f"{spec['title']} seen on the honeypot.")
+        ids = sorted(sig_records[name])
         drafts.append(Draft(key, "signal-" + name.replace("_", "-"), sigma_rule(
             key, text.title, text.description, spec["logsource"], None, spec["keywords"],
-            spec["tags"], "high", day=day), sorted(sig_records[name])[:MAX_RELATED_RECORDS]))
+            spec["tags"], "high", day=day), ids[:MAX_RELATED_RECORDS],
+            _signal_evidence([by_id[i] for i in ids], name)))
     return drafts
 
 
@@ -417,14 +483,18 @@ def write_drafts(drafts: list[Draft], detections_dir: os.PathLike | str,
       and gets ``modified`` (today). Title and description are those of the existing draft.
     - Other files in ``pending/`` with the same id (older names) are removed, so an id is
       in one file only.
-    - A draft that fails ``check_draft`` is not written.
+    - A draft that fails ``check_draft`` is not written, and neither is one that Winnie's
+      own matcher can evaluate but finds in none of the events it was drafted from
+      (``check_evidence``); a draft that is not applicable to this sensor (a DNS rule) is
+      written unchecked and counted.
     - ``pending/provenance.json`` is rewritten with the record ids of every draft written or
       kept; ``publish_detection`` reads it (agents/respond.py)."""
     pending = Path(detections_dir) / "pending"
     approved = _drafts_by_id(Path(detections_dir) / "approved")
     existing = _drafts_by_id(pending)
     out = {"written": [], "unchanged": [], "skipped_approved": 0, "invalid": 0,
-           "name_clash": 0, "removed_duplicates": 0}
+           "name_clash": 0, "removed_duplicates": 0, "evidence_matched": 0,
+           "evidence_refused": 0, "evidence_unchecked": 0}
     provenance: dict[str, list[str]] = {}
     for d in drafts:
         rule = dict(d.rule)
@@ -454,6 +524,13 @@ def write_drafts(drafts: list[Draft], detections_dir: os.PathLike | str,
             out["invalid"] += 1
             log.error("detect: draft %s not written: %s", rid, "; ".join(problems[:5]))
             continue
+        outcome, reason = check_evidence(rule, d.evidence)
+        out["evidence_" + outcome] += 1
+        if outcome == REFUSED:
+            log.error("detect: draft %s not written: %s", rid, reason)
+            continue
+        if outcome == UNCHECKED:
+            log.info("detect: draft %s not checked against its evidence: %s", rid, reason)
         text = _yaml(rule)
         try:
             current = target.read_text(encoding="utf-8") if target.is_file() else None
@@ -679,7 +756,8 @@ def run_detect(reports_dir: os.PathLike | str, detections_dir: os.PathLike | str
         out = write_drafts(drafts, detections_dir, day)
         result["rule_files"] = sorted(out["written"] + out["unchanged"])
         result.update({k: out[k] for k in ("skipped_approved", "invalid", "name_clash",
-                                           "removed_duplicates")})
+                                           "removed_duplicates", "evidence_matched",
+                                           "evidence_refused", "evidence_unchecked")})
         result["rules_changed"] = len(out["written"])
         # Rewritten in full each run, so rows past their expiry disappear.
         _atomic_write(pending / "blocklist-candidates.csv", blocklist_csv(rows))

@@ -212,7 +212,10 @@ RECORD_FILE_RE = re.compile(r"[^.].*\.json")   # what triage.load_records globs 
 VIEW_HASH_RE = re.compile(r"[0-9a-f]{64}")
 FRAMEWORK_RE = re.compile(FRAMEWORK_PATTERN)
 TECHNIQUE_ID_RE = re.compile(TECHNIQUE_RE)
-SIGNAL_RE = re.compile(SIGNAL_ID_PATTERN)
+# A behaviour, indicator, feed or technique id, or a rule's ``rule.<source id>.<rule id>``.
+RULE_SIGNAL_PATTERN = (r"^rule\.[a-z0-9][a-z0-9_-]{0,47}\."
+                       r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+SIGNAL_RE = re.compile(f"(?:{SIGNAL_ID_PATTERN})|(?:{RULE_SIGNAL_PATTERN})")
 # Signals on the Records list: technique ids on one item, and the facet entries served.
 SUMMARY_TECHNIQUES = 6
 FACET_FRAMEWORKS = 10
@@ -618,6 +621,21 @@ def feed_signal_id(feed_id: str) -> str:
     return FEED_SIGNAL_PREFIX + feed_id
 
 
+RULE_SIGNAL_PREFIX = "rule."
+ATTACK_SIGNAL_PREFIX = "attack."
+
+
+def rule_signal_id(source_id: str, rule_id: str) -> str:
+    """The Signals id of a Sigma rule's matches: ``rule.<source id>.<rule id>``."""
+    return f"{RULE_SIGNAL_PREFIX}{source_id}.{rule_id}"
+
+
+def attack_signal_id(technique: str) -> str:
+    """The Signals id of an ATT&CK technique a matched rule names: ``attack.<id>``, the id
+    in lower case (``attack.t1059.004``)."""
+    return ATTACK_SIGNAL_PREFIX + technique.lower()
+
+
 MALWARE_SIGNAL_PREFIX = "malware."
 _SLUG_RUN = re.compile(r"[^a-z0-9]+")
 # Trap signals the console lists with the Signals (type "trap"), by name prefix: the model
@@ -638,6 +656,12 @@ def malware_signal_id(family: str) -> Optional[str]:
     nothing is left."""
     slug = _SLUG_RUN.sub("-", str(family).lower()).strip("-")[:56].strip("-")
     return MALWARE_SIGNAL_PREFIX + slug if slug else None
+
+
+def rule_label(title: str, author: str) -> str:
+    """A rule's title with its author, as the Detection Rule License asks wherever a match
+    is shown."""
+    return f"{title} (by {author})" if author else title
 
 
 def _net_of(r: TriageRecord) -> str:
@@ -672,6 +696,14 @@ def _signals_of(r: TriageRecord, kinds: Optional[dict] = None) -> _Signals:
             signals.setdefault(sid, (sid, fe.family, "feed"))
     for entry in _trap_signals(r):
         signals.setdefault(entry[0], entry)
+    # Each Sigma rule that matched, labelled with its title and author, and each ATT&CK
+    # technique such a rule names.
+    for m in r.rule_matches:
+        sid = rule_signal_id(m.source_id, m.rule_id)
+        signals.setdefault(sid, (sid, rule_label(m.title, m.author), "rule"))
+        for t in m.techniques:
+            sid = attack_signal_id(t)
+            signals.setdefault(sid, (sid, "ATT&CK " + t, "rule"))
     return _Signals(frameworks=frameworks,
                     framework_keys=frozenset(f.casefold() for f in frameworks),
                     techniques=techniques,
@@ -1496,7 +1528,8 @@ class Api:
         # Without a stored answer the record is served exactly as before.
         exclude = ({"src_shodan"} if r.src_shodan is None else set()) | \
             (set() if r.sites else {"sites"}) | (set() if r.files else {"files"}) | \
-            (set() if r.feed_matches else {"feed_matches"})
+            (set() if r.feed_matches else {"feed_matches"}) | \
+            (set() if r.rule_matches else {"rule_matches"})
         dumped = r.model_dump(mode="json", exclude=exclude or None)
         if dumped.get("request_sequence"):
             # Request text can carry a planted value in the path or query: masked, like the
@@ -1521,7 +1554,7 @@ class Api:
         out["identity"] = _identity_view(_identity_of(r, self._rule_kinds))
         if (history := self._source_history(r)) is not None:
             out["source_history"] = history
-        if r.indicator_matches or r.behaviours or r.feed_matches:
+        if r.indicator_matches or r.behaviours or r.feed_matches or r.rule_matches:
             out["findings"] = self._findings(r)
         if r.src_shodan is not None:
             out.update(shodan=shodan_view(r.src_shodan), shodan_stored=True)
@@ -1583,6 +1616,10 @@ class Api:
         if r.feed_matches:
             out["feeds"] = [{**f.model_dump(mode="json"), "signal": feed_signal_id(f.feed_id)}
                             for f in r.feed_matches]
+        if r.rule_matches:
+            out["rules"] = [{**m.model_dump(mode="json"),
+                             "signal": rule_signal_id(m.source_id, m.rule_id)}
+                            for m in r.rule_matches]
         return out
 
     def transcript(self, query: dict[str, str], rid: str) -> tuple[int, object]:

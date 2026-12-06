@@ -287,10 +287,12 @@ def test_image_ships_the_indicator_behaviour_network_and_rule_data_files():
     sources = _copy_sources()
     assert {"detections/indicators", "detections/behaviours",
             "detections/networks", "detections/data"} <= set(sources)
-    from agents import behaviours, indicators, netclass
+    from agents import behaviours, indicators, netclass, sigmamatch
     for default in (indicators.DEFAULT_DIR, behaviours.DEFAULT_DIR, behaviours.DEFAULT_DATA_DIR,
                     netclass.DEFAULT_DIR):
         assert default.relative_to(ROOT).as_posix() in sources
+    # The Sigma matcher's field map.
+    assert sigmamatch.PIPELINE_FILE.parent.relative_to(ROOT).as_posix() in sources
     # The fetched rule data files go in with the folder, which always exists.
     lines = (ROOT / "Dockerfile").read_text().splitlines()
     at = lines.index("COPY detections/networks ./detections/networks")

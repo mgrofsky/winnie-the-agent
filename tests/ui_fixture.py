@@ -314,6 +314,55 @@ def add_feed_records(tree: Tree, name: str = "Example drop list") -> dict[str, s
     return {name: r.id for name, r in records.items()}
 
 
+RULE_A = "5b2f1c1e-0d6a-4c39-9a70-1f2e3d4c5b6a"        # synthetic Sigma rule ids
+RULE_B = "7c3e2d2f-1e7b-4d4a-8b81-2a3f4e5d6c7b"
+
+
+def add_rule_records(tree: Tree, title: str = "Example download rule",
+                     author: str = "Example Author") -> dict[str, str]:
+    """Write two SSH campaign records with Sigma rule matches beside ``build_tree``'s five,
+    through ``triage.with_rule_matches`` as triage keeps them, and return their ids by name.
+    ``rule_a`` matched ``RULE_A`` (titled ``title``, by ``author``, ATT&CK T1105) twice and
+    ``RULE_B``; ``rule_b`` matched ``RULE_A`` only."""
+
+    def at(minutes: int) -> datetime.datetime:
+        return tree.now - datetime.timedelta(minutes=minutes)
+
+    def match(rule_id, rule_title, rule_author, techniques, session):
+        return {"source_id": "example-sigma", "format": "sigma", "kind": "event",
+                "rule_id": rule_id, "title": rule_title, "author": rule_author,
+                "level": "high", "techniques": techniques,
+                "time": "2026-12-01T06:00:00+00:00", "session": session}
+
+    class Reader:
+        def __init__(self, found):
+            self.found = found
+
+        def for_item(self, ids, **kw):
+            return self.found
+
+    class Item:                      # a campaign, as with_rule_matches reads one
+        def __init__(self, ip):
+            self.connections, self.extra_connections = {"c1"}, 0
+            self.src_ip, self.protocol, self.source_verified = ip, "ssh", True
+            self.window_start = self.window_end = tree.now
+
+    a = match(RULE_A, title, author, ["T1105"], "c1")
+    b = match(RULE_B, "Example persistence rule", "", ["T1053.003"], "c2")
+    records = {
+        "rule_a": triage.with_rule_matches(
+            _record("campaign-ssh-198_51_100_91-rules", "campaign", "ssh", "198.51.100.91",
+                    at(16), "MALICIOUS"), Reader([a, a, b]), Item("198.51.100.91")),
+        "rule_b": triage.with_rule_matches(
+            _record("campaign-ssh-198_51_100_92-rules", "campaign", "ssh", "198.51.100.92",
+                    at(18), "SUSPICIOUS"), Reader([a]), Item("198.51.100.92")),
+    }
+    for r in records.values():
+        assert r.rule_matches
+        triage.write_record(r, tree.reports)
+    return {name: r.id for name, r in records.items()}
+
+
 FILE_SHA = "a1b2c3d4e5f60718" * 4                  # synthetic
 FILE_SHA_OTHER = "0f1e2d3c4b5a6978" * 4            # synthetic
 

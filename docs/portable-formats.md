@@ -73,17 +73,22 @@ in a search engine:
 - Event values have backslashes doubled and control characters written as `\xNN`, so an
   indicator containing those does not match.
 
+The same file holds the field map of the sensor's own matcher (the `winnie_match_` items,
+see [Rule matching](operations.md#rule-matching)). Those items never apply in a conversion.
+On the sensor itself SSH commands are matched: the matcher reads the normalized event, where
+they are decoded.
+
 Converting a draft with Python (the same calls the tests make):
 
 ```python
 from pathlib import Path
 from sigma.collection import SigmaCollection
 from sigma.processing.pipeline import ProcessingPipeline
-from sigma.backends.opensearch import OpensearchLuceneBackend
+from sigma.backends.elasticsearch import LuceneBackend
 
 pipeline = ProcessingPipeline.from_yaml(Path("detections/pipelines/winnie-events.yml").read_text())
 rules = SigmaCollection.from_yaml(Path("detections/pending/<file>.yml").read_text())
-print(OpensearchLuceneBackend(pipeline).convert(rules))
+print(LuceneBackend(pipeline).convert(rules))
 ```
 
 ## STIX 2.1 bundle
@@ -197,10 +202,11 @@ uv run python -c "import sys; from sigma.rule import SigmaRule; SigmaRule.from_y
 
 | Target | What was tested | Result |
 | --- | --- | --- |
-| Sigma specification | every draft kind parsed by pySigma 1.5.1 (`SigmaRule.from_yaml`) and checked with its validators, except the two that download MITRE ATT&CK and D3FEND data; ATT&CK tags are checked against a fixed pattern instead | valid |
-| Elasticsearch (Lucene query) | conversion of every draft kind with the Winnie pipeline through pysigma-backend-elasticsearch 2.1.1 (`LuceneBackend`); fixed queries compared | converts; DNS drafts refused by the pipeline on purpose |
-| OpenSearch (Lucene query) | conversion through pysigma-backend-opensearch 2.0.3 (`OpensearchLuceneBackend`); fixed queries compared | converts; DNS drafts refused by the pipeline on purpose |
-| Splunk | not tested: pysigma-backend-splunk 3.0.1 needs pySigma 2, which the Elasticsearch and OpenSearch backends do not support, so it cannot be installed alongside them | not tested |
+| Sigma specification | every draft kind parsed by pySigma 2.4.0 (`SigmaRule.from_yaml`) and checked with its validators, except the two that download MITRE ATT&CK and D3FEND data; ATT&CK tags are checked against a fixed pattern instead | valid |
+| The sensor's own matcher | every draft is run with pySigma 2.4.0's matcher and the Winnie field map against the events it was drafted from before it is written | matches; DNS drafts not applicable |
+| Elasticsearch (Lucene query) | conversion of every draft kind with the Winnie pipeline through pysigma-backend-elasticsearch 2.2.0 (`LuceneBackend`); fixed queries compared | converts; DNS drafts refused by the pipeline on purpose |
+| OpenSearch (Lucene query) | not tested: no release of pysigma-backend-opensearch supports pySigma 2, which the sensor's matcher needs | not tested |
+| Splunk | not tested | not tested |
 | A running Elasticsearch or OpenSearch | not tested: no query has been run against indexed events | not tested |
 | STIX 2.1 specification | every bundle the tests produce checked with stix2-validator 3.3.2 in strict mode (check 103 disabled, see above), plus a check that every reference resolves | valid |
 | stix2 3.0.2 (OASIS Python library) | the deterministic ids of `ipv4-addr`, `ipv6-addr` and `file` objects, and the four TLP marking definitions, compared with the library's | identical |

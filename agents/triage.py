@@ -28,7 +28,7 @@ from typing import Annotated, Callable, Iterable, Literal, Mapping, Optional
 from pydantic import (BaseModel, ConfigDict, Field, ValidationError, field_validator,
                       model_validator)
 
-from agents import analyses, chain, feedparse, feedstore, identity
+from agents import analyses, chain, feedparse, feedstore, identity, sigmamatch
 from agents.analyses import AnalysisStore, Keyed
 from agents.behaviours import BehaviourMatch, RuleSet
 from agents.indicators import IndicatorMatch, IndicatorSet
@@ -394,6 +394,74 @@ def feed_match_info(m: object) -> Optional[FeedMatchInfo]:
         return None
 
 
+# ---- rule matches ------------------------------------------------------------------------
+#
+# The Sigma rules of the operator's rule sources that matched the record's events
+# (``agents.rulematch``, read from the local match store). One entry per rule: its source,
+# id, title, author (the Detection Rule License asks that output based on a match keeps
+# it), level and ATT&CK technique ids, the first matching event's time and connection, and
+# how many events matched. Never the rule's text, pattern or the matched value. Recorded and
+# shown only; nothing acts on a rule match yet.
+
+RULE_MATCHES_MAX = 50
+RULE_TITLE_MAX = sigmamatch.TITLE_MAX
+
+
+class RuleMatchInfo(Strict):
+    source_id: str = Field(max_length=48, pattern=r"^[a-z0-9][a-z0-9_-]{0,47}$")
+    format: Literal["sigma"]
+    kind: Literal["event", "correlation"]
+    rule_id: str = Field(pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-"
+                                 r"[0-9a-f]{12}$")
+    title: str = Field(min_length=1, max_length=RULE_TITLE_MAX)
+    author: str = Field(default="", max_length=sigmamatch.AUTHOR_MAX)
+    level: Literal["", "informational", "low", "medium", "high", "critical"] = ""
+    techniques: list[Annotated[str, Field(pattern=TECHNIQUE_RE)]] = Field(
+        default_factory=list, max_length=sigmamatch.TECHNIQUES_MAX)
+    time: str = Field(default="", max_length=40)
+    session: str = Field(default="", max_length=sigmamatch.SESSION_MAX)
+    count: int = Field(default=1, ge=1)
+
+    @field_validator("title", "author", "session")
+    @classmethod
+    def _printable(cls, v: str) -> str:
+        if any(not c.isprintable() for c in v):
+            raise ValueError("a control or format character")
+        return v
+
+    @field_validator("time")
+    @classmethod
+    def _time(cls, v: str) -> str:
+        if v and not sigmamatch.TIME_RE.fullmatch(v):
+            raise ValueError("not an ISO time")
+        return v
+
+
+def rule_match_infos(matches: Iterable[dict]) -> list[RuleMatchInfo]:
+    """Stored matches (``agents.rulematch.MatchReader``, oldest first) as kept on a record:
+    one entry per source, rule and kind, with the first event's time and connection and the
+    count; at most ``RULE_MATCHES_MAX``. A match that does not validate is dropped."""
+    out: dict[tuple, RuleMatchInfo] = {}
+    for m in matches:
+        if not isinstance(m, dict):
+            continue
+        key = (m.get("source_id"), m.get("rule_id"), m.get("kind"))
+        if key in out:
+            out[key] = out[key].model_copy(update={"count": out[key].count + 1})
+            continue
+        if len(out) >= RULE_MATCHES_MAX:
+            continue
+        try:
+            out[key] = RuleMatchInfo(
+                source_id=m.get("source_id"), format=m.get("format"), kind=m.get("kind"),
+                rule_id=m.get("rule_id"), title=m.get("title"), author=m.get("author", ""),
+                level=m.get("level", ""), techniques=list(m.get("techniques") or []),
+                time=m.get("time", ""), session=m.get("session", ""))
+        except (ValidationError, ValueError, TypeError):
+            continue
+    return list(out.values())
+
+
 # ---- the structured narrative -------------------------------------------------------------
 #
 # A record's narrative is laid out in parts: a short headline, what the source did
@@ -631,6 +699,12 @@ class TriageRecord(Strict):
     # (``FeedMatchInfo``), most specific first; empty with feeds off, before they existed, or
     # with no match. Shown only; never feeds judgement, blocklists, playbooks or exports.
     feed_matches: list[FeedMatchInfo] = Field(default_factory=list, max_length=FEED_MATCHES_MAX)
+    # The Sigma rules of the rule sources that matched the record's events
+    # (``RuleMatchInfo``), in the order they first matched; empty with [rules] off, before it
+    # existed, or with no match. Shown only; never feeds judgement, blocklists, playbooks
+    # or exports.
+    rule_matches: list[RuleMatchInfo] = Field(default_factory=list,
+                                              max_length=RULE_MATCHES_MAX)
 
     @property
     def structured(self) -> bool:
@@ -1766,6 +1840,8 @@ def write_record(record: TriageRecord, reports_dir: Path) -> Path:
         exclude["behaviours"] = unset_keys
     if not record.feed_matches:
         exclude["feed_matches"] = True
+    if not record.rule_matches:
+        exclude["rule_matches"] = True
     # A file entry is written as before its optional keys existed until they are set.
     unset_files = {i: keys for i, f in enumerate(record.files)
                    if (keys := file_entry_unset(f))}
@@ -1866,6 +1942,29 @@ def with_feeds(record: TriageRecord, feeds: Optional[FeedLookupFn]) -> TriageRec
     if files is not None:
         update["files"] = files
     return record.model_copy(update=update) if update else record
+
+
+def with_rule_matches(record: TriageRecord, reader, item) -> TriageRecord:
+    """``record`` with ``rule_matches`` from ``reader`` (``agents.rulematch.MatchReader``, a
+    read of the local match store) for ``item``: an SSH session's matches by its connection
+    id; a campaign's by the connection ids it kept, and, when it counted connections it did
+    not keep, by its source address, protocol and window. Only that field changes. Never
+    raises."""
+    if reader is None or record.rule_matches:
+        return record
+    try:
+        if isinstance(item, Session):
+            found = reader.for_item([item.session_id])
+        else:
+            by_source = item.extra_connections > 0 and item.src_ip != UNVERIFIED_SOURCE \
+                and item.source_verified
+            found = reader.for_item(
+                sorted(item.connections), src_ip=item.src_ip if by_source else "",
+                protocol=item.protocol, start=item.window_start, end=item.window_end)
+        kept = rule_match_infos(found)
+    except Exception:  # noqa: BLE001 - the reader promises not to raise; belt and braces
+        kept = []
+    return record.model_copy(update={"rule_matches": kept}) if kept else record
 
 
 def _file_feed_matches(files: list[FileEntry],
@@ -2106,7 +2205,7 @@ def _match_text(b) -> str:
 
 
 def findings_lines(r: TriageRecord) -> list[str]:
-    """Short lines for the record's behaviour, indicator and feed matches. A behaviour on a
+    """Short lines for the record's behaviour, indicator, feed and rule matches. A behaviour on a
     record that also matched an indicator naming a framework is described as like that
     framework, never as attributed to it."""
     frameworks = sorted({m.framework for m in r.indicator_matches if m.framework})
@@ -2119,6 +2218,9 @@ def findings_lines(r: TriageRecord) -> list[str]:
     out += [f"feed {m.feed_name}: {m.value}" + (f", feed of {m.feed_date[:10]}"
                                                  if m.feed_date else "")
             for m in r.feed_matches]
+    out += [f"rule {m.title}" + (f" (by {m.author})" if m.author else "")
+            + (f": {m.level}" if m.level else "") + f", {_plural(m.count, 'event')}"
+            for m in r.rule_matches]
     return out
 
 
@@ -2190,7 +2292,8 @@ def run_triage(log_path: os.PathLike | str, reports_dir: os.PathLike | str, llm:
                rdns: Optional[PtrLookup] = None,
                record_events: Optional[dict] = None,
                feeds: Optional[FeedLookupFn] = None,
-               bazaar: Optional[BazaarLookupFn] = None) -> dict:
+               bazaar: Optional[BazaarLookupFn] = None,
+               rule_matches=None) -> dict:
     """Triage what finished since the last run.
 
     The cursor is saved after every item, so a crash or provider outage loses nothing.
@@ -2203,7 +2306,8 @@ def run_triage(log_path: os.PathLike | str, reports_dir: os.PathLike | str, llm:
     ``shodan`` (``agents.internetdb.InternetDbReader.info``), what InternetDB knew about it;
     with ``feeds`` (``agents.feeds.FeedMatcher``), the enabled threat feeds that held it
     and its captured uploads' hashes; with ``bazaar`` (``agents.bazaar.BazaarReader``), what
-    MalwareBazaar said about those hashes.
+    MalwareBazaar said about those hashes; with ``rule_matches``
+    (``agents.rulematch.MatchReader``), the stored Sigma rule matches of its events.
     With ``indicators`` and ``rules``, each campaign record lists the indicator entries
     and behaviour rules it matched (``campaign_findings``). With ``analyses_store`` and a
     model, a session or campaign whose command sequence has a stored analysis gets it with
@@ -2316,9 +2420,9 @@ def run_triage(log_path: os.PathLike | str, reports_dir: os.PathLike | str, llm:
         if on_record is not None:
             on_record(record)
         if not dry_run:
-            write_record(with_feeds(with_rdns(with_shodan(
+            write_record(with_rule_matches(with_feeds(with_rdns(with_shodan(
                 with_geo(_attribute(record, ht_sources), geo), shodan), name), feeds),
-                reports_dir)
+                rule_matches, s), reports_dir)
             cursor.mark(s.session_id, s.last_offset)
             save()
         written.append(record.id)
@@ -2360,9 +2464,9 @@ def run_triage(log_path: os.PathLike | str, reports_dir: os.PathLike | str, llm:
         if on_record is not None:
             on_record(record)
         if not dry_run:
-            write_record(with_bazaar(with_feeds(with_rdns(with_shodan(
+            write_record(with_rule_matches(with_bazaar(with_feeds(with_rdns(with_shodan(
                 with_geo(_attribute(record, ht_sources), geo), shodan), name), feeds), bazaar),
-                reports_dir)
+                rule_matches, c), reports_dir)
             for cid in member_ids:
                 cursor.mark(cid, c.last_offset)
             save()

@@ -439,6 +439,34 @@ authentication only and are never rendered into a prompt.
     from attacker text, and uploads from `never_act_on` networks or the sensor's address
     are not looked up. Each answer field is checked against a strict pattern, and the
     family is display only.
+- **Rule matching.** Sigma rules from the rule sources that are on, matched against the
+  sensor's own normalized events, off by default (`[rules]`, see
+  [operations.md](operations.md#rule-matching)). It runs in the agents process, never in a
+  honeypot container, and makes no network request.
+  - *Rule files are untrusted input.* Whoever writes a rule source controls the rules. A
+    file is refused past `max_file_bytes`, a YAML nesting depth or node count, or when it
+    holds an anchor or alias (nothing is expanded), and rules are read up to a count per
+    source and in all. Rules are parsed into pySigma's objects, and every field a rule names
+    must be in the field map before a matcher is built. pySigma's matcher then generates
+    Python source for each rule, with the rule's values written as quoted literals
+    (`repr`), and runs it with `exec`; a flaw in that quoting would let a rule file run
+    code in the agents process. Take rule sources only from providers you trust that far.
+  - *Patterns.* Regular expressions run on RE2 (linear time, a memory cap per pattern, its
+    own error logging off so a refused pattern is never written out). A pattern RE2 cannot
+    run leaves its rule out. Each event has a time budget across its rules, and one rule's
+    error never stops the others.
+  - *Attacker text.* Events come from the log as normalized fields of fixed types; strings
+    are clipped and other types left out before any rule sees them.
+  - *What is kept.* The store, the records, the logs, the status and the console hold a
+    match's rule labels (title, author, level, ATT&CK ids), the event's time, protocol,
+    connection and source address, and counts. Rule text, patterns and matched values are
+    never stored, printed or logged; errors carry the exception type only. Titles and
+    authors are cut, cleaned of control characters and shown as text.
+  - *Matches are display only*, like feed matches: they never change a judgement, a block,
+    a playbook or an export.
+  - *Detection drafts.* The detect agent checks each Sigma rule it drafts with the same
+    matcher against the events it was drafted from; a draft that matches none of them is not
+    written. Drafts still need human approval.
 - **Notification content.** Built from structured fields; attacker-derived URLs, domains,
   addresses and `@` are defanged in chat, email and ticket outputs; the enrichment
   response is treated as untrusted and flattened to a few short scalar fields.

@@ -18,6 +18,7 @@ dependencies = [
     "anthropic",
     "langchain-anthropic>=1.7.10",
     "pyyaml>=6.0.3",
+    "pysigma==2.4.*",
 ]
 
 [project.optional-dependencies]
@@ -29,13 +30,10 @@ geoip = ["maxminddb>=2.6"]
 dev = [
     "pytest",
     "pytest-asyncio",
-    # Checks of the portable outputs (docs/portable-formats.md): Sigma rules are parsed and
-    # converted with the Sigma project's own library and two published backends, STIX
-    # bundles are checked with the OASIS validator. Not needed at run time.
-    # The Elasticsearch and OpenSearch backends require pySigma below 2.0.
-    "pysigma==1.5.1",
-    "pysigma-backend-elasticsearch==2.1.1",
-    "pysigma-backend-opensearch==2.0.3",
+    # Checks of the portable outputs (docs/portable-formats.md): Sigma drafts are converted
+    # with a published pySigma backend, STIX bundles are checked with the OASIS validator.
+    # Not needed at run time. (pySigma itself is a runtime dependency: agents/sigmamatch.py.)
+    "pysigma-backend-elasticsearch==2.2.0",
     "stix2==3.0.2",
     "stix2-validator==3.3.2",
 ]

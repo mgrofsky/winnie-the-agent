@@ -550,6 +550,33 @@ exchange stage of `ship` and `run-all`, in the process with egress (see
 [operations.md](operations.md#malwarebazaar-lookups)); triage only reads its answer file, so
 a file shows an answer on records written after the answer arrived.
 
+With `[rules] enabled`, a record also carries the Sigma rules that matched its events:
+
+| Field | What it holds | Cap |
+|---|---|---|
+| `rule_matches` | per rule source, rule and kind: `source_id`, `format` (`sigma`), `kind` (`event` or `correlation`), `rule_id` (the rule's UUID), `title`, `author`, `level`, `techniques` (ATT&CK ids from the rule's tags), `time` and `session` (the first matching event's time and connection) and `count` | 50; titles and authors of 200 printable characters |
+
+The rule match stage (`agents/rulematch.py`, `python -m agents rules match`, and the first
+stage of `run-all`) reads the event log from its own cursor
+(`<state dir>/rulematch_cursor.json`), normalizes each line (`agents/normevent.py`) and
+matches it with `agents/sigmamatch.py`: pySigma's rule parser and compiled matcher, the
+field map of `detections/pipelines/winnie-events.yml`, RE2 for regular expressions and a
+time budget per event. The matches go to `<state dir>/rulematches.sqlite`, a SQLite file of
+mode 0600: one row per event and rule (keyed by a digest of the log line, the source, the
+rule and the kind, so a line read twice adds nothing), indexed by connection id and by
+source address and time, capped at `[rules] max_stored` rows and expiring with
+`[agents] record_retention_days`. The cursor is saved after the rows are stored. A row holds
+the rule's labels and the event's time, protocol, connection and source address, never rule
+text or a matched value.
+
+Triage reads the store read-only: an SSH session's matches by its connection id; a
+campaign's by the connection ids it kept, and, when it counted connections it did not keep
+and its source is proven, by its source address (or IPv6 /64) and protocol within its
+window. Rule matches are shown on the record page, in the digest and as console signals
+(`rule.<source id>.<rule id>` and `attack.<technique id>`), each title with its author.
+They never feed `judgement`, blocklists, playbooks, OTX, STIX or sightings, and the key is
+written only when there is a match.
+
 The `service_chain` and `client_mix` rules read `<state dir>/chain_ledger.json`, which
 triage updates from every line it reads and saves before its cursor moves: per source and
 minute, the destination ports, and short hashes of HTTP paths, of requests carrying an

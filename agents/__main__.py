@@ -1,5 +1,5 @@
 """CLI: python -m agents {triage,respond,digest,tune,detect,ship,run-all,queue,approve,reject,unblock,
-enforce,playbooks,ui,stix,learned,analyses,behaviours,netclass,wordlists,feeds,bazaar}.
+enforce,playbooks,ui,stix,learned,analyses,behaviours,netclass,wordlists,feeds,bazaar,rules}.
 
 Directories:
 - ``--data-dir``: the front-ends' data directory (log, sensor seed). Only read here, except
@@ -33,6 +33,12 @@ state; ``feeds test <id>`` fetches and parses one feed without saving it (``agen
 that are due (``--force``: also those that are not; or the one named) and ``bazaar status``
 shows the answers kept (``agents.bazaar``, ``[connector.malwarebazaar]``). ``ship`` and
 ``run-all`` run the lookup when it is enabled.
+
+``rules match`` matches the new event log lines against the Sigma rules of the rule sources
+that are on and stores the matches; ``rules status`` shows each source's rules loaded, left
+out and not applicable, its matches in the last day and the cursor lag (``agents.rulematch``,
+``[rules]``, off by default). ``run-all`` runs the match before triage when it is enabled,
+and triage puts the stored matches on each record.
 
 ``enforce <address>`` moves one tracked blocklist entry to enforced (``[respond]
 track_before_enforce``).
@@ -467,12 +473,13 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
                                             "ship", "run-all", "queue", "approve", "reject", "unblock",
                                             "enforce", "playbooks", "ui", "stix", "learned",
                                             "analyses", "behaviours", "netclass",
-                                            "wordlists", "feeds", "bazaar"])
+                                            "wordlists", "feeds", "bazaar", "rules"])
     parser.add_argument("target", nargs="?", help="approval id for approve / reject; address "
                                                   "or network for unblock; address for "
                                                   "enforce; fetch or verify for wordlists; "
                                                   "fetch, status or test for feeds; lookup "
-                                                  "or status for bazaar")
+                                                  "or status for bazaar; match or status "
+                                                  "for rules")
     parser.add_argument("item", nargs="?", help="feeds fetch / test: the feed id; bazaar "
                                                 "lookup: one SHA-256")
     parser.add_argument("--force", action="store_true",
@@ -615,6 +622,11 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
     if args.command == "netclass":
         results["netclass"] = _netclass(cp, validate=args.validate)
         return results
+
+    def _rules_settings():
+        from agents import rulematch
+
+        return rulematch.RulesSettings.from_config(cp, state, detections)
     if args.command == "playbooks":
         from agents.playbooks import load_playbooks, tier_of
 
@@ -969,6 +981,24 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
 
         return _stix() if args.dry_run else locked(_stix)
 
+    if args.command == "rules":
+        from agents import rulematch
+
+        try:
+            rule_settings = _rules_settings()
+        except rulematch.ConfigError as exc:
+            results["rules"] = {"error": str(exc)[:200]}
+            return results
+
+        def _rules() -> dict:
+            results["rules"] = rulematch.command(rule_settings, args.target, state, log_path,
+                                                 dry_run=args.dry_run)
+            return results
+
+        if args.target == "match" and not args.dry_run:
+            return locked(_rules)
+        return _rules()
+
     if args.command == "tune" and (args.history or args.rollback is not None):
         from agents.tuner import history, rollback
 
@@ -1044,6 +1074,41 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
 
             return reader_from_config(cp, state)
 
+        def _rule_reader():
+            # The local rule match store, read only; None when [rules] is off or a setting
+            # is bad. Never raises: a problem here leaves rule matches off records, never
+            # stops triage.
+            from agents import rulematch
+
+            try:
+                if _rules_settings().enabled:
+                    return rulematch.MatchReader(rulematch.store_path(state))
+            except Exception as exc:  # noqa: BLE001 - the type only; triage still runs
+                log.warning("rule matches are off this run (%s)", type(exc).__name__)
+            return None
+
+        if args.command == "run-all":
+            def _rules_stage() -> None:
+                """Sigma rule matching of the new log lines, before triage reads the
+                matches. Off unless ``[rules] enabled``; a failure never stops a run."""
+                from agents import rulematch
+
+                try:
+                    settings = _rules_settings()
+                    if settings.enabled:
+                        results["rules"] = rulematch.run(settings, state, log_path,
+                                                         dry_run=args.dry_run)
+                except rulematch.ConfigError as exc:
+                    failed = {"error": str(exc)[:200]}
+                    results["rules"] = failed
+                    log.error("%s", failed["error"])
+                except Exception as exc:  # noqa: BLE001 - the type only; messages may quote a rule
+                    failed = {"error": f"rule matching failed ({type(exc).__name__})"}
+                    results["rules"] = failed
+                    log.error("%s", failed["error"])
+
+            _rules_stage()
+
         if args.command in ("triage", "run-all"):
             log_state, log_error = runtime.event_log_state(log_path)
             if log_state == "missing":
@@ -1074,7 +1139,7 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
                         indicators=indicators_from_config(cp), rules=rules_from_config(cp),
                         analyses_store=_analyses_store(cp, state, llm),
                         rdns=rdns_from_config(cp, state), feeds=_feed_matcher(),
-                        bazaar=_bazaar_reader())
+                        bazaar=_bazaar_reader(), rule_matches=_rule_reader())
 
                 stage("triage", _triage)
         if args.command in ("respond", "run-all") and \
@@ -1181,7 +1246,7 @@ def log_rotation_status(results: dict, *, log_path, state, readers, local=None,
 
 def main(argv=None) -> int:
     results = run(argv)
-    for name in ("learned", "analyses", "behaviours", "wordlists", "feeds", "bazaar"):
+    for name in ("learned", "analyses", "behaviours", "wordlists", "feeds", "bazaar", "rules"):
         item = results.get(name)
         if isinstance(item, dict) and "text" in item:
             print(item.pop("text"))

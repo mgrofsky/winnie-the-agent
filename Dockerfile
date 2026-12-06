@@ -30,6 +30,7 @@ COPY detections/behaviours ./detections/behaviours
 COPY detections/networks ./detections/networks
 COPY detections/data ./detections/data
 COPY detections/feeds ./detections/feeds
+COPY detections/pipelines ./detections/pipelines
 # The AWS bootstrap (deploy/aws/sensor.yaml) copies these out of the image onto the host:
 # the config renderer, and with the tailnet option the egress rules and the tailscaled unit.
 COPY deploy/aws/render_config.py ./deploy/aws/render_config.py

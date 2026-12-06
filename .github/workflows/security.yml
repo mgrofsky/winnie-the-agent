@@ -100,9 +100,10 @@ jobs:
         run: uv run --frozen --no-sync ruff check --output-format github
 
       # Every package in uv.lock (all extras and groups), checked by hash without resolving.
-      # PYSEC-2026-2447: diskcache, pulled in only by the test-only pysigma, unpickles what
+      # PYSEC-2026-2447: diskcache (now diskcache-community, through pysigma) unpickles what
       # is in its cache directory, so it needs an attacker who can write there; no fixed
-      # release exists.
+      # release exists. pysigma imports it only for its MITRE data downloads, which the
+      # sensor's matcher never loads (tests/test_sigmamatch.py checks the imports).
       - name: Audit locked dependencies
         run: |
           uv export --frozen --format requirements-txt --all-extras --all-groups \

@@ -1775,7 +1775,8 @@ A rule source is a feed that brings detection rules instead of a list: kind `sig
 rules, `.yml` and `.yaml`), `yara` (`.yar` and `.yara`) or `stix` (STIX 2.1 bundles,
 `.json`). The rules are data the operator fetches from a provider of their choice with their
 own key, or keeps in a local folder; they are stored on the sensor and never shown or sent
-anywhere. A rule source is added, switched, keyed and tested like any other feed, in
+anywhere. Sigma rules are matched against the sensor's own events when
+[rule matching](#rule-matching) is on. A rule source is added, switched, keyed and tested like any other feed, in
 `feeds.toml` or on the Feeds screen, and takes one of three formats:
 
 - `file`: the download is one rule file.
@@ -1906,6 +1907,117 @@ fetch = false
 enabled = true
 lookup = false
 ```
+
+## Rule matching
+
+The Sigma rules of the rule sources that are on are matched against what this sensor
+observed: one normalized event at a time (the record `agents/normevent.py` builds from each
+log line), per source address. This is not a SIEM: there is no log store, search or query
+language, and a rule only ever sees this sensor's own events. A match is shown beside a
+record for context and never changes its judgement, the blocklist, playbooks or any
+export.
+
+### Turning it on
+
+1. Turn on `[feeds] enabled` and at least one rule source of kind `sigma` (for example
+   `sigmahq-core`, or your own rules as a `folder` source; see [Rule sources](#rule-sources)).
+2. Turn on rule matching in `config.ini`:
+
+   ```ini
+   [rules]
+   enabled = true
+   ```
+
+3. `python -m agents rules match` matches the log lines written since the last call, and
+   `run-all` does the same before triage, so the records it writes carry their matches.
+
+With `[rules]` off (the default) nothing is loaded or stored, and triage looks nothing up.
+
+### The field map
+
+Sigma rules name the fields of the log they were written for. The map from those names to
+the normalized event's fields lives in `detections/pipelines/winnie-events.yml`, in the
+items whose id starts with `winnie_match_`. Each log source the sensor fills is limited to
+the protocols and events that carry it, so a rule is only ever tried on events it could
+describe:
+
+| Log source | Events | Sigma fields | Event fields |
+|---|---|---|---|
+| `category: process_creation`, `product: linux` | SSH and Telnet commands | `CommandLine`, `Image` (the first word), `User` | `command`, `command_image`, `username` |
+| `category: webserver` | HTTP and S3 requests | `cs-method`, `cs-uri-stem`, `cs-uri-query`, `cs-uri`, `cs-user-agent`, `cs-host`, `cs-referer`, `sc-status`, `c-ip` | `http_method`, `http_path`, `http_query`, `http_uri`, `http_user_agent`, `http_host`, `http_referer`, `http_status`, `src_ip` |
+| `category: proxy` | HTTP and S3 requests | `c-uri`, `c-uri-stem`, `c-uri-query`, `c-useragent`, `cs-method`, `cs-host`, `cs-referer`, `sc-status`, `c-ip` | as for `webserver` |
+| `category: database` | PostgreSQL, MySQL and MSSQL statements | `Query`, `query`, `Statement` | `statement` |
+| `category: authentication` | login attempts on any protocol | `User`, `UserName`, `TargetUserName`, `IpAddress`, `SourceIp`, `Outcome`, `EventOutcome` | `username`, `src_ip`, `auth_outcome` (`success` or `failure`) |
+| `product: redis` | Redis commands | keywords | the command text |
+| `product: postfix` | SMTP commands | keywords; `Relay access denied` reads as the sensor's `SMTP relay attempt` | the message |
+| `product: winnie` | every event | the normalized event's own field names | as named |
+
+A keyword (a value with no field) is looked for in the event's text fields, not in its
+protocol, event name, session, sensor or time. `product: winnie` is for rules written for
+this sensor: they name the event fields directly, such as `http_x_forwarded_for|cidr`.
+
+### Rules that are not applicable
+
+A rule is loaded only when its log source is one of the above and every field it names
+(negated ones and field references included) is in the map. Any other rule is counted as
+not applicable and left alone: a Windows or cloud rule, a DNS or file event rule, or one
+that names a field the sensor never writes. A field that is never there would make a `not`
+over it always true, so such a rule is never half applied.
+
+What is matched, and the bounds (`[rules]` in `config.ini`):
+
+- Regular expressions run on RE2, which has no backtracking: a pattern RE2 cannot run
+  (backreferences, lookarounds) leaves its rule out, counted as not supported.
+- Each event has a time budget, `event_time_ms` (50); its remaining rules are skipped and
+  the event is counted as cut short.
+- A rule file over `max_file_bytes` (1 MiB), nesting deeper than `max_yaml_depth` (32) or
+  with more than `max_yaml_nodes` (100,000) nodes is left out, and so is any file with a
+  YAML anchor or alias. At most `max_rules_per_source` (5,000) rules are read per source and
+  `max_rules` (20,000) in all.
+- Collection actions (`action: global` and the like) and rules without a UUID `id` or a
+  title are left out, and so are correlation rules, counted as such.
+- Each call reads at most `max_lines_per_run` (20,000) lines and `max_bytes_per_run`
+  (32 MiB) of the log; the rest waits for the next call, and the result says how far
+  behind the log the stage is (`lag_bytes`).
+- The store keeps at most `max_stored` (100,000) matches and none older than
+  `[agents] record_retention_days`.
+
+### Commands
+
+```sh
+python -m agents rules match            # match the new log lines, store the matches
+python -m agents rules match --dry-run  # match, store nothing, leave the cursor
+python -m agents rules status           # per source: loaded, not applicable, left out, matches
+```
+
+`rules status` lists, per rule source, the rules loaded, the rules not applicable, the rules
+left out by reason, the matches of the last day and whether the source is stale, and the
+stage's lag behind the log in bytes. No rule text, pattern or matched value is printed,
+logged or stored.
+
+The stage keeps its place in `<state-dir>/rulematch_cursor.json`, the same kind of cursor the
+triage and export readers use, so a rotated, truncated or rewritten log is read again from
+its start. The matches go to `<state-dir>/rulematches.sqlite` (owner only), one row per event
+and rule, and the cursor is saved only after they are stored: a line read twice stores
+nothing new.
+
+### What a match looks like
+
+- **On the record.** Triage adds `rule_matches` to a record: per rule, its source id, rule
+  id, title, author, level, ATT&CK technique ids, the kind (`event` or `correlation`), the
+  first matching event's time and connection, and the count. An SSH session gets the
+  matches of its connection; a campaign those of the connections it kept, and, when it
+  counted more than it kept, those of its source address (or IPv6 /64) and protocol within
+  its window. At most 50 rules per record.
+- **On the record page** they are listed under "Rule matches" with the title, the level, the
+  count, the author and the ATT&CK techniques.
+- **In the digest** each is a line such as
+  `rule Redis dump directory changed (by Example Author): high, 2 events`.
+- **In the console** each rule is a signal, `rule.<source id>.<rule id>`, labelled with its
+  title and author, and each technique such a rule names is a signal, `attack.<id>` (lower
+  case), both under the Rules heading of the Records screen's Signals filter.
+- Rule authors are credited wherever a rule's title is shown, as the Detection Rule License
+  that SigmaHQ's rules carry asks.
 
 ## MalwareBazaar lookups
 
