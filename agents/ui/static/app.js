@@ -6567,7 +6567,7 @@
   // ---- screen: settings -----------------------------------------------------------------
 
   // A docs page and anchor the server names from its fixed table, shown as text.
-  const DOC_RE = /^[a-z]+\.md(#[a-z0-9-]+)?$/;
+  const DOC_RE = /^[a-z]+(-[a-z]+)*\.md(#[a-z0-9-]+)?$/;
   const DOCS_HOST = "github.com";
   const DOCS_PATH = "/mgrofsky/winnie-the-agent/blob/main/docs/";
   // How the console read config.ini at start, from GET /api/settings' configuration.file.

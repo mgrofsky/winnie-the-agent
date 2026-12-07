@@ -135,7 +135,7 @@ DOCS: dict[str, str] = {
     "suricata": "configuration.md", "connector.otx": "configuration.md",
     "connector.s3_events": "configuration.md",
 }
-_DOC_RE = re.compile(r"[a-z]+\.md(?:#[a-z0-9-]+)?")
+_DOC_RE = re.compile(r"[a-z]+(?:-[a-z]+)*\.md(?:#[a-z0-9-]+)?")
 # Where the docs are read: the project's public repository.
 DOCS_BASE = "https://github.com/mgrofsky/winnie-the-agent/blob/main/docs/"
 

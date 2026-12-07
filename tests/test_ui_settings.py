@@ -354,3 +354,12 @@ def test_the_route_needs_a_session_and_refuses_a_post(tree):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_every_docs_entry_names_a_page_that_exists_and_passes_the_link_check():
+    from pathlib import Path
+    docs = Path(__file__).resolve().parent.parent / "docs"
+    for section, doc in settingsscreen.DOCS.items():
+        assert settingsscreen._DOC_RE.fullmatch(doc), (section, doc)
+        assert (docs / doc.split("#", 1)[0]).is_file(), (section, doc)
+    assert settingsscreen.DOCS["actor"] == "actor-assessment.md"
