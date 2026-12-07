@@ -18,14 +18,16 @@ each model can and cannot influence.
 
 The diagram reads left to right, one row per kind of model call. The front-ends zone holds the
 SSH and Telnet shell, the session summary and the protocol traps. The agents zone holds triage,
-tune and detect.
+tune, detect and the actor assessment.
 
 1. **Origins.** Visitors, in the Internet band at the bottom, send shell lines with a login
    name and protocol requests. SSH accepts any login name that is not in the account list,
    with any password, so the login name is visitor text too. The shell keeps each session's
    history of lines and replies. The agents read the event log, the triage records
    (usernames and SIP extensions tried at least three times) and the indicators in those
-   records. Bundled data: the persona prompt (`[llm] system_prompt` and the prompt file), the
+   records. The actor assessment reads evidence rows built in code from a source's triage
+   records and, when the OTX lookup is on, from the stored OTX pulse answers: pulse names,
+   authors and adversaries are third-party text. Bundled data: the persona prompt (`[llm] system_prompt` and the prompt file), the
    scenario's host profile, the fixed prompts and output schemas in the code, and the
    settings that pick each provider and model.
 2. **Changes made before the model.** Each change sits on the row of the data it screens:
@@ -46,13 +48,17 @@ tune and detect.
      candidates.
    - Detect sends one line: an indicator type and two counts. It makes at most 10 calls a
      run.
+   - The actor assessment calls no model unless `[actor] model` is on (it is off by default).
+     OTX text in a row is cleaned, clipped and quoted, InternetDB rows are never sent, and the
+     rows are wrapped as untrusted data. It makes at most `[actor] max_calls_per_run` calls a
+     run (5 by default), and a stored answer for the same rows means no call.
 3. **The model.** There are two clients with separate settings:
    - The persona client (LangChain) serves the SSH and Telnet shell and the session summary.
      It uses one provider from `[llm] llm_provider`: OpenAI, Azure, Ollama, Amazon Bedrock,
      Gemini or Anthropic. It binds no tools and trims the history to `trimmer_max_tokens`
      (64,000 by default).
    - The JSON client (`agents/llm.py`) serves the traps, inside the front-ends process, and
-     triage, tune and detect, inside the agents container. Its provider is
+     triage, the actor assessment, tune and detect, inside the agents container. Its provider is
      `[agents] provider`, Anthropic or Amazon Bedrock. It offers no tools and asks for one
      JSON object that must validate against a schema. A refusal counts as a failed answer.
      The agents' calls share a cap of 20 a run and 500 a UTC day.
@@ -77,6 +83,8 @@ tune and detect.
      change passes the tuner's fixed fences.
    - Detect takes a title of at most 100 characters and a description of at most 400, limited
      to a fixed character set. The rule body comes from a code template.
+   - The actor assessment takes a label, a confidence and row numbers. Code checks every
+     number and the citation rules; an answer that fails keeps the rules answer.
 5. **Human decision and resting place.**
    - Persona and trap replies go back to the visitor's own session or connection after the
      code checks.
@@ -92,6 +100,8 @@ tune and detect.
    - Detect writes Sigma drafts and `provenance.json` to `detections/pending/`. A draft moves
      to `detections/approved/` only when the operator approves a queued `publish_detection`
      action.
+   - Actor assessments go to `reports/actors/`, which the console shows. Nothing acts on
+     them.
    - When `[connector.s3_events]` is on (it is off by default), the export stage copies every
      complete event log line to an S3 bucket, persona replies and session summaries included.
 6. **The record.** The event log, the export of it, and the analyst call counter; see
@@ -141,7 +151,8 @@ lighter strokes on dark fills.
 - **Visitors (replies).** Two zones, one around the visitor's shell session and one around
   the visitor's protocol connection, where persona and trap replies end up (flow 5). Only
   the reply arrows enter them.
-- **Agents container.** Triage, tune and detect, their JSON client and the analyst key. The
+- **Agents container.** Triage, tune, detect and the actor assessment, their JSON client and
+  the analyst key. The
   agents never send anything to a visitor.
 - **The record.** The event log, the analyst call counter and the export stage that copies
   the log out when it is on.
@@ -163,8 +174,9 @@ lighter strokes on dark fills.
 6. **The event log.** It keeps every shell input and reply, with the step that answered it.
    It also keeps each trap request with its rung, and the SSH session summary with its
    judgement.
-7. **Analyst calls.** Triage, tune and detect send their wrapped prompts to the analyst
-   provider and get JSON back (`agents/triage.py`, `agents/tuner.py`, `agents/detect.py`).
+7. **Analyst calls.** Triage, tune, detect and the actor assessment send their wrapped prompts
+   to the analyst provider and get JSON back (`agents/triage.py`, `agents/tuner.py`,
+   `agents/detect.py`, `agents/actor.py`).
    Triage reads its input from the event log.
 8. **Tune and detect input.** Tune sends candidates built from triage records; detect sends
    an indicator type and two counts.
@@ -179,8 +191,11 @@ lighter strokes on dark fills.
     sends one source's numbered evidence rows, built in code from its triage records and
     wrapped as untrusted data, to the analyst provider (`agents/actor.py`). The answer is a
     label, a confidence and row numbers. Code checks every number and the citation rules,
-    in which baseline rows never count; an answer that fails keeps the rules answer. It is written to `reports/actors/` and shown in
-    the console; nothing acts on it. See [Actor assessment](../actor-assessment.md).
+    in which baseline rows never count; an answer that fails keeps the rules answer. It is
+    written to `reports/actors/` and shown in the console; nothing acts on it. OTX pulse text
+    (pulse names, authors and adversaries) reaches the analyst model only inside the
+    untrusted block, and only when the OTX lookup (`[connector.otx] lookup`, `read` or `true`)
+    and `[actor] model` are both on. See [Actor assessment](../actor-assessment.md).
 
 ## Records of model calls
 
