@@ -397,10 +397,18 @@ class RulesScreen:
                 if not rules:
                     return NOTHING
                 new = self._load_for_change()
+                defaults = {(r.kind, r.id): r.default_on
+                            for r in shipped_rules(*self.shipped()[:2])}
                 for kind in KINDS:
-                    ids = {x["id"]: False for x in rules if x["kind"] == kind}
+                    # Off is a choice for a rule that ships on; for one that ships off (and
+                    # was turned on by choice) the choice is removed, as the switch does.
+                    ids = {x["id"]: False for x in rules if x["kind"] == kind
+                           and defaults.get((kind, x["id"]), True)}
                     if ids:
                         new = new.with_choices(KINDS[kind], ids)
+                    for x in rules:
+                        if x["kind"] == kind and not defaults.get((kind, x["id"]), True):
+                            new = new.without_choice(KINDS[kind], x["id"])
                 batch = "b-" + secrets.token_hex(6)
                 self._commit(new, {"action": "bulk off", "batch": batch, "source": source,
                                    "min_records": min_records, "days": days,

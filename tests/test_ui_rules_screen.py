@@ -340,6 +340,24 @@ def test_the_bulk_action_turns_off_exactly_the_preview_as_one_audited_batch(tree
     assert by_id(rules(api))[("indicator", SQLMAP)]["on"] is False
 
 
+def test_the_bulk_action_drops_the_choice_of_a_rule_that_ships_off(tree):
+    scenario(tree)
+    shipped = load_rules()
+    rs = type(shipped)([r.model_copy(update={"enabled": False}) if r.id == CHAIN else r
+                        for r in shipped.rules], shipped.errors, shipped.inactive)
+    api = make_api(tree, shipped=lambda: (load_indicators(), rs,
+                                          {"indicators": True, "behaviours": True}))
+    api.post("/api/rules/switch", {"kind": "behaviour", "id": CHAIN, "on": True})
+    assert dict(rulechoices.load(choices_file(tree)).behaviours) == {CHAIN: True}
+    body = preview(api, source="lab-sigma", min_records=2)
+    assert {r["id"] for r in body["rules"]} == {SQLMAP, CHAIN}
+    assert api.post("/api/rules/bulk_off", {"source": "lab-sigma", "min_records": 2,
+                                            "preview_hash": body["preview_hash"]})[0] == 200
+    c = rulechoices.load(choices_file(tree))
+    assert dict(c.behaviours) == {} and dict(c.indicators) == {SQLMAP: False}
+    assert by_id(rules(api))[("behaviour", CHAIN)]["on"] is False
+
+
 def test_the_bulk_action_refuses_a_list_that_changed_since_the_preview(tree):
     scenario(tree)
     api = make_api(tree)

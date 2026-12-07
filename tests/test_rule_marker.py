@@ -389,7 +389,7 @@ def _connectors(state: Path):
     return conn, transport, FakeSMTP
 
 
-def _console_answers(api, record, day: str) -> list:
+def _console_answers(api, record, day: str, source_gone: bool = False) -> list:
     """Every GET route of the console, each pattern filled with this record, its connection,
     the digest's day and a draft detection."""
     from agents.ui.api import NOT_FOUND
@@ -411,7 +411,7 @@ def _console_answers(api, record, day: str) -> list:
         for query in extra.get(path, [{}]):
             code, body = api.get("/api/" + path, query)
             # A removed source is refused by the bulk preview; its answer is checked too.
-            ok = (200, NOT_FOUND[0], 400) if path == "rules/covered" else (200, NOT_FOUND[0])
+            ok = (400,) if path == "rules/covered" and source_gone else (200, NOT_FOUND[0])
             assert code in ok, (path, code)
             out.append(body)
     return out
@@ -599,6 +599,8 @@ def _everything(tmp_path, scen: Scenario, *, show_titles: bool = True,
     outputs += _console_answers(api, record, day)
     covered = _covered_by(outputs)                                  # not vacuous
     assert {c["rule_id"] for c in covered} & set(scen.rule_ids)
+    previews = [b for b in outputs if isinstance(b, dict) and "preview_hash" in b]
+    assert [r["id"] for b in previews for r in b["rules"]] == [SHIPPED_BEHAVIOUR]
     files = [p for p in _every_file(state, tree.root, tmp_path / "otx", q)
              if (state / "rules") not in p.parents]
     return outputs, files
@@ -701,7 +703,8 @@ def test_records_written_before_titles_were_hidden_follow_the_switch(
     titles = ruletitles.policy(fs)
     assert titles.hides(scen.source_id)
     (record,) = [r for r in load_records(reports) if r.rule_matches and r.protocol == "redis"]
-    outputs: list = _console_answers(api, record, LATER.date().isoformat())
+    outputs: list = _console_answers(api, record, LATER.date().isoformat(),
+                                     source_gone=case != "hidden")
     assert all(c["title"] == c["rule_id"] for c in _covered_by(outputs))
     later = LATER + datetime.timedelta(minutes=5)
     # Decided after the switch: from the console, and as the CLI does.

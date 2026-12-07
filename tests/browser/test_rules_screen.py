@@ -151,9 +151,10 @@ def test_a_cut_window_is_shown_and_cannot_be_applied(signed_in, lab, monkeypatch
     page.get_by_role("button", name="Preview").click()
     expect(page.locator("main")).to_contain_text("Only 6 records of the window were read")
     expect(page.locator("main")).to_contain_text("Preview with fewer days.")
-    apply = page.get_by_role("button", name="Turn these off")
-    if apply.count():
-        expect(apply).to_be_disabled()
+    preview = page.locator("table", has=page.get_by_role("columnheader", name="Would turn off"))
+    expect(preview).to_contain_text(SQLMAP_NAME)       # what was read is listed, marked cut
+    expect(page.get_by_role("button", name="Turn these off")).to_have_count(1)
+    expect(page.get_by_role("button", name="Turn these off")).to_be_disabled()
     assert not rulechoices.path(lab.tree.state).exists()
     assert seen.problems() == []
 
