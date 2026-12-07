@@ -230,7 +230,13 @@ SIGNAL_RE = re.compile(f"(?:{SIGNAL_ID_PATTERN})|(?:{RULE_SIGNAL_PATTERN})")
 SUMMARY_TECHNIQUES = 6
 FACET_FRAMEWORKS = 10
 FACET_TECHNIQUES = 20
-FACET_SIGNALS = 30
+FACET_SIGNALS = 30                           # per kind: behaviours, indicators, feeds, rules
+# The Records filter of each signal kind: its query value and the ``_Signals`` id set it
+# matches, and the kind each facet entry type belongs to.
+SIGNAL_KINDS = {"behaviour": "behaviour_ids", "indicator": "indicator_ids",
+                "feed": "feed_ids", "rule": "rule_ids"}
+SIGNAL_TYPE_KIND = {"behaviour": "behaviour", "trap": "behaviour", "indicator": "indicator",
+                    "feed": "feed", "rule": "rule"}
 DECIDE_RE = re.compile(r"queue/([^/]+)/(approve|reject)")
 BULK_ROUTE = "queue/bulk"
 # The fields of each decided approval a bulk answer carries.
@@ -620,11 +626,17 @@ class _Signals:
     techniques: tuple[tuple[str, str], ...]  # (id, name), first of each id
     covers: frozenset[str]                   # ids a technique filter matches: each id and
                                              # the parent of each sub-technique
-    signals: tuple[tuple[str, str, str], ...]  # (id, label, "behaviour", "indicator",
-                                               # "feed" or "trap")
-    signal_ids: frozenset[str]
+    signals: tuple[tuple[str, str, str], ...]  # (id, label, type): type "behaviour",
+                                               # "trap", "indicator", "feed" or "rule"
+    signal_ids: frozenset[str]               # every id of every kind
     behaviours: int
     indicators: int
+    # The ids of each filter kind. Behaviour and indicator ids carry no prefix, so the kind
+    # of an id is kept here rather than worked out from it.
+    behaviour_ids: frozenset[str] = frozenset()   # behaviours and listed trap signals
+    indicator_ids: frozenset[str] = frozenset()
+    feed_ids: frozenset[str] = frozenset()        # feed matches and malware families
+    rule_ids: frozenset[str] = frozenset()        # rule matches and their ATT&CK techniques
     identity: tuple[str, str] = ("unidentified", "Unidentified")   # (class, label)
     net: str = ""                            # network class of the source, or empty
 
@@ -633,8 +645,9 @@ FEED_SIGNAL_PREFIX = "feed."
 
 
 def feed_signal_id(feed_id: str) -> str:
-    """The Signals id of a feed's matches: the feed id after ``feed.``, which keeps it apart
-    from behaviour and indicator ids and gives every feed id the signal form."""
+    """The signal id of a feed's matches (the Feeds filter): the feed id after ``feed.``,
+    which keeps it apart from behaviour and indicator ids and gives every feed id the signal
+    form."""
     return FEED_SIGNAL_PREFIX + feed_id
 
 
@@ -646,7 +659,7 @@ RULE_INCOMPLETE_SIGNAL = "rule.incomplete"
 
 
 def rule_signal_id(source_id: str, rule_id: str) -> str:
-    """The Signals id of a Sigma or YARA rule's matches: ``rule.<source id>.<rule id>``;
+    """The signal id of a rule's matches (the Rules filter): ``rule.<source id>.<rule id>``;
     for events or files whose matching did not finish (no source or rule),
     ``rule.incomplete``."""
     if not source_id and not rule_id:
@@ -655,15 +668,15 @@ def rule_signal_id(source_id: str, rule_id: str) -> str:
 
 
 def attack_signal_id(technique: str) -> str:
-    """The Signals id of an ATT&CK technique a matched rule names: ``attack.<id>``, the id
-    in lower case (``attack.t1059.004``)."""
+    """The signal id of an ATT&CK technique a matched rule names (the Rules filter):
+    ``attack.<id>``, the id in lower case (``attack.t1059.004``)."""
     return ATTACK_SIGNAL_PREFIX + technique.lower()
 
 
 MALWARE_SIGNAL_PREFIX = "malware."
 _SLUG_RUN = re.compile(r"[^a-z0-9]+")
-# Trap signals the console lists with the Signals (type "trap"), by name prefix: the model
-# server and MCP traps'. Other traps' signals show on the record only.
+# Trap signals the console lists in the Behaviours filter (type "trap"), by name prefix: the
+# model server and MCP traps'. Other traps' signals show on the record only.
 TRAP_SIGNAL_PREFIXES = ("llm_", "mcp_")
 
 
@@ -675,9 +688,9 @@ def _trap_signals(r: TriageRecord) -> list[tuple[str, str, str]]:
 
 
 def malware_signal_id(family: str) -> Optional[str]:
-    """The Signals id of a malware family a captured upload's hash was known as: the family
-    in lower case with every other run of characters a dash, after ``malware.``; None when
-    nothing is left."""
+    """The signal id (the Feeds filter) of a malware family a captured upload's hash was
+    known as: the family in lower case with every other run of characters a dash, after
+    ``malware.``; None when nothing is left."""
     slug = _SLUG_RUN.sub("-", str(family).lower()).strip("-")[:56].strip("-")
     return MALWARE_SIGNAL_PREFIX + slug if slug else None
 
@@ -708,38 +721,46 @@ def _signals_of(r: TriageRecord, kinds: Optional[dict] = None) -> _Signals:
         named.setdefault(t.id, (t.id, t.name))
     techniques = tuple(named.values())
     ids = set(named)
-    signals: dict[str, tuple[str, str, str]] = {}
+    # One dict per kind, so an id one kind holds never hides the same id in another.
+    behaviours: dict[str, tuple[str, str, str]] = {}
     for b in r.behaviours:
-        signals.setdefault(b.id, (b.id, b.label, "behaviour"))
+        behaviours.setdefault(b.id, (b.id, b.label, "behaviour"))
+    for entry in _trap_signals(r):
+        behaviours.setdefault(entry[0], entry)
+    indicators: dict[str, tuple[str, str, str]] = {}
     for m in r.indicator_matches:
-        signals.setdefault(m.id, (m.id, m.label, "indicator"))
+        indicators.setdefault(m.id, (m.id, m.label, "indicator"))
     # A feed holding the source or a captured upload's hash is one signal either way.
+    feeds: dict[str, tuple[str, str, str]] = {}
     for f in [*r.feed_matches, *(m for fe in r.files for m in fe.feed_matches)]:
         sid = feed_signal_id(f.feed_id)
-        signals.setdefault(sid, (sid, f.feed_name, "feed"))
+        feeds.setdefault(sid, (sid, f.feed_name, "feed"))
     # The malware family MalwareBazaar knew a captured upload as, grouped with the feeds.
     for fe in r.files:
         if fe.family and (sid := malware_signal_id(fe.family)) is not None:
-            signals.setdefault(sid, (sid, fe.family, "feed"))
-    for entry in _trap_signals(r):
-        signals.setdefault(entry[0], entry)
-    # Each Sigma rule that matched, labelled with its title and author, and each ATT&CK
-    # technique such a rule names.
+            feeds.setdefault(sid, (sid, fe.family, "feed"))
+    # Each rule that matched, labelled with its title and author, and each ATT&CK technique
+    # such a rule names (an id without a name, so it stays with the rules).
+    rules: dict[str, tuple[str, str, str]] = {}
     for m in r.rule_matches:
         sid = rule_signal_id(m.source_id, m.rule_id)
         # A Suricata signature is third-party text, labelled as what the rule source says.
         label = SURICATA_LABEL + m.title if m.format == "suricata" else \
             rule_label(m.title, m.author)
-        signals.setdefault(sid, (sid, label, "rule"))
+        rules.setdefault(sid, (sid, label, "rule"))
         for t in m.techniques:
             sid = attack_signal_id(t)
-            signals.setdefault(sid, (sid, "ATT&CK " + t, "rule"))
+            rules.setdefault(sid, (sid, "ATT&CK " + t, "rule"))
+    kinds_of = (behaviours, indicators, feeds, rules)
     return _Signals(frameworks=frameworks,
                     framework_keys=frozenset(f.casefold() for f in frameworks),
                     techniques=techniques,
                     covers=frozenset(ids | {i.split(".", 1)[0] for i in ids}),
-                    signals=tuple(signals.values()), signal_ids=frozenset(signals),
+                    signals=tuple(e for d in kinds_of for e in d.values()),
+                    signal_ids=frozenset(k for d in kinds_of for k in d),
                     behaviours=len(r.behaviours), indicators=len(r.indicator_matches),
+                    behaviour_ids=frozenset(behaviours), indicator_ids=frozenset(indicators),
+                    feed_ids=frozenset(feeds), rule_ids=frozenset(rules),
                     identity=_identity_of(r, kinds), net=_net_of(r))
 
 
@@ -782,24 +803,31 @@ def _facets(groups: dict[str, list[_Signals]]) -> dict:
         techniques.update(sig.covers)
     identities: Counter = Counter(sig.identity[0] for sig in groups["identity"])
     nets: Counter = Counter(sig.net for sig in groups["net"] if sig.net)
-    signals: Counter = Counter()
-    signal_info: dict[str, tuple[str, str]] = {}
-    for sig in groups["signal"]:
-        for sid, label, kind in sig.signals:
-            signal_info.setdefault(sid, (label, kind))
-        signals.update(sig.signal_ids)
 
     def top(counts: Counter, keep, cap: int) -> list:
         ranked = sorted((k for k in counts if k in keep), key=lambda k: (-counts[k], k))
         return ranked[:cap]
 
+    # Behaviours, indicators, feeds and rules, each counted over its own group and capped
+    # on its own, so many entries of one kind never push another out.
+    signals: list[dict] = []
+    for kind, attr in SIGNAL_KINDS.items():
+        counts: Counter = Counter()
+        info: dict[str, tuple[str, str]] = {}
+        for sig in groups[kind]:
+            held = getattr(sig, attr)
+            for sid, label, typ in sig.signals:
+                if sid in held and SIGNAL_TYPE_KIND.get(typ) == kind:
+                    info.setdefault(sid, (label, typ))
+            counts.update(held)
+        signals += [{"id": k, "label": info[k][0], "type": info[k][1], "records": counts[k]}
+                    for k in top(counts, info, FACET_SIGNALS)]
+
     return {"frameworks": [{"name": framework_names[k], "records": frameworks[k]}
                            for k in top(frameworks, framework_names, FACET_FRAMEWORKS)],
             "techniques": [{"id": k, "name": technique_names[k], "records": techniques[k]}
                            for k in top(techniques, technique_names, FACET_TECHNIQUES)],
-            "signals": [{"id": k, "label": signal_info[k][0], "type": signal_info[k][1],
-                         "records": signals[k]}
-                        for k in top(signals, signal_info, FACET_SIGNALS)],
+            "signals": signals,
             "identities": [{"class": k, "records": identities[k]}
                            for k in identity.CLASSES if identities[k]],
             "networks": [{"class": k, "records": nets[k]} for k in NETCLASS_CLASSES if nets[k]]}
@@ -1602,13 +1630,20 @@ class Api:
     def _signal_filter(items: list[TriageRecord], index: dict[str, _Signals],
                        query: dict[str, str]) -> tuple[list[TriageRecord], dict]:
         """``items`` narrowed by ``framework`` (exact, any case), ``technique`` (an id; a
-        technique also matches its sub-techniques), ``signal`` (a behaviour or indicator
-        id, or ``feed.<feed id>``), ``identity`` (a class of ``agents.identity``) and ``net`` (a network class of
-        ``agents.netclass``), and the facets of what remains. Each facet group is counted over the records
-        that match every filter but its own, so an entry's count is the list it selects."""
+        technique also matches its sub-techniques), ``behaviour`` (a behaviour or listed
+        trap signal id), ``indicator`` (an indicator id), ``feed`` (``feed.<feed id>`` or
+        ``malware.<family>``), ``rule`` (``rule.<source id>.<rule id>``, ``rule.incomplete``
+        or ``attack.<technique>``), ``signal`` (an id of any of those four kinds),
+        ``identity`` (a class of ``agents.identity``) and ``net`` (a network class of
+        ``agents.netclass``), and the facets of what remains. Each facet group is counted
+        over the records that match every filter but its own, so an entry's count is the
+        list it selects."""
         framework = (query.get("framework") or "").strip()
         technique = (query.get("technique") or "").strip().upper()
         signal = (query.get("signal") or "").strip()
+        wanted = {kind: (query.get(kind) or "").strip() for kind in SIGNAL_KINDS}
+        if any(v and not SIGNAL_RE.fullmatch(v) for v in wanted.values()):
+            raise _BadQuery
         ident = (query.get("identity") or "").strip()
         if ident and ident not in identity.CLASSES:
             raise _BadQuery
@@ -1622,19 +1657,31 @@ class Api:
         if signal and not SIGNAL_RE.fullmatch(signal):
             raise _BadQuery
         want_fw = framework.casefold()
+
+        def held(attr: str, value: str):
+            return lambda s: value in getattr(s, attr)
+
         tests = {"framework": (lambda s: want_fw in s.framework_keys) if framework else None,
                  "technique": (lambda s: technique in s.covers) if technique else None,
+                 **{kind: held(attr, wanted[kind]) if wanted[kind] else None
+                    for kind, attr in SIGNAL_KINDS.items()},
                  "signal": (lambda s: signal in s.signal_ids) if signal else None,
                  "identity": (lambda s: s.identity[0] == ident) if ident else None,
                  "net": (lambda s: s.net == net) if net else None}
         pairs = [(r, index[r.id]) for r in items]
 
-        def keep(but: Optional[str]) -> list[tuple[TriageRecord, _Signals]]:
-            active = [t for k, t in tests.items() if t is not None and k != but]
+        def keep(*but: str) -> list[tuple[TriageRecord, _Signals]]:
+            active = [t for k, t in tests.items() if t is not None and k not in but]
             return [p for p in pairs if all(t(p[1]) for t in active)] if active else pairs
 
-        groups = {k: [p[1] for p in keep(k)] for k in tests}
-        return [p[0] for p in keep(None)], _facets(groups)
+        # ``signal`` has no facet group of its own. It narrows every group but the one of
+        # the kind that holds its id: choosing another option there replaces it, so that
+        # group is counted without it and each count stays the list its option selects.
+        home = next((kind for kind, attr in SIGNAL_KINDS.items()
+                     if any(signal in getattr(p[1], attr) for p in pairs)), "") if signal else ""
+        groups = {k: [p[1] for p in (keep(k, "signal") if k == home else keep(k))]
+                  for k in tests if k != "signal"}
+        return [p[0] for p in keep()], _facets(groups)
 
     def record(self, query: dict[str, str], rid: str) -> tuple[int, object]:
         r = self._record_id(rid)

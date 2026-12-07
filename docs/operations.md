@@ -299,7 +299,8 @@ or the model gave nothing, `refused` when the answer was screened out, `canned` 
 model). The User-Agent is the event's `client`.
 
 `data.signal` names the strongest hint and `data.signals` lists all of them; triage counts
-each one on the campaign, and the console lists them under Signals:
+each one on the campaign, and the console lists them in the Records screen's Behaviours
+filter:
 
 | Signal | When |
 |---|---|
@@ -1549,7 +1550,7 @@ Winnie can fetch published lists of bad addresses and file hashes, keep them in 
 store, and show on each record which lists hold its source address or the SHA-256 of a file
 it uploaded. The operator picks feeds from a shipped catalog and can add custom ones, from a
 file or the console. It is off by default. A match is shown on the record, in the digest and
-in the console's Signals filter; nothing acts on it.
+in the console's Feeds filter; nothing acts on it.
 
 ### Turning it on
 
@@ -1760,9 +1761,9 @@ process that fetches (and the console, which parses a feed to test it) to match.
   beside each matched hash.
 - **In the digest** each address match is a line such as
   `feed Spamhaus DROP (IPv4): 198.51.100.0/24, feed of 2026-12-05`.
-- **In the console** each feed is a signal, `feed.<id>`, under the Feeds heading of the
-  Records screen's Signals filter, listing the records it matched (on `/api/records`,
-  `signal=feed.spamhaus-drop-v4`).
+- **In the console** each feed is an option, `feed.<id>`, in the Records screen's Feeds
+  filter, listing the records it matched (on `/api/records`,
+  `feed=feed.spamhaus-drop-v4`).
 - A match never changes the judgement, the blocklist, playbooks, OTX, STIX or any export.
   The record fields are in [architecture.md](architecture.md#triage).
 
@@ -2518,11 +2519,11 @@ Known limits:
   count, the author and the ATT&CK techniques.
 - **In the digest** each is a line such as
   `rule Redis dump directory changed (by Example Author): high, 2 events`.
-- **In the console** each rule is a signal, `rule.<source id>.<rule id>`, labelled with its
-  title and author, and each technique such a rule names is a signal, `attack.<id>` (lower
-  case), both under the Rules heading of the Records screen's Signals filter. Events whose
-  matching did not finish are their own signal, `rule.incomplete`, and a digest line
-  `rule matching did not finish, N events`.
+- **In the console** each rule is an option, `rule.<source id>.<rule id>`, labelled with its
+  title and author, in the Records screen's Rules filter (`rule=` on `/api/records`), and
+  each technique such a rule names is an option in the same filter, `attack.<id>` (lower
+  case). Events whose matching did not finish are their own option, `rule.incomplete`, and
+  a digest line `rule matching did not finish, N events`.
 - Rule authors are credited wherever a rule's title is shown, as the Detection Rule License
   that SigmaHQ's rules carry asks.
 - **Hiding titles.** A rule source whose provider asks that rule titles stay private can be
@@ -2677,8 +2678,7 @@ than twice `follow_max_idle_s` plus `max_run_seconds` plus 30 s, and failing aft
 With `[connector.malwarebazaar]` on, Winnie asks abuse.ch MalwareBazaar what it knows about
 each file a captured FTP or S3 upload left whole in the quarantine. A known file's row on
 the record page then shows its malware family, the date MalwareBazaar first saw it and its
-file type, and the Records Signals filter lists each family under Feeds
-(`malware.<family>`). Nothing acts on an answer.
+file type, and the Records Feeds filter lists each family (`malware.<family>`). Nothing acts on an answer.
 
 What is sent: the SHA-256 of the upload, taken from the quarantine's own metadata file,
 never a hash named in attacker text, in `POST https://mb-api.abuse.ch/api/v1/` with
@@ -3137,27 +3137,41 @@ header expands the section names or collapses the sidebar to icons.
 The Records screen lists triage records, newest first or by rank, with filters for kind,
 protocol, judgement, honeytoken use, source, country and text.
 
-- A filter bar under the search form holds three buttons, **What this is**, **Network**
-  and **Signals**, each showing how many of its filters are on. A button opens a panel of
-  that group's options with the number of records each selects, most records first:
+- A filter bar under the search form holds one button per group, each showing how many of
+  its filters are on. A button opens a panel of that group's options with the number of
+  records each selects, most records first. A group is shown once some record has one of
+  its options, or while its filter is on:
   - **What this is**: one option per identity class (for example `Tool 12`, see
-    [What this is](#what-this-is)), shown once some record has an identity or while its
-    filter is on.
+    [What this is](#what-this-is)).
   - **Network**: one option per network class of the sources, with its glyph (see
     [What kind of network](#what-kind-of-network)).
-  - **Signals**: frameworks (for example `ARTEX 4`), the most common ATT&CK techniques,
-    behaviours, indicators and threat feeds (one option per feed whose entries held a
-    record's source or the SHA-256 of a file it uploaded, `[feeds]`), each under its own
-    heading. It is shown once some record has a signal. A record's page lists its address
-    feed matches with the feed's name, the matched network and the feed's date, and its
-    Files table names the hash feeds beside each matched upload's hash.
+  - **Frameworks**: the frameworks indicators name (for example `ARTEX 4`).
+  - **Techniques**: the most common ATT&CK techniques of the records.
+  - **Behaviours**: behaviour rule matches, and the model server and MCP trap signals.
+  - **Indicators**: indicator matches.
+  - **Feeds**: one option per threat feed whose entries held a record's source or the
+    SHA-256 of a file it uploaded (`[feeds]`), and the malware families MalwareBazaar
+    named for uploads. A record's page lists its address feed matches with the feed's
+    name, the matched network and the feed's date, and its Files table names the hash
+    feeds beside each matched upload's hash.
+  - **Rules**: rule matches from the rule sources, and the ATT&CK techniques those rules
+    name.
+- A group that holds both of its kinds lists each under a heading: Behaviour matches and
+  Trap signals, Feed matches and Malware families, Rule matches and ATT&CK techniques.
+- The Behaviours, Indicators, Feeds and Rules groups list up to 30 options each, so many
+  rule matches leave the behaviours and indicators in view.
 - A panel with more than ten options starts with a box that narrows the list as you type,
   and scrolls within a fixed height, so the screen keeps its size however many labels the
   records carry. New behaviour and indicator labels appear in the panel as records match
   them.
 - An option filters the list and is kept in the address, so a filtered view can be
-  bookmarked or shared. One option of each kind can be on at a time, together with the
-  other filters. The panel stays open on the option, so several groups can be set in turn.
+  bookmarked or shared. One option of each group can be on at a time, together with the
+  other filters: a behaviour and an indicator together list the records with both. The
+  panel stays open on the option, so several groups can be set in turn.
+- Each group has its own address value: `framework`, `technique`, `behaviour`,
+  `indicator`, `feed`, `rule`, `identity` and `net`. `signal=<id>` matches an id of any
+  behaviour, indicator, feed or rule, so links written with it keep working and show a
+  chip that removes it.
 - The filters that are on show as chips on the same line; a chip's **×** removes that
   filter and **Clear all** removes them all. With none on, the bar is one line.
 - The bar works from the keyboard: Tab reaches the buttons and options, Space or Enter
@@ -3173,10 +3187,14 @@ protocol, judgement, honeytoken use, source, country and text.
   the records kept (`[agents] record_retention_days`) and links its earlier records: the
   Records list filtered to that source, an IPv6 source as its /64 (`src=2001:db8:1:2::/64`).
 - The same filters are on `/api/records`: `identity` (a class), `net` (a network class),
-  `framework` (a name, any case), `technique` (an ATT&CK id) and `signal` (a behaviour or
-  indicator id). Each answer carries `facets`: the identity classes, network classes
-  (`networks`), frameworks, techniques and signals of the matching records with their
-  counts, and each item's `signals.identity` and `geo.netclass`.
+  `framework` (a name, any case), `technique` (an ATT&CK id), `behaviour` (a behaviour or
+  trap signal id), `indicator` (an indicator id), `feed` (`feed.<id>` or
+  `malware.<family>`), `rule` (`rule.<source id>.<rule id>`, `rule.incomplete` or
+  `attack.<id>`) and `signal` (an id of any of those four kinds). Each answer carries
+  `facets`: the identity classes, network classes (`networks`), frameworks, techniques and
+  signals of the matching records with their counts (each signal with its `type`:
+  `behaviour`, `trap`, `indicator`, `feed` or `rule`), and each item's `signals.identity`
+  and `geo.netclass`.
 
 ### What this is
 

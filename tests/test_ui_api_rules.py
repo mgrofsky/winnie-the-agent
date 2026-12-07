@@ -50,6 +50,16 @@ def test_a_rule_match_is_a_signal_counted_in_the_facet_and_filterable(api, tree)
     narrowed = ok(api, "/api/records", judgement="suspicious", per=200)["facets"]["signals"]
     assert [(f["id"], f["records"]) for f in narrowed if f["type"] == "rule"
             and f["id"].startswith("rule.")] == [(SIG_A, 1)]
+    # The Rules filter's own value: the same lists as ``signal``.
+    body = ok(api, "/api/records", rule=SIG_B, per=200)
+    assert [i["id"] for i in body["items"]] == [ids["rule_a"]]
+    body = ok(api, "/api/records", rule="attack.t1053.003", per=200)
+    assert [i["id"] for i in body["items"]] == [ids["rule_a"]]
+    assert ok(api, "/api/records", behaviour=SIG_B)["total"] == 0
+    # A chosen rule leaves the rule counts as they were and narrows the other kinds.
+    chosen = ok(api, "/api/records", rule=SIG_B)["facets"]["signals"]
+    assert {(f["id"], f["records"]) for f in chosen if f["type"] == "rule"} == \
+        {(f["id"], f["records"]) for f in rules}
 
 
 def test_rule_and_attack_signal_ids_have_the_signal_form():
@@ -62,8 +72,9 @@ def test_rule_and_attack_signal_ids_have_the_signal_form():
 
 
 def test_a_bad_rule_signal_filter_is_refused(api):
-    status, _ = api.get("/api/records", {"signal": "rule.example-sigma.<script>"})
-    assert status == 400
+    for key in ("signal", "rule"):
+        status, _ = api.get("/api/records", {key: "rule.example-sigma.<script>"})
+        assert status == 400
 
 
 def test_the_record_page_lists_the_rule_matches_with_their_authors(api, tree):
