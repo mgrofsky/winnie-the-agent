@@ -272,7 +272,8 @@ def _network_rows(source: str, recs: list[TriageRecord]) -> list[Row]:
         count = max(r.src_address_count for r in recs) or len(
             {a for r in recs for a in r.src_addresses})
         rows.append(_row("network", f"IPv6 network {source}"
-                         + (f", {_count(count, "address", "addresses")}" if count else ""), "record"))
+                         + (", " + _count(count, "address", "addresses") if count else ""),
+                         "record"))
     else:
         rows.append(_row("network", f"Address {source}", "record"))
     geo = next((r.src_geo for r in reversed(recs) if r.src_geo is not None
@@ -336,15 +337,15 @@ def _prior_rows(recs: list[TriageRecord], group_feeds: Mapping[str, str]) -> lis
         if shodan.tags:
             parts.append("tags " + ", ".join(sorted(shodan.tags)[:4]))
         if shodan.vulns:
-            parts.append(f"{_count(len(shodan.vulns), "known CVE")}")
+            parts.append(_count(len(shodan.vulns), "known CVE"))
         if shodan.ports:
-            parts.append(f"{_count(len(shodan.ports), "open port")}")
+            parts.append(_count(len(shodan.ports), "open port"))
         if parts:
             rows.append(_row("prior_activity", "InternetDB: " + "; ".join(parts),
                              INTERNETDB_ORIGIN))
     first = _day(recs[0].first_seen)
     days = {_day(r.first_seen) for r in recs} - {""}
-    text = f"On this sensor: {_count(len(recs), "record")} on {_count(len(days), "day")}"
+    text = "On this sensor: " + _count(len(recs), "record") + " on " + _count(len(days), "day")
     rows.append(_row("prior_activity", text + (f", first {first}" if first else ""), "sensor"))
     return _capped(rows, "prior_activity", "threat data facts")
 
@@ -401,11 +402,11 @@ def _behaviour_rows(recs: list[TriageRecord]) -> list[Row]:
     logins = sum(r.auth_successes for r in recs)
     parts = []
     if sessions:
-        parts.append(f"{_count(sessions, "session")}")
+        parts.append(_count(sessions, "session"))
     if commands:
-        parts.append(f"{_count(commands, "command")}")
+        parts.append(_count(commands, "command"))
     if logins:
-        parts.append(f"{_count(logins, "login")}")
+        parts.append(_count(logins, "login"))
     if parts:
         rows.append(_row("behaviour", "Activity: " + ", ".join(parts), "record"))
     matched: dict[str, str] = {}
@@ -416,7 +417,7 @@ def _behaviour_rows(recs: list[TriageRecord]) -> list[Row]:
         rows.append(_row("behaviour", f"Behaviour: {clean_text(matched[bid], 120)}", "behaviour"))
     tokens = {t for r in recs for t in r.honeytokens}
     if tokens:
-        rows.append(_row("behaviour", f"Reused {_count(len(tokens), "planted honeytoken")}",
+        rows.append(_row("behaviour", "Reused " + _count(len(tokens), "planted honeytoken"),
                          "record"))
     signals = sorted({s for r in recs for s in r.high_signal})
     for s in signals:
