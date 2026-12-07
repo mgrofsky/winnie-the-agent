@@ -111,6 +111,7 @@ from agents.respond import (
 )
 from agents.sightings import SightingsReader, SightingsSettings, by_address
 from agents.runtime import event_log_state
+from agents.statefile import HIDDEN_RE
 from agents.source_state import load as load_source_state
 from agents.source_state import valid_source_key
 from agents.triage import (
@@ -132,8 +133,11 @@ from agents.ui import activity, logindex, rollup
 from agents.ui.activity import EventIndex
 from agents.ui import settingsscreen
 from agents.ui.feedscreen import FeedsScreen
+from agents import indicators as indicators_mod
+from agents.ui import indicatorscreen
 from agents.ui.knownscreen import KnownScreen
 from agents.ui.rulescreen import RulesScreen
+from agents.ui.textfilescreen import TextFileScreen
 from agents.ui.logindex import DEFAULT_MAX_SESSIONS, RangeTooLarge, SessionIndex
 from scenarios.loader import load_overlay
 
@@ -180,35 +184,9 @@ LIST_CAP = 2_000
 DICT_CAP = 500
 
 
-def _strip_pattern() -> re.Pattern:
-    """Characters that make text render other than it reads, or not at all: every C0
-    control except \\t and \\n, DEL, C1 controls, every format character (category Cf:
-    bidi marks and overrides, zero-width characters, soft hyphen, tag characters, ...),
-    the line and paragraph separators, variation selectors, the whole tag block and the
-    Hangul fillers that render as blank space. Built from ``unicodedata`` once at import
-    (about 1.1M lookups, a few tens of milliseconds)."""
-    points = set(range(0x00, 0x09)) | set(range(0x0B, 0x20)) | set(range(0x7F, 0xA0))
-    points |= {c for c in range(sys.maxunicode + 1) if unicodedata.category(chr(c)) == "Cf"}
-    points |= {0x2028, 0x2029, 0x115F, 0x1160, 0x3164, 0xFFA0}
-    points |= set(range(0x180B, 0x1810))      # Mongolian free variation selectors
-    points |= set(range(0xFE00, 0xFE10))      # variation selectors 1-16
-    points |= set(range(0xE0100, 0xE01F0))    # variation selectors 17-256
-    points |= set(range(0xE0000, 0xE0080))    # tag block, unassigned code points included
-    ranges, start, prev = [], None, None
-    for c in sorted(points):
-        if start is None:
-            start = prev = c
-        elif c == prev + 1:
-            prev = c
-        else:
-            ranges.append((start, prev))
-            start = prev = c
-    ranges.append((start, prev))
-    body = "".join(f"\\U{a:08x}" if a == b else f"\\U{a:08x}-\\U{b:08x}" for a, b in ranges)
-    return re.compile(f"[{body}]")
-
-
-_STRIP_RE = _strip_pattern()
+# Characters that make text render other than it reads, or not at all
+# (``agents.statefile.HIDDEN_RE``); an operator file the console stores never holds one.
+_STRIP_RE = HIDDEN_RE
 # The record id shape triage.write_record produces (its _safe_filename alphabet).
 RECORD_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,199}")
 DAY_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
@@ -296,6 +274,13 @@ WHY_UNREADABLE = "the file cannot be read in full"
 
 class LongText(str):
     """A string allowed the long cap (a digest or detection file)."""
+    CAP = LONG_TEXT_CAP
+
+
+class FileText(LongText):
+    """An operator file's whole text (``agents.ui.textfilescreen``), sent back in full so a
+    save of the text as shown changes nothing."""
+    CAP = 256 * 1024
 
 
 def clean_text(value: str, cap: int = TEXT_CAP) -> str:
@@ -319,7 +304,7 @@ class _Scrubber:
         if isinstance(value, float):
             return value if math.isfinite(value) else None
         if isinstance(value, str):
-            return clean_text(value, LONG_TEXT_CAP if isinstance(value, LongText) else TEXT_CAP)
+            return clean_text(value, value.CAP if isinstance(value, LongText) else TEXT_CAP)
         if isinstance(value, dict):
             return self._dict(value, depth)
         if isinstance(value, (list, tuple)):
@@ -1216,6 +1201,12 @@ class Api:
         self._connectors_built = False
         self._connectors_value: object = None
         p = self.paths
+        # The indicators: the configured shipped set with the operator's file, read again
+        # when it changes (provenance, the Rules screen, the Settings screen's counts).
+        if not getattr(self.indicators, "live", False):
+            self.indicators = indicators_mod.console_view(
+                self.indicators, p.state,
+                listing=lambda: (self.shipped_rules or self._shipped_rules)()[0])
         if not getattr(self.known_sources, "live", False):
             self.known_sources = knownsources.console_view(
                 self.known_sources or knownsources.NONE, p.state)
@@ -1250,7 +1241,7 @@ class Api:
                                   settings_error=self.feed_settings_error,
                                   actions=self.actions)
         self._rules = RulesScreen(state=p.state, reports=p.reports, records=self._dated_records,
-                                  shipped=self.shipped_rules or self._shipped_rules,
+                                  shipped=self._listed_rules,
                                   by=self._by, now=self.now, clock=self.clock,
                                   sources_on=self._rule_sources_on,
                                   fresh=self._records.invalidate)
@@ -1258,8 +1249,12 @@ class Api:
                                          known=self.known_sources, by=self._by, now=self.now,
                                          published=self.known_published, actions=self.actions,
                                          on_change=self._known_fresh)
+        self._indicator_screen = TextFileScreen(
+            indicatorscreen.spec(self.indicators), state=p.state, reports=p.reports,
+            by=self._by, now=self.now, actions=self.actions)
         self._post_routes: dict[str, Callable[[dict], tuple[int, object]]] = {
             "settings/known/save": self._known_screen.save,
+            "settings/indicators/save": self._indicator_screen.save,
             "settings/known/remove": self._known_screen.remove,
             "rules/switch": self._rules.switch, "rules/bulk_off": self._rules.bulk_off,
             "feeds/switch": self._feeds.switch, "feeds/add": self._feeds.add,
@@ -1293,13 +1288,23 @@ class Api:
 
     def get(self, path: str, query: dict[str, str]) -> tuple[int, object]:
         self._known_fresh()
+        self._indicators_fresh()
         status, value = self._dispatch(path, query)
         return status, _bounded(value)
 
     def post(self, path: str, body: dict) -> tuple[int, object]:
         self._known_fresh()
+        self._indicators_fresh()
         status, value = self._dispatch_post(path, body)
         return status, _bounded(value)
+
+    def _indicators_fresh(self) -> None:
+        """Take the operator's indicator file again when it changed (a save here, by a
+        second console or by hand): provenance, the Rules screen and the counts follow."""
+        try:
+            self.indicators.refresh()
+        except Exception:  # noqa: BLE001 - a check never takes the console down
+            log.exception("indicators check failed")
 
     def _known_fresh(self) -> None:
         """Take the console's known sources file again when it changed (a write here, by a
@@ -1388,6 +1393,12 @@ class Api:
         return (load_indicators(base / "indicators"),
                 load_rules(base / "behaviours", base / "data"),
                 {"indicators": True, "behaviours": True})
+
+    def _listed_rules(self) -> tuple:
+        """The Rules screen's rules: the shipped ones, then the operator's indicators."""
+        found, behaviours, sections = (self.shipped_rules or self._shipped_rules)()
+        self.indicators.refresh()
+        return self.indicators.listed(found), behaviours, sections
 
     def rules_view(self, query: dict[str, str]) -> tuple[int, object]:
         return self._rules.view(query)
@@ -2942,7 +2953,11 @@ class Api:
     def settings_view(self, query: dict[str, str]) -> tuple[int, object]:
         """``GET /api/settings``: the Settings screen (``agents.ui.settingsscreen``). Reads
         only, from what the console read at start."""
+        part = self._indicator_screen.view()
+        part["text"] = FileText(part["text"])
+        part["example"] = LongText(part["example"])
         return 200, {"known_sources": self._known_screen.view(),
+                     "indicators": part,
                      "configuration": self.configuration
                      if self.configuration is not None
                      else settingsscreen.configuration(None, "none")}

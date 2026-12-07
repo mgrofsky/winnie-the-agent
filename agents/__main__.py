@@ -146,7 +146,7 @@ def _ui(args, cp: ConfigParser, base: Path, *, data_dir: Path, reports: Path, st
     from agents.budget import BudgetConfig
     from agents.respond import RespondSettings
     from agents.ui.activity import DEFAULT_MAX_ENTRIES, MAX_ENTRIES, MIN_ENTRIES
-    from agents.indicators import from_config as indicators_from_config
+    from agents import indicators as indicators_mod
     from agents.triage import clean_text
     from agents.ui.api import MAP_LABEL_MAX, Api, ApiLimits, ApiPaths, parse_map_home
     from agents.ui.server import UiSettings, serve
@@ -249,21 +249,21 @@ def _ui(args, cp: ConfigParser, base: Path, *, data_dir: Path, reports: Path, st
                                                  file_problem, problems)
     from agents.actor import enabled as actor_enabled
 
+    # The indicators: [indicators] and the operator's file in the state folder, re-read when
+    # the file changes.
+    live_indicators = indicators_mod.for_console(cp, state)
+
     def shipped_rules():
-        # The configured shipped rules, listed even when their section is off.
+        # The configured shipped rules, listed even when their section is off; the console
+        # adds the operator's indicators after them.
         from agents.behaviours import load_rules, paths_from_config
-        from agents.indicators import DEFAULT_DIR as INDICATORS_DIR
-        from agents.indicators import load_indicators
 
         def on(section: str) -> bool:
             value = cp[section].get("enabled", "true") if section in cp else "true"
             return str(value).strip().lower() in ("1", "true", "yes", "on")
 
-        raw = str(cp["indicators"].get("path", "")).strip() if "indicators" in cp else ""
-        ind_path = (Path(raw) if Path(raw).is_absolute() else REPO_ROOT / raw) if raw \
-            else INDICATORS_DIR
         rules_dir, data_dir = paths_from_config(cp)
-        return (load_indicators(ind_path), load_rules(rules_dir, data_dir),
+        return (live_indicators.listing(), load_rules(rules_dir, data_dir),
                 {"indicators": on("indicators"), "behaviours": on("behaviours")})
 
     api = Api(ApiPaths(reports=reports, state=state, data=data_dir, detections=detections,
@@ -280,7 +280,7 @@ def _ui(args, cp: ConfigParser, base: Path, *, data_dir: Path, reports: Path, st
               respond_settings=lambda: runtime.respond_settings(cp, state),
               connectors=lambda: runtime.respond_connectors(cp, state),
               sensor=sensor_label(cp), sightings=sightings, geo=geo,
-              shodan=internetdb_reader(cp, state), indicators=indicators_from_config(cp),
+              shodan=internetdb_reader(cp, state), indicators=live_indicators,
               map_home=map_home, map_label=map_label, rule_kinds=_rule_kinds(cp),
               feed_settings=feed_settings, feed_settings_error=feed_error,
               suricata_show_titles=suricata_titles, suricata_on=suricata_on,
@@ -410,7 +410,7 @@ def _behaviours(cp: ConfigParser, log_path: Optional[str], sample: int = 5,
     from agents import rulechoices
     from agents.behaviours import from_config as rules_from_config
     from agents.behaviours import load_rules, paths_from_config
-    from agents.indicators import from_config as indicators_from_config
+    from agents.indicators import load_all as load_indicators
     from agents.rdns import from_config as rdns_from_config
     from agents.triage import behaviour_report
 
@@ -436,7 +436,7 @@ def _behaviours(cp: ConfigParser, log_path: Optional[str], sample: int = 5,
         rules = rulechoices.apply_behaviours(rules_from_config(cp), choices)
     if rules is None:
         return {"error": "[behaviours] enabled is off"}
-    indicators = rulechoices.apply_indicators(indicators_from_config(cp), choices)
+    indicators = rulechoices.apply_indicators(load_indicators(cp, state), choices)
     rdns = rdns_from_config(cp, None, force=True) if use_rdns else None
     from agents import knownsources
 
@@ -1599,7 +1599,7 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
                 log.error("%s", log_error)
             else:
                 from agents.behaviours import from_config as rules_from_config
-                from agents.indicators import from_config as indicators_from_config
+                from agents.indicators import load_all as load_indicators
                 from agents.rdns import from_config as rdns_from_config
                 from agents.triage import run_triage
 
@@ -1618,7 +1618,8 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
                         retention_days=float(agents_cfg.get("record_retention_days",
                                                             RECORD_RETENTION_DAYS)),
                         geo=_geo(), shodan=_shodan(),
-                        indicators=rulechoices.apply_indicators(indicators_from_config(cp),
+                        # The shipped indicators and the operator's, read fresh each run.
+                        indicators=rulechoices.apply_indicators(load_indicators(cp, state),
                                                                 choices),
                         rules=rulechoices.apply_behaviours(rules_from_config(cp), choices),
                         analyses_store=_analyses_store(cp, state, llm),
