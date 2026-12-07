@@ -1013,6 +1013,30 @@ stale_hours = 48
 # Connect only to these IPv4 addresses (one per line, at most 8), the ones the host
 # firewall lets this process reach (deploy/aws/host/sensor-egress.sh).
 #addresses_file = /egress/otx-addresses
+# Pulse lookup (off by default; python -m agents otx lookup [--force] [--test <address>] or
+# otx status). The process with egress asks OTX which pulses name each candidate address
+# and, with lookup_hashes, each candidate upload hash, and keeps the answers in
+# otx_lookup.json in the state directory. With the lookup on, the candidates carry upload
+# hashes when hashes or lookup_hashes is on; the submission still sends hashes only with
+# hashes = true. Each request sends one address or hash and the
+# key, nothing else. The actor assessment shows the answers; nothing else reads them.
+# false: off. read: this process only reads the answers (a process without egress or key).
+# true: this process also asks OTX (needs the key).
+#lookup = false
+# Default: otx_lookup.json in the state directory. Set one path in both configs when the
+# asking and the reading process have different state directories.
+#lookup_file = /shared/otx_lookup.json
+#lookup_hashes = true
+# Lookups per run and per UTC day; an answer (with or without pulses) is reused this many
+# days.
+#lookup_max_per_run = 20
+#lookup_max_per_day = 200
+#lookup_ttl_days = 7
+# OTX user names whose pulses may name a group in the actor assessment, when such a pulse
+# lists the source address and names an adversary. At most 20 plain user names (a letter
+# or digit, then letters, digits, _ . -), compared exactly with the name OTX sends; a
+# change applies to each answer when it is next fetched. Empty: no pulse names a group.
+#lookup_authors = AlienVault
 
 # MalwareBazaar lookups of captured uploads (off by default; python -m agents ship, also
 # run-all; python -m agents bazaar lookup [--force] [<sha256>] or status). The process with

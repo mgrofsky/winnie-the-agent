@@ -1544,7 +1544,9 @@ parse, nothing is sent.
 ### How it runs
 
 1. `run-all` (it has the triage records) writes the candidates to `otx_candidates.json` next
-   to the blocklist file: addresses, hashes, protocol and class names, timestamps. Records
+   to the blocklist file: addresses, hashes, protocol and class names, timestamps, and for
+   each hash the source keys that uploaded it (at most eight, used by the
+   [pulse lookup](integrations.md#otx-pulse-lookups) and never sent). Records
    seen in the last 7 days, at most 1000 indicators and 256 KB (when they do not
    fit, hashes go before addresses, the oldest first).
 2. `ship` (or `run-all` when `submit = true`) reads that file with the same care as the
@@ -1595,6 +1597,10 @@ A process that must not send (the agents container on AWS) gets `submit = false`
 writes the candidates and does nothing else. The process that sends needs tcp 443 to
 `otx.alienvault.com`. `addresses_file` limits it to the addresses listed there, as for the
 exporter's InternetDB lookups; on AWS the host firewall writes it.
+
+The same section can also ask OTX which pulses name each candidate, for the actor
+assessment (`lookup`, off by default). See
+[OTX pulse lookups](integrations.md#otx-pulse-lookups).
 
 ## Threat feeds
 

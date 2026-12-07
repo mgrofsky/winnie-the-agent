@@ -378,8 +378,10 @@ def test_write_candidates_and_its_format(tmp_path):
                    "status": "written"}
     doc = json.loads(path.read_text())
     assert set(doc) == {"version", "generated_at", "indicators"}
-    assert all(set(i) == {"type", "indicator", "protocol", "classes", "last_seen"}
+    base = {"type", "indicator", "protocol", "classes", "last_seen"}
+    assert all(set(i) == (base | {"sources"} if i["type"] == otx.SHA256 else base)
                for i in doc["indicators"])
+    assert [i["sources"] for i in doc["indicators"] if i["type"] == otx.SHA256] == [[A]]
     assert oct(path.stat().st_mode & 0o777) == "0o600"
     parsed, excluded = otx.parse_candidates(path.read_bytes(), [])
     assert len(parsed) == 2 and excluded == 0

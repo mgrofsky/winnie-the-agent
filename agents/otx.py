@@ -12,9 +12,12 @@ InternetDB lookups:
           {"type": "IPv4", "indicator": "198.51.100.7", "protocol": "ssh",
            "classes": ["logged_in", "download_execute"], "last_seen": "2026-11-21T11:40:02+00:00"},
           {"type": "FileHash-SHA256", "indicator": "<64 hex digits>", "protocol": "ftp",
-           "classes": ["ftp_upload"], "last_seen": "2026-11-21T11:41:10+00:00"}]}
+           "classes": ["ftp_upload"], "last_seen": "2026-11-21T11:41:10+00:00",
+           "sources": ["198.51.100.7"]}]}
 
-   Addresses, hashes, fixed names and timestamps only.
+   Addresses, hashes, fixed names and timestamps only. A hash's ``sources`` (at most
+   ``MAX_HASH_SOURCES`` source keys) tie it to the sources that uploaded it, for the
+   pulse lookup (``agents.otxlookup``); the submission does not send them.
 
 2. **The submission, run by ``ship``** (on AWS the exporter, the one process with egress).
    It reads that file with the care the InternetDB wanted list gets (a regular file only,
@@ -70,6 +73,9 @@ State (``<state-dir>/otx_state.json``): the day's pulse id, the day's count, the
 and every indicator sent (at most ``max_entries``, oldest dropped first), so nothing is
 sent twice. One event per run with the counts goes to the export's event file. Failures
 never raise and never stop the other stages.
+
+The pulse lookup for the actor assessment (``lookup`` and the ``lookup_*`` keys) reads the
+same candidates and is ``agents.otxlookup``; nothing here reads its answers.
 """
 
 from __future__ import annotations
@@ -108,7 +114,7 @@ from agents.internetdb_delivered import (
     _timestamp,
 )
 from agents.localfile import read_regular
-from agents.respond import source_refusal
+from agents.respond import source_refusal, valid_source_key
 from agents.sessions import TRAP_PROTOCOLS
 from agents.ship import _record_event
 from agents.triage import (
@@ -144,6 +150,8 @@ MAX_STATE_BYTES = 8 * 1024 * 1024
 # Quarantine metadata files looked at per run, and the size of one.
 MAX_UPLOADS_SCANNED = 5000
 MAX_SIDECAR_BYTES = 4096
+# Source keys kept on a hash candidate (for the OTX lookup's known-source check).
+MAX_HASH_SOURCES = 8
 
 IPV4 = "IPv4"
 SHA256 = "FileHash-SHA256"
@@ -169,9 +177,18 @@ DEFAULT_PULSE_NAME = "Honeypot sources"
 DEFAULT_DESCRIPTION = ("Source addresses and uploaded file hashes seen by a honeypot sensor. "
                        "Each source completed a connection and did more than probe.")
 DEFAULT_TAGS = ("honeypot",)
+# The pulse lookup (``agents.otxlookup``): which pulses name a source address or an
+# upload's hash, shown in the actor assessment only.
+LOOKUP_MODES = ("off", "read", "on")
+LOOKUP_DEFAULTS = {"lookup_max_per_run": 20, "lookup_max_per_day": 200, "lookup_ttl_days": 7}
+LOOKUP_BOUNDS = {"lookup_max_per_run": (1, 200), "lookup_max_per_day": (1, 5000),
+                 "lookup_ttl_days": (1, 90)}
+LOOKUP_AUTHORS_MAX = 20
+_AUTHOR_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 KNOWN_KEYS = {"enabled", "submit", "dry_run", "hashes", "secret_env", "secret_file",
               "pulse_name", "description", "tags", "tlp", "public", "candidates_file",
-              "addresses_file", *DEFAULTS}
+              "addresses_file", "lookup", "lookup_hashes", "lookup_authors", "lookup_file",
+              *DEFAULTS, *LOOKUP_DEFAULTS}
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _PULSE_ID_RE = re.compile(r"^[0-9A-Za-z]{24}$")
@@ -210,6 +227,21 @@ class OtxSettings:
     max_entries: int = DEFAULTS["max_entries"]
     candidates_file: Optional[str] = None
     addresses_file: Optional[str] = None
+    # The pulse lookup: "off", "read" (this process reads the stored answers only) or "on"
+    # (this process also asks OTX).
+    lookup: str = "off"
+    lookup_hashes: bool = True
+    lookup_authors: tuple = ()
+    lookup_max_per_run: int = LOOKUP_DEFAULTS["lookup_max_per_run"]
+    lookup_max_per_day: int = LOOKUP_DEFAULTS["lookup_max_per_day"]
+    lookup_ttl_days: int = LOOKUP_DEFAULTS["lookup_ttl_days"]
+    # The answer file; default otx_lookup.json in the state directory.
+    lookup_file: Optional[str] = None
+
+    @property
+    def candidate_hashes(self) -> bool:
+        """Whether the candidates carry upload hashes: for the submission or the lookup."""
+        return self.hashes or (self.lookup != "off" and self.lookup_hashes)
 
     @classmethod
     def from_config(cls, config) -> "OtxSettings":
@@ -234,8 +266,8 @@ class OtxSettings:
             return cls()
 
         def num(name: str):
-            default = DEFAULTS[name]
-            lo, hi = BOUNDS[name]
+            default = DEFAULTS[name] if name in DEFAULTS else LOOKUP_DEFAULTS[name]
+            lo, hi = BOUNDS[name] if name in BOUNDS else LOOKUP_BOUNDS[name]
             try:
                 value = type(default)(sec.get(name, str(default)).strip())
             except ValueError:
@@ -249,7 +281,7 @@ class OtxSettings:
         except HttpConfigError as exc:
             raise ConfigError(str(exc)) from None
         files = {}
-        for name in ("secret_file", "candidates_file", "addresses_file"):
+        for name in ("secret_file", "candidates_file", "addresses_file", "lookup_file"):
             value = sec.get(name, "").strip() or None
             if value is not None and (not os.path.isabs(value) or len(value) > 4096):
                 raise ConfigError(f"{name} must be an absolute path")
@@ -275,12 +307,29 @@ class OtxSettings:
         public = flag("public", False)
         if public and tlp in ("amber", "red"):
             raise ConfigError("a public pulse cannot be TLP amber or red")
+        raw_lookup = sec.get("lookup", "false").strip().lower()
+        if raw_lookup == "read":
+            lookup = "read"
+        else:
+            lookup = "on" if flag("lookup", False) else "off"
+        if lookup == "on" and not (secret_env or files["secret_file"]):
+            raise ConfigError("lookups need secret_env or secret_file")
+        authors = tuple(dict.fromkeys(
+            a for a in re.split(r"[\s,]+", sec.get("lookup_authors", "")) if a))
+        if len(authors) > LOOKUP_AUTHORS_MAX or any(not _AUTHOR_RE.fullmatch(a)
+                                                    for a in authors):
+            raise ConfigError(f"lookup_authors must be at most {LOOKUP_AUTHORS_MAX} OTX "
+                              "user names")
         return cls(enabled=True, submit=submit, dry_run=dry_run, hashes=flag("hashes", True),
                    secret_env=secret_env, pulse_name=pulse_name, description=description,
                    tags=tags, tlp=tlp, public=public, **files,
                    max_per_run=num("max_per_run"), max_per_day=num("max_per_day"),
                    expiration_days=num("expiration_days"),
-                   lookback_days=num("lookback_days"), max_entries=num("max_entries"))
+                   lookback_days=num("lookback_days"), max_entries=num("max_entries"),
+                   lookup=lookup, lookup_hashes=flag("lookup_hashes", True),
+                   lookup_authors=authors, lookup_max_per_run=num("lookup_max_per_run"),
+                   lookup_max_per_day=num("lookup_max_per_day"),
+                   lookup_ttl_days=num("lookup_ttl_days"))
 
 
 def candidates_path(settings: OtxSettings, default_dir) -> Path:
@@ -423,18 +472,23 @@ def select_candidates(records: Iterable[TriageRecord], networks: list,
     order: list = []
 
     def add(kind: str, value: str, r: TriageRecord, seen: datetime.datetime,
-            protocol: Optional[str] = None) -> None:
+            protocol: Optional[str] = None, source: Optional[str] = None) -> None:
         key = (kind, value)
         item = by_key.get(key)
         if item is None:
             item = {"type": kind, "indicator": value, "protocol": protocol or r.protocol,
                     "classes": [], "last_seen": seen}
+            if kind == SHA256:
+                item["sources"] = []
             by_key[key] = item
             order.append(key)
         for c in classes_of(r):
             if c not in item["classes"]:
                 item["classes"].append(c)
         item["last_seen"] = max(item["last_seen"], seen)
+        if source is not None and source not in item["sources"] \
+                and len(item["sources"]) < MAX_HASH_SOURCES:
+            item["sources"].append(source)
 
     sources: dict = {}
     for r in rank(recent):
@@ -451,7 +505,7 @@ def select_candidates(records: Iterable[TriageRecord], networks: list,
             for r in sources.get(up["src"], []):
                 protocol = next((s.split("_")[0] for s in UPLOAD_SIGNALS if r.high_signal.get(s)),
                                 r.protocol)
-                add(SHA256, up["sha256"], r, up["stored_at"], protocol)
+                add(SHA256, up["sha256"], r, up["stored_at"], protocol, up["src"])
     items = [by_key[k] for k in order][:MAX_CANDIDATES]
     return [{**i, "classes": [c for c in CLASSES if c in i["classes"]],
              "last_seen": _iso(i["last_seen"])} for i in items]
@@ -491,13 +545,15 @@ def write_candidates(settings: OtxSettings, records: Iterable[TriageRecord], net
                      path, *, uploads_dir=None, cap: int = 0,
                      now: Optional[datetime.datetime] = None, dry_run: bool = False) -> dict:
     """Write the candidates file atomically (run-all). ``uploads_dir`` is the quarantine,
-    read only when ``hashes`` is on; ``cap`` its per-file limit."""
+    read only when ``hashes`` (or, with the lookup on, ``lookup_hashes``) is on; ``cap``
+    its per-file limit."""
     now = now or datetime.datetime.now(UTC)
     since = now - datetime.timedelta(days=settings.lookback_days)
-    uploads = read_uploads(uploads_dir, cap, since) if settings.hashes and uploads_dir \
+    hashes = settings.candidate_hashes
+    uploads = read_uploads(uploads_dir, cap, since) if hashes and uploads_dir \
         and cap > 0 else []
     items = select_candidates(records, networks, now, settings.lookback_days, uploads,
-                              settings.hashes)
+                              hashes)
     items, dropped = fit_candidates(items, now)
     if dropped:
         log.warning("OTX: %d candidates left out to keep the file under %d bytes", dropped,
@@ -543,6 +599,20 @@ def _check_item(item) -> tuple[str, str, str, list, str]:
     return kind, value, protocol, list(classes), _iso(seen)
 
 
+def _check_sources(item: dict) -> Optional[list]:
+    """A hash's ``sources`` (the source keys that uploaded it, for the OTX lookup only),
+    or None when the item has none."""
+    if "sources" not in item:
+        return None
+    sources = item["sources"]
+    if item.get("type") != SHA256 or not isinstance(sources, list) \
+            or len(sources) > MAX_HASH_SOURCES or len(set(map(repr, sources))) != len(sources) \
+            or any(not isinstance(s, str) or not valid_source_key(s) for s in sources):
+        raise InvalidDocument(f"indicator sources must be at most {MAX_HASH_SOURCES} "
+                              "distinct source keys on a hash")
+    return list(sources)
+
+
 def parse_candidates(body: bytes, networks: list) -> tuple[list[dict], int]:
     """``(candidates, excluded)``. The file came from a process that reads attacker text:
     anything but a well-formed file is refused whole, and an address inside ``networks``
@@ -566,6 +636,7 @@ def parse_candidates(body: bytes, networks: list) -> tuple[list[dict], int]:
     excluded = 0
     for item in items:
         kind, value, protocol, classes, last_seen = _check_item(item)
+        sources = _check_sources(item)
         if (kind, value) in seen:
             raise InvalidDocument("an indicator is listed twice")
         seen.add((kind, value))
@@ -573,7 +644,8 @@ def parse_candidates(body: bytes, networks: list) -> tuple[list[dict], int]:
             excluded += 1
             continue
         out.append({"type": kind, "indicator": value, "protocol": protocol,
-                    "classes": classes, "last_seen": last_seen})
+                    "classes": classes, "last_seen": last_seen,
+                    **({"sources": sources} if sources is not None else {})})
     return out, excluded
 
 
