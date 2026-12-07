@@ -837,8 +837,11 @@ answer. It reads no environment variable and has no write route.
   code on top of the list.
 - **Left off the list.** `[ssh] host_priv_key`, `[scenario] seed`, the endpoint, profile and
   prompt keys of `[llm]` and `[agents]`, every key that holds a path, the keys that name
-  addresses or host names (`never_act_on`, `external_host`, `sensor_addresses`,
-  `ftp_pasv_address`) and every key under `[DEFAULT]`.
+  addresses or host names (bind addresses, `never_act_on`, `external_host`,
+  `sensor_addresses`, `ftp_pasv_address`) and every key under `[DEFAULT]`.
+- **Doc links from a fixed table.** A section's docs link comes from a table in the code,
+  never from the file, and opens the project's docs page in a new tab with no opener or
+  referrer.
 - **Known sources by name.** `[known_sources]` shows each entry's name and its number of
   addresses and ranges, never an address.
 - **Errors in fixed text.** A file that cannot be read is named by the parser's error type;

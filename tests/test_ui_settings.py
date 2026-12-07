@@ -196,6 +196,10 @@ def test_sections_link_to_their_docs_from_a_fixed_table():
     docs = {s["name"]: s["doc"] for s in view["sections"]}
     assert docs == {"known_sources": "configuration.md#known-sources", "ui": None,
                     "connector.webhook": "configuration.md", "made_up": None}
+    urls = {s["name"]: s["doc_url"] for s in view["sections"]}
+    assert urls["known_sources"] == ("https://github.com/mgrofsky/winnie-the-agent/blob/main/"
+                                     "docs/configuration.md#known-sources")
+    assert urls["ui"] is None and urls["made_up"] is None
 
 
 # ---- known sources -----------------------------------------------------------------------------
@@ -208,6 +212,7 @@ def test_known_sources_are_listed_by_name_and_count_without_addresses():
                                      "error": None}
     [section] = view["sections"]
     assert section == {"name": "known_sources", "doc": "configuration.md#known-sources",
+                       "doc_url": settingsscreen.DOCS_BASE + "configuration.md#known-sources",
                        "problem": None, "keys": [], "count": 2}
     blob = json.dumps(view)
     assert "192.0.2.10" not in blob and "198.51.100.0" not in blob and "2001:db8" not in blob
@@ -264,6 +269,38 @@ def test_the_answer_is_bounded():
     assert view_of(many)["cut"] is True
     assert len(keys_of(view_of(wide), "ui")) == settingsscreen.MAX_KEYS
     assert len(keys_of(view_of(long), "ui")["map_label"]["value"]) == settingsscreen.VALUE_CAP
+
+
+# ---- the console's start -----------------------------------------------------------------------
+
+def test_the_console_builds_the_answer_from_what_it_read(tmp_path, monkeypatch):
+    """``python -m agents ui`` passes its actions setting and the configuration, with the
+    sections it could not use named, to the API."""
+    from agents import __main__ as cli
+    from agents.ui import server
+
+    served = {}
+    monkeypatch.setattr(server, "serve", lambda settings, api: served.update(
+        settings=settings, api=api))
+    config = tmp_path / "config.ini"
+    config.write_text("[ui]\nport = 8480\n\n[feeds]\nenabled = sometimes\n\n"
+                      "[user_accounts]\nroot = SECRETMARK-4c\n", encoding="utf-8")
+    out = cli._run(["ui", "--config", str(config), "--actions",
+                    "--reports-dir", str(tmp_path / "reports"),
+                    "--state-dir", str(tmp_path / "state"), "--data-dir", str(tmp_path / "d"),
+                    "--log", str(tmp_path / "log"), "--overlay", str(tmp_path / "o.json"),
+                    "--source-state", str(tmp_path / "s.json")])
+    assert out["ui"] == {"status": "stopped"}
+    api = served["api"]
+    assert api.actions is True and served["settings"].actions is True
+    status, body = api.get("/api/settings", {})
+    view = body["configuration"]
+    assert status == 200 and view["file"] == "read"
+    [feeds] = [s for s in view["sections"] if s["name"] == "feeds"]
+    assert feeds["problem"] == "[feeds] enabled must be true or false"
+    assert keys_of(view, "ui")["port"]["value"] == "8480"
+    assert "SECRETMARK" not in json.dumps(body)
+    assert api.get("/api/feeds", {})[1]["add_form"]["reasons"] == ["feeds_unreadable"]
 
 
 # ---- the route ---------------------------------------------------------------------------------

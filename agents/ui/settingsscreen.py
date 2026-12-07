@@ -38,11 +38,11 @@ HIDDEN_SECTIONS = frozenset({"user_accounts"})
 CONNECTOR_PREFIX = "connector."
 KNOWN = knownsources.SECTION
 
-# The (section, key) pairs whose values the screen shows. Paths, addresses, host names,
-# model endpoints, profiles and prompts are left off.
+# The (section, key) pairs whose values the screen shows. Paths, addresses (bind addresses
+# too), host names, model endpoints, profiles and prompts are left off.
 SHOWN: dict[str, frozenset[str]] = {
     "honeypot": frozenset({"sensor_name"}),
-    "ssh": frozenset({"port", "listen_host", "server_version_string", "login_timeout",
+    "ssh": frozenset({"port", "server_version_string", "login_timeout",
                       "idle_timeout", "session_timeout"}),
     "llm": frozenset({"llm_provider", "model_name", "azure_deployment", "azure_api_version",
                       "aws_region", "temperature", "local_shell_replies",
@@ -54,7 +54,7 @@ SHOWN: dict[str, frozenset[str]] = {
                          "reply_cache_max_age"}),
     "scenario": frozenset({"active"}),
     "listeners": frozenset({
-        "bind_host", "sip_port", "mssql_enabled", "llm_enabled", "llm_flavor", "llm_port",
+        "sip_port", "mssql_enabled", "llm_enabled", "llm_flavor", "llm_port",
         "llm_version", "mcp_enabled", "mcp_port", "pre_login_timeout", "read_timeout",
         "session_timeout", "min_progress_bytes", "progress_window", "max_line_bytes",
         "max_conn_bytes", "max_connections", "max_connections_per_ip",
@@ -81,7 +81,7 @@ SHOWN: dict[str, frozenset[str]] = {
                           "notify_max_per_playbook", "notify_reserved_share",
                           "notify_default_cap", "suppressed_notice_minutes", "snapshot_keep",
                           "snapshot_keep_days", "retention_days", "size_alarm_mb"}),
-    "ui": frozenset({"port", "bind", "actions", "operator", "activity_entries", "map_home",
+    "ui": frozenset({"port", "actions", "operator", "activity_entries", "map_home",
                      "map_label"}),
     "sightings": frozenset({"max_bytes", "max_entries", "stale_hours"}),
     "feeds": frozenset({"enabled", "fetch", "max_bytes", "max_entries", "max_feeds",
@@ -134,6 +134,8 @@ DOCS: dict[str, str] = {
     "connector.s3_events": "configuration.md",
 }
 _DOC_RE = re.compile(r"[a-z]+\.md(?:#[a-z0-9-]+)?")
+# Where the docs are read: the project's public repository.
+DOCS_BASE = "https://github.com/mgrofsky/winnie-the-agent/blob/main/docs/"
 
 # What a file the loader refused gives, by the error type it named. Never the parser's own
 # text, which can quote the line it stopped at.
@@ -228,8 +230,9 @@ def configuration(cp: Optional[configparser.ConfigParser], state: str = "read",
         listed = section != KNOWN
         doc = DOCS.get(section) or ("configuration.md" if section.startswith(CONNECTOR_PREFIX)
                                     else None)
-        item: dict = {"name": _name(section),
-                      "doc": doc if doc and _DOC_RE.fullmatch(doc) else None,
+        doc = doc if doc and _DOC_RE.fullmatch(doc) else None
+        item: dict = {"name": _name(section), "doc": doc,
+                      "doc_url": DOCS_BASE + doc if doc else None,
                       "problem": str(problems[section])[:VALUE_CAP]
                       if section in problems else None,
                       "keys": []}

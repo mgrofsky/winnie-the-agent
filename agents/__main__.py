@@ -172,7 +172,7 @@ def _ui(args, cp: ConfigParser, base: Path, *, data_dir: Path, reports: Path, st
     # Why the console could not use a section, for the Settings screen; fixed text, or a
     # message that names no configured value.
     problems: dict[str, str] = {}
-    defaults_used = "not valid; the console uses the defaults (see the console log)"
+    defaults_used = "a value is not valid, so it uses the defaults (see the console log)"
     try:
         respond_settings = runtime.respond_settings(cp)
     except ValueError as exc:
@@ -221,14 +221,14 @@ def _ui(args, cp: ConfigParser, base: Path, *, data_dir: Path, reports: Path, st
         suricata_on = suricata_settings.enabled
     except Exception:  # noqa: BLE001 - an unreadable [suricata] hides every rule title
         suricata_titles, suricata_on = None, False
-        problems["suricata"] = "not valid; the console hides every rule title"
+        problems["suricata"] = "a value is not valid, so it hides every rule title"
     try:
         from agents import rulematch
 
         rules_on = rulematch.RulesSettings.from_config(cp, state, detections).enabled
     except Exception:  # noqa: BLE001 - an unreadable [rules] counts as rule matching off
         rules_on = False
-        problems["rules"] = "not valid; the console counts rule matching as off"
+        problems["rules"] = "a value is not valid, so it counts rule matching as off"
     from agents.ui import settingsscreen
 
     file_state, file_problem = settingsscreen.file_state(cp, cfg_error)

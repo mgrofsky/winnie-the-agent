@@ -40,7 +40,12 @@ def test_the_configuration_lists_each_section_and_hides_secrets(signed_in, lab):
     expect(group(page, "known_sources").locator("tbody tr")).to_have_count(1)
     expect(group(page, "known_sources").locator("tbody tr")).to_contain_text("scanner")
     expect(group(page, "known_sources").locator("tbody tr")).to_contain_text("2")
-    expect(group(page, "known_sources")).to_contain_text("docs/configuration.md#known-sources")
+    doc = group(page, "known_sources").get_by_role(
+        "link", name="docs/configuration.md#known-sources")
+    expect(doc).to_have_attribute("href", "https://github.com/mgrofsky/winnie-the-agent/blob/"
+                                          "main/docs/configuration.md#known-sources")
+    expect(doc).to_have_attribute("target", "_blank")
+    expect(doc).to_have_attribute("rel", "noopener noreferrer")
     # A [DEFAULT] key is listed once, under [DEFAULT].
     expect(main.get_by_text("note", exact=True)).to_have_count(1)
     expect(group(page, "DEFAULT")).to_contain_text("note")

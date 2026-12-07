@@ -6494,6 +6494,8 @@
 
   // A docs page and anchor the server names from its fixed table, shown as text.
   const DOC_RE = /^[a-z]+\.md(#[a-z0-9-]+)?$/;
+  const DOCS_HOST = "github.com";
+  const DOCS_PATH = "/mgrofsky/winnie-the-agent/blob/main/docs/";
   // How the console read config.ini at start, from GET /api/settings' configuration.file.
   const CONFIG_FILE_NOTE = {
     none: ["warn", "This console was started without a config.ini; it runs on the defaults."],
@@ -6541,9 +6543,11 @@
       const doc = str(s.doc);
       const head = el("div", "settings-head",
         el("h3", { cls: "mono", text: "[" + name + "]" }),
-        DOC_RE.test(doc) ? el("span", { cls: "muted", text: "docs/" + doc }) : null);
+        DOC_RE.test(doc) ? docLink(s.doc_url, "docs/" + doc) : null);
       const group = el("div", "settings-group", head);
-      if (str(s.problem)) group.append(notice("bad", "This section is " + str(s.problem) + "."));
+      if (str(s.problem)) {
+        group.append(notice("bad", "The console could not use this section: " + str(s.problem) + "."));
+      }
       if (name === "known_sources") {
         group.append(knownSourcesList(obj(c.known_sources)));
       } else {
@@ -6561,6 +6565,22 @@
     }
     if (!out.length) out.push(empty("No settings were read."));
     return out;
+  }
+
+  // A section's docs page, from the server's fixed table: a link only to the project's docs
+  // on the one docs host, opened in a new tab with no opener or referrer; otherwise text.
+  function docLink(value, label) {
+    let u = null;
+    try {
+      u = new URL(str(value));
+    } catch (err) {
+      u = null;
+    }
+    if (!u || u.protocol.slice(0, -1) !== "https" || u.username || u.password ||
+        u.hostname !== DOCS_HOST || !u.pathname.startsWith(DOCS_PATH)) {
+      return el("span", { cls: "muted", text: label });
+    }
+    return el("a", { attrs: { href: u.href, target: "_blank", rel: "noopener noreferrer" }, text: label });
   }
 
   // A key's value when the server sends one; otherwise only whether it is set.
