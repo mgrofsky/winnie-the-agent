@@ -51,7 +51,7 @@ def _effective(tmp_path, ini_text=INI):
 
 # ---- the allowlist constant -----------------------------------------------------------------
 
-def test_every_switch_is_a_local_key_with_its_effect_and_readers():
+def test_every_switch_is_a_listed_key_with_its_effect_and_readers():
     assert len(switches.BY_ID) == len(switches.SWITCHES)
     for s in switches.SWITCHES:
         assert s.label and s.effect.endswith(".") and s.readers
@@ -62,26 +62,61 @@ def test_every_switch_is_a_local_key_with_its_effect_and_readers():
     ids = set(switches.BY_ID)
     assert "rules.enabled" not in ids and "actor.model" not in ids
     assert ids == {"indicators.enabled", "behaviours.enabled", "netclass.enabled",
-                   "netclass.names", "rules.yara_scan_events", "rules.stix_feed_store"}
-    # Each decides what is sent off the host or to a model, so neither is offered.
-    assert "suricata.show_titles" not in ids and "actor.enabled" not in ids
+                   "netclass.names", "rules.yara_scan_events", "rules.stix_feed_store",
+                   "actor.enabled", "suricata.show_titles"}
+
+
+def test_the_two_keys_that_decide_what_goes_out_say_so_plainly():
+    a, t = switches.BY_ID["actor.enabled"], switches.BY_ID["suricata.show_titles"]
+    assert "analyst model" in a.on_note and "max_calls_per_run" in a.on_note
+    assert "reports/actors/" in a.on_note and "no model call" in a.off_note
+    for row in ("OTX pulse", "MalwareBazaar", "docs/actor-assessment.md"):
+        assert row in a.on_note
+    assert a.readers == (switches.PIPELINE, switches.CONSOLE_RESTART)
+    for word in ("console", "digest", "triage records in reports/",
+                 "evidence of queued approvals and their audit records",
+                 "actor stage's evidence rows", "analyst model", "licence"):
+        assert word in t.on_note
+    # Notifications, tickets, block calls and the tracked export carry no rule titles.
+    for absent in ("tracked export", "connector", "payload", "notif", "ticket"):
+        assert absent not in t.on_note
+    assert "Rule ids replace" in t.off_note
+    for kept in ("reports/daily/", "shows them as written", "approval audit records",
+                 "until the actor stage runs again"):
+        assert kept in t.off_note
+    assert "everywhere" not in t.on_note + t.off_note
+    assert t.readers == (switches.PIPELINE, switches.CONSOLE_RESTART, switches.LOOP_RESTART)
+
+
+@pytest.mark.parametrize("text, word", [("", "is off"), ("[actor]\nmodel = false\n", "is off"),
+                                        ("[actor]\nmodel = yes\n", "is on"),
+                                        ("[actor]\nmodel = maybe\n", "refuses")])
+def test_the_actor_switch_states_whether_actor_model_is_on_in_config_ini(text, word):
+    cp = configparser.ConfigParser()
+    cp.read_string(text)
+    by = {r.switch.id: r for r in switches.resolve(cp, {})}
+    assert word in by["actor.enabled"].context
+    assert "max_calls_per_run" in by["actor.enabled"].context or word != "is on"
+    assert all(r.context == "" for i, r in by.items() if i != "actor.enabled")
 
 
 @pytest.mark.parametrize("value", switches.ACCEPTED)
 def test_each_accepted_word_reads_in_the_key_s_own_parser(value):
     """Every word the override takes is one the module's own parser takes, and the loader
     writes only true or false."""
-    from agents import netclass, rulematch
+    from agents import actor, netclass, rulematch, suricata
 
     cp = configparser.ConfigParser()
     for s in switches.SWITCHES:
         cp.read_dict({s.section: {s.key: value}})
     netclass.NetSettings.from_config(cp)
     rulematch.RulesSettings.from_config(cp, Path("/nonexistent-state"), REPO / "detections")
+    actor.ActorSettings.from_config(cp)
+    suricata.SuricataSettings.from_config(cp)
 
 
 def test_written_values_read_as_written_in_every_parser(tmp_path):
-    from agents import behaviours, indicators, netclass, rulematch
+    from agents import actor, behaviours, indicators, netclass, rulematch, suricata
 
     for on in (True, False):
         cp = configparser.ConfigParser()
@@ -94,12 +129,25 @@ def test_written_values_read_as_written_in_every_parser(tmp_path):
         rs = rulematch.RulesSettings.from_config(cp, tmp_path, REPO / "detections")
         assert rs.yara.scan_events is on and rs.stix.feed_store is on
         assert rs.enabled is False                      # not switched
+        assert actor.ActorSettings.from_config(cp).enabled is on
+        assert actor.ActorSettings.from_config(cp).model is False      # not switched
+        assert suricata.SuricataSettings.from_config(cp).show_titles is on
 
 
 def _module_reads(cp, switch, tmp_path):
     """What the feature's own module makes of ``cp``: on, off, or None when it refuses."""
-    from agents import behaviours, indicators, netclass, rulematch
+    from agents import actor, behaviours, indicators, netclass, rulematch, suricata
 
+    if switch.id == "actor.enabled":
+        try:
+            return actor.ActorSettings.from_config(cp).enabled
+        except actor.ConfigError:
+            return None
+    if switch.id == "suricata.show_titles":
+        try:
+            return suricata.SuricataSettings.from_config(cp).show_titles
+        except suricata.ConfigError:
+            return None
     if switch.id == "indicators.enabled":
         return indicators.enabled(cp)
     if switch.id == "behaviours.enabled":
@@ -258,8 +306,9 @@ def test_an_override_on_an_absent_section_reads_as_config_ini_with_that_key_alon
     "[indicators]\npath = \"/tmp/elsewhere\"\n",
     "[rules]\nenabled = true\n",
     "[actor]\nmodel = true\n",
-    "[actor]\nenabled = false\n",
-    "[suricata]\nshow_titles = false\n",
+    "[actor]\nmax_calls_per_run = 99\n",
+    "[suricata]\nenabled = true\n",
+    "[actor]\nenabled = \"maybe\"\n",
     "[Indicators]\nenabled = false\n",
     "[DEFAULT]\nenabled = false\n",
     "[indicators]\nenabled = 0\n",
@@ -404,19 +453,105 @@ def _capture(monkeypatch, module, name):
     return seen
 
 
-@pytest.mark.parametrize("text", ["[actor]\nenabled = false\n",
-                                  "[suricata]\nshow_titles = false\n"])
-def test_keys_that_decide_what_is_sent_are_left_out_of_a_run(tmp_path, monkeypatch, text):
-    """``[actor] enabled`` starts the actor stage's model calls and ``[suricata]
-    show_titles`` decides whether titles go into what is sent: config.ini keeps both."""
+def _append(tmp_path, text: str) -> None:
+    with open(tmp_path / "config.ini", "a") as f:
+        f.write(text)
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_the_actor_switch_runs_or_skips_the_actor_stage(tmp_path, monkeypatch, on):
     args, state = _args_with_state(tmp_path, monkeypatch)
-    _write(state, text)
-    seen = _capture(monkeypatch, "agents.triage", "digest")
+    _append(tmp_path, f"[actor]\nenabled = {'false' if on else 'true'}\n")
+    _write(state, f"[actor]\nenabled = {'true' if on else 'false'}\n")
     summary = cli.run(["run-all", *args])
-    assert "actors" in summary                              # config.ini: actor on
-    assert "not a feature switch" in summary["settings_override"]
-    cli.run(["digest", *args])
-    assert seen[-1][1]["titles"].hides("suricata") is False
+    assert "settings_override" not in summary
+    assert ("actors" in summary) is on
+    assert (tmp_path / "reports" / "actors").exists() is on
+    if on:
+        assert summary["actors"]["sources"] == 2 and summary["actors"]["model_calls"] == 0
+
+
+@pytest.mark.parametrize("model", [False, True])
+def test_the_actor_switch_asks_the_model_only_when_config_ini_turns_actor_model_on(
+        tmp_path, monkeypatch, model):
+    """``[actor] enabled`` on from the console: no model call while config.ini has ``[actor]
+    model`` off, and at most ``max_calls_per_run`` while it is on."""
+    from test_actor import rec, write
+
+    from agents import actor
+    from tests.agent_fakes import FakeJsonLLM
+
+    args, state = _args_with_state(tmp_path, monkeypatch)
+    _append(tmp_path, f"[actor]\nenabled = false\nmodel = {str(model).lower()}\n"
+                      "max_calls_per_run = 2\n")
+    _write(state, "[actor]\nenabled = true\n")
+    write(tmp_path / "reports", *[rec(f"c{n}", src=f"192.0.2.{n}", stage="EXECUTION",
+                                      skill="LOW") for n in range(1, 6)])
+    llm = FakeJsonLLM({"assessment": "unknown", "confidence": "low"})
+    monkeypatch.setattr(cli, "_llm", lambda *a, **k: llm)
+    summary = cli.run(["actors", *args])
+    asked = [c for c in llm.calls if c[2] is actor.ActorModelOutput]
+    assert summary["actors"]["sources"] == 5
+    if model:
+        assert 0 < len(asked) <= 2 and summary["actors"]["model_calls"] == len(asked)
+    else:
+        assert asked == [] and summary["actors"]["model_calls"] == 0
+
+
+def _suricata_rows(tmp_path, monkeypatch, ini_titles: bool, switched: bool) -> list:
+    """Run the match stage with Suricata on, ``show_titles`` as config.ini says and as the
+    override says, and return the stored rows."""
+    import datetime
+    import json
+
+    from agents import rulematch
+
+    args, state = _args_with_state(tmp_path, monkeypatch)
+    eve = tmp_path / "eve.json"
+    when = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=5)
+    eve.write_text(json.dumps({
+        "timestamp": when.strftime("%Y-%m-%dT%H:%M:%S.%f") + "+0000", "flow_id": 1,
+        "event_type": "alert", "src_ip": "198.51.100.34", "src_port": 40000,
+        "dest_ip": "192.0.2.10", "dest_port": 6379, "proto": "TCP", "app_proto": "redis",
+        "alert": {"action": "allowed", "gid": 1, "signature_id": 2000001, "rev": 3,
+                  "signature": "ET SCAN Example probe", "category": "Attempted Information Leak",
+                  "severity": 2, "metadata": {}}}) + "\n")
+    _append(tmp_path, f"[rules]\nenabled = true\n[suricata]\nenabled = true\neve_file = {eve}\n"
+                      "sensor_addresses = 192.0.2.10\nrecord_wait_s = 0\n"
+                      f"show_titles = {str(ini_titles).lower()}\n")
+    _write(state, f"[suricata]\nshow_titles = {str(switched).lower()}\n")
+    summary = cli.run(["rules", "match", *args])
+    assert "settings_override" not in summary
+    return list(rulematch.MatchReader(rulematch.store_path(state)).after_seq(0, 100))
+
+
+@pytest.mark.usefixtures("public_test_net")
+@pytest.mark.parametrize("on", [True, False])
+def test_the_titles_switch_decides_what_a_stored_suricata_match_carries(tmp_path, monkeypatch,
+                                                                        on):
+    (row,) = _suricata_rows(tmp_path, monkeypatch, ini_titles=not on, switched=on)
+    assert row["rule_id"] == "1:2000001"
+    assert row["title"] == ("ET SCAN Example probe" if on else "1:2000001")
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_the_titles_switch_decides_what_the_written_digest_shows(tmp_path, monkeypatch, on):
+    from test_actor import rec, write
+
+    from agents import sigmamatch
+    from agents.triage import RuleMatchInfo
+
+    args, state = _args_with_state(tmp_path, monkeypatch)
+    _append(tmp_path, f"[suricata]\nshow_titles = {'false' if on else 'true'}\n")
+    _write(state, f"[suricata]\nshow_titles = {'true' if on else 'false'}\n")
+    write(tmp_path / "reports", rec("c1", headline="Probe", rule_matches=[RuleMatchInfo(
+        source_id="suricata", format=sigmamatch.SURICATA_FORMAT, kind="event",
+        rule_id="1:2000001", title="ET SCAN Example probe")]))
+    cli.run(["digest", "--day", "2026-11-01", *args])
+    text = (tmp_path / "reports" / "daily" / "2026-11-01.md").read_text()
+    shown = "ET SCAN Example probe" if on else "1:2000001"
+    assert f"Suricata alert 1:2000001, rule source says: {shown}" in text
+    assert ("ET SCAN Example probe" in text) is on
 
 
 @pytest.mark.parametrize("on", [True, False])

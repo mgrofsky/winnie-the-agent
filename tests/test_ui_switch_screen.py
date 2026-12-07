@@ -111,7 +111,7 @@ def test_each_switch_shows_config_ini_the_override_and_the_effective_value(tree)
         "label": "Indicators", "effect": switches.BY_ID["indicators.enabled"].effect,
         "default": "on", "config": "true", "config_effective": "on", "override": None,
         "effective": "on", "origin": "config.ini", "running": "on", "held": None,
-        "pickup": list(switches.BY_ID["indicators.enabled"].readers)}
+        "context": None, "pickup": list(switches.BY_ID["indicators.enabled"].readers)}
     assert r["behaviours.enabled"]["effective"] == "off"
     assert r["netclass.enabled"]["origin"] == "default" and r["netclass.enabled"]["config"] is None
     # A value the module's parser refuses: the feature does not run on it.
@@ -333,6 +333,39 @@ def test_the_confirmation_is_bound_to_config_ini_as_it_showed_it(tree):
     (record,) = audit(tree)
     assert record["config_sha256"] == again["config_sha256"]
     assert record["keys"][0]["before"] == "on"
+
+
+def test_the_actor_row_and_confirmation_say_whether_actor_model_is_on_now(tree):
+    ini_path(tree).write_text(CONFIG + "[actor]\nenabled = false\nmodel = false\n")
+    api = make_api(tree)
+    assert "[actor] model is off" in rows(api)["actor.enabled"]["context"]
+    _, shown = api.post(ROUTE, {"values": {"actor.enabled": "on"}})
+    (key,) = shown["switches"]
+    assert key["note"] == switches.BY_ID["actor.enabled"].on_note
+    assert "[actor] model is off" in key["context"] and "asks the analyst model nothing" in \
+        key["context"]
+    # [actor] model turned on in config.ini before the confirmation: it is asked again,
+    # saying so.
+    ini_path(tree).write_text(CONFIG + "[actor]\nenabled = false\nmodel = true\n")
+    assert "[actor] model is on" in rows(api)["actor.enabled"]["context"]
+    status, again = api.post(ROUTE, confirming({"actor.enabled": "on"}, shown))
+    assert status == 409 and not path(tree).exists()
+    assert "[actor] model is on" in again["switches"][0]["context"]
+    assert api.post(ROUTE, confirming({"actor.enabled": "on"}, again))[0] == 200
+    assert switches.read(tree.state).values == {"actor.enabled": True}
+
+
+def test_turning_suricata_titles_on_asks_with_the_sentence_on_what_is_sent(tree):
+    ini_path(tree).write_text(CONFIG + "[suricata]\nshow_titles = false\n")
+    api = make_api(tree)
+    _, shown = api.post(ROUTE, {"values": {"suricata.show_titles": "on"}})
+    (key,) = shown["switches"]
+    assert (key["before"], key["after"]) == ("off", "on")
+    assert key["note"] == switches.BY_ID["suricata.show_titles"].on_note
+    assert "licence" in key["note"] and key["context"] == ""
+    assert api.post(ROUTE, confirming({"suricata.show_titles": "on"}, shown))[0] == 200
+    _, off = api.post(ROUTE, {"values": {"suricata.show_titles": "off"}})
+    assert off["switches"][0]["note"] == switches.BY_ID["suricata.show_titles"].off_note
 
 
 def test_a_confirmation_without_the_config_binding_asks_again(tree):

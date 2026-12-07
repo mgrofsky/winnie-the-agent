@@ -194,7 +194,8 @@ disk with its folder.
 
 The Feature switches part, above Configuration, turns a short, fixed list of features on or
 off without editing `config.ini`: indicators, behaviour rules, the network class and its
-owner names, YARA over event text, and STIX indicators in the feed store. The list and what
+owner names, YARA over event text, STIX indicators in the feed store, the actor assessment,
+and Suricata rule titles. The list and what
 is never switched are in [configuration.md](configuration.md#feature-switches). The choices
 are stored in `settings.toml` in the state folder.
 
@@ -204,7 +205,9 @@ are stored in `settings.toml` in the state folder.
   it is at each view and each save, and each value is read the way the feature's own module
   reads it. A choice sets it on, off or "As config.ini". When this console runs with
   another value than the effective one, the row says so: the console keeps the value it
-  started with until it is restarted.
+  started with until it is restarted. The actor assessment row also says whether
+  `[actor] model` is on in `config.ini` now, and so whether turning the stage on makes
+  analyst model calls.
 - **A switch `config.ini` keeps from applying.** When `config.ini` lacks the switch's
   section and has `[DEFAULT]` keys, or another key of the section refers to the switched
   one, the row says why and offers no choice; a save that sets it is refused (400).
@@ -214,8 +217,9 @@ are stored in `settings.toml` in the state folder.
   answered at once.
 - **Confirmation.** Every change asks first. The confirmation lists each key with its old
   and new effective value, one sentence for what turning it on or off makes possible, such
-  as playbook triggers that can notify through the connectors `config.ini` turns on, or
-  what the actor stage sends the analyst model, and which processes pick it up: the next
+  as playbook triggers that can notify through the connectors `config.ini` turns on, what
+  the actor stage sends the analyst model, or where Suricata rule titles go once shown, and
+  which processes pick it up: the next
   pipeline run, the match loop after a restart, this console after a restart. It also
   names what a hand-edited file holds that the save drops. A confirmation holds for the
   file and the `config.ini` values it was shown against; when either changes before it is

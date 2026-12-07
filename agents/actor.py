@@ -783,6 +783,18 @@ def _on(value, name: str) -> bool:
     raise ConfigError(f"[{SECTION}] {name} must be true or false")
 
 
+def enabled_value(raw: Optional[str]) -> bool:
+    """``[actor] enabled`` as this module reads it: absent is on; a word other than
+    ``true false yes no on off 1 0`` (an empty value too) raises ConfigError."""
+    return _on("true" if raw is None else raw, "enabled")
+
+
+def model_value(raw: Optional[str]) -> bool:
+    """``[actor] model`` as this module reads it: absent is off; otherwise as
+    ``enabled_value``."""
+    return _on("false" if raw is None else raw, "model")
+
+
 def _int(section, key: str, default: int, low: int, high: int) -> int:
     raw = str(section.get(key, default)).strip()
     if not re.fullmatch(r"\d{1,7}", raw) or not low <= int(raw) <= high:
@@ -822,8 +834,8 @@ class ActorSettings:
     def from_config(cls, cp) -> "ActorSettings":
         """``[actor]``; defaults when the section is absent. Raises ConfigError."""
         section = cp[SECTION] if SECTION in cp else {}
-        return cls(enabled=_on(section.get("enabled", "true"), "enabled"),
-                   model=_on(section.get("model", "false"), "model"),
+        return cls(enabled=enabled_value(section.get("enabled")),
+                   model=model_value(section.get("model")),
                    max_calls_per_run=_int(section, "max_calls_per_run", DEFAULT_MAX_CALLS,
                                           0, MAX_CALLS_LIMIT),
                    max_sources=_int(section, "max_sources", DEFAULT_MAX_SOURCES, 1,

@@ -53,7 +53,8 @@ SAVE_FIELDS = frozenset({"values", "confirmed", "confirm_hash", "file_sha256",
 CHOICES = ("on", "off", "config")
 VALUE_CAP = 40
 _HASH_RE = re.compile(r"[0-9a-f]{64}")
-CONFIRM = ("Feature switches change what the next pipeline run matches, labels and shows. "
+CONFIRM = ("Feature switches change what the next pipeline run matches, labels, shows and "
+           "sends. "
            "Check each key below.")
 REPLACES = ("settings.toml in the state folder is refused as it is on disk, so config.ini "
             "alone is in force; this save replaces it.")
@@ -80,8 +81,9 @@ def _state(on: Optional[bool]) -> str:
 
 def config_digest(readings: list) -> str:
     """The SHA-256 of what the rows show of ``config.ini``: each switch's value, whether its
-    section exists and why an override is not applied. A confirmation binds to it."""
-    shown = [[r.switch.id, r.raw, r.config_origin, r.held] for r in readings]
+    section exists, why an override is not applied and its context line. A confirmation
+    binds to it."""
+    shown = [[r.switch.id, r.raw, r.config_origin, r.held, r.context] for r in readings]
     return hashlib.sha256(json.dumps(shown, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -136,12 +138,12 @@ class SwitchScreen:
                    "effect": s.effect, "default": _word(s.default),
                    "override": _word(listed), "running": _state(self.running.get(s.id)),
                    "pickup": list(s.readers), "config": None, "config_effective": None,
-                   "effective": None, "origin": None, "held": None}
+                   "effective": None, "origin": None, "held": None, "context": None}
             if readings is not None:
                 r = readings[i]
                 row.update(config=_shown_value(r.raw), config_effective=_state(r.config),
                            effective=_state(r.effective), origin=r.origin,
-                           held=r.held or None)
+                           held=r.held or None, context=r.context or None)
             rows.append(row)
         return {"file": override.status, "problem": override.problem or None,
                 "reason": override.reason or None, "ignored": list(override.ignored),
@@ -277,5 +279,5 @@ class SwitchScreen:
                         "before_from": b.origin, "after_from": a.origin,
                         "override_before": _word(old.get(s.id)),
                         "override_after": _word(new.get(s.id)),
-                        "note": note, "pickup": list(s.readers)})
+                        "note": note, "context": a.context, "pickup": list(s.readers)})
         return out

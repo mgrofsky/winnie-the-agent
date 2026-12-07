@@ -1004,22 +1004,36 @@ is never written.
 
 - **What a session can turn on.** Indicators, behaviour rules, the network class and its
   owner names, YARA over event text, and STIX indicators in the feed store: keys whose code
-  does local matching, labelling or display and that start no new kind of sending. They
-  can change the content of what `config.ini` already sends: a match can trigger a
-  playbook that notifies through the connectors `config.ini` turns on (indicators,
-  behaviour rules, YARA over event text, and STIX indicators in the feed store when turned
-  off), a narrative behaviour rule can ask the analyst model within the existing call
-  caps, and, with `[actor] model` on in `config.ini`, labels and matches go into what the
-  actor stage sends the model and can change which sources it asks about, within its call
-  cap. The confirmation says so for each key.
+  does local matching, labelling or display. They can change the content of what
+  `config.ini` already sends: a match can trigger a playbook that notifies through the
+  connectors `config.ini` turns on (indicators, behaviour rules, YARA over event text, and
+  STIX indicators in the feed store when turned off), a narrative behaviour rule can ask the
+  analyst model within the existing call caps, and, with `[actor] model` on in
+  `config.ini`, labels and matches go into what the actor stage sends the model and can
+  change which sources it asks about, within its call cap. The confirmation says so for
+  each key.
+- **Actor model calls and rule titles.** Two switches decide what goes out:
+  - `[actor] enabled` runs the actor stage. It starts calls to the analyst model only when
+    `config.ini` already has `[actor] model` on, and stays within `[actor]
+    max_calls_per_run` and the run's shared model budget; with `[actor] model` off it
+    writes assessments from its rules alone. The row and the confirmation say which case
+    applies, read from `config.ini` as it is now, and a confirmation shown before
+    `[actor] model` changed is asked again.
+  - `[suricata] show_titles` on puts Suricata rule titles in place of rule ids in what is
+    stored from then on and in the console, the digest, the triage records in `reports/`,
+    approval evidence and its audit records, and the actor stage's evidence rows, which go
+    to the analyst model while `[actor] model` is on. Notifications, tickets, block calls
+    and the tracked export carry no rule titles. The confirmation says so and that a rule
+    set's licence may restrict passing its titles on. Turning it off hides the titles in
+    the console, new digests, approval evidence and the actor stage's rows; digests,
+    triage records and approval audit records already written keep them, and actor
+    assessment files keep them until the stage runs again.
 - **What a session cannot turn on.** Any connector, feed fetching, reverse DNS or anything
   else that makes a request to another host; anything that needs a credential; anything
   that by itself turns on model calls (`[actor] model`, `[agents]`, `[llm]`, `[listeners]
-  llm`) or starts them (`[actor] enabled`, which starts the actor stage's calls when
-  `[actor] model` is on); `[suricata] show_titles`, which decides whether rule titles are
-  included in what is sent to connectors and the analyst model; response enforcement
-  (`[respond]`); the console's own settings (`[ui]`); accounts, paths and limits; every
-  trap setting; and `[rules] enabled`, which holds triage at the match cursor.
+  llm`); response enforcement (`[respond]`); the console's own settings (`[ui]`); accounts,
+  paths and limits; every trap setting; and `[rules] enabled`, which holds triage at the
+  match cursor.
 - **Only the switched key changes.** Applying an override never makes another key read
   differently: a switch whose section `config.ini` lacks while it has `[DEFAULT]` keys, or
   whose key another key of the section refers to, is not applied and is reported once with

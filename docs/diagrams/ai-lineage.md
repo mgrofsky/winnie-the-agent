@@ -31,7 +31,9 @@ tune, detect and the actor assessment.
    and behaviour rules a record matched, the operator's own from the console's Settings
    screen among them, and the network class of the source. The feature switches on the same
    screen decide whether the indicator, behaviour rule and network class labels are in the
-   rows. Bundled data: the persona prompt (`[llm] system_prompt` and the prompt file), the
+   rows, whether Suricata rule titles or rule ids are (`[suricata] show_titles`), and
+   whether the actor stage runs at all (`[actor] enabled`; it calls the model only while
+   `[actor] model` is on in `config.ini`). Bundled data: the persona prompt (`[llm] system_prompt` and the prompt file), the
    scenario's host profile, the fixed prompts and output schemas in the code, and the
    settings that pick each provider and model.
 2. **Changes made before the model.** Each change sits on the row of the data it screens:

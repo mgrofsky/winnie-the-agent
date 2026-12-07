@@ -2662,11 +2662,13 @@ Known limits:
 - **Hiding titles.** A rule source whose provider asks that rule titles stay private can be
   set to `show_titles = false`: in `feeds.toml` (under `[catalog.<id>]` or on a custom
   source), with the "Show rule titles" switch on the Feeds screen, or, for Suricata alerts,
-  `[suricata] show_titles = false` in config.ini. Its matches then show the rule id in place
-  of the title and no author everywhere: records, the console, the digest, notifications,
-  queued approvals and the match store. Turning titles off hides them when they are read,
-  including matches stored earlier; digests already written to `reports/daily/` are not
-  rewritten. Matches are stored with the rule id while titles are off, so turning titles
+  `[suricata] show_titles = false` in config.ini or the "Suricata rule titles" feature
+  switch on the Settings screen. Its matches then show the rule id in place
+  of the title and no author in records, the console, the digest, queued approvals, the
+  actor stage's evidence rows and the match store (notifications carry no rule titles).
+  Turning titles off hides them when they are read, including matches stored earlier;
+  digests already written to `reports/daily/` and approval audit records already written
+  to `reports/response/` are not rewritten. Matches are stored with the rule id while titles are off, so turning titles
   back on shows them for matches stored from then on, not for those stored while they were
   hidden. A source removed on the Feeds screen while hiding its titles stays hidden
   (`[titles] hidden` in `feeds.toml`). When the catalog or `feeds.toml` is refused, or
@@ -3067,7 +3069,7 @@ An empty text removes the file (see
 
 ### Turning a feature on or off from the console
 
-The Settings screen's Feature switches part sets a short list of local features on or off,
+The Settings screen's Feature switches part sets a short list of features on or off,
 kept in `settings.toml` in the state folder and applied on top of `config.ini` (the list is
 in [configuration.md](configuration.md#feature-switches)):
 
@@ -3077,8 +3079,9 @@ in [configuration.md](configuration.md#feature-switches)):
    add the section to `config.ini` to use it.
 2. Choose On, Off or As config.ini for the switches to change, and choose Save switches.
 3. Read the confirmation: each key's old and new value, what turning it on or off makes
-   possible (a playbook that can notify, what the actor stage sends the analyst model), and
-   which processes pick it up. Choose Save. An audit record is written to
+   possible (a playbook that can notify, what the actor stage sends the analyst model,
+   where Suricata rule titles go), and which processes pick it up. For the actor assessment
+   it also says whether `[actor] model` is on in `config.ini` now. Choose Save. An audit record is written to
    `reports/response/` first. If `config.ini` or `settings.toml` changed in between, the
    confirmation is shown again with the values as they are now.
 

@@ -477,7 +477,7 @@
               config: typeof ini === "string" && /^[0-9a-f]{64}$/.test(ini) ? ini : undefined,
               keys: data.switches.slice(0, 20).map(obj).map((k) => ({
                 key: str(k.key), label: str(k.label), before: str(k.before), after: str(k.after),
-                afterFrom: str(k.after_from), note: str(k.note),
+                afterFrom: str(k.after_from), note: str(k.note), context: str(k.context),
                 pickup: arr(k.pickup).map(str).slice(0, 4),
               })),
               dropped: arr(data.dropped).map(str).slice(0, 25),
@@ -6680,7 +6680,8 @@
       intro("How this sensor is set up. Known sources lists the addresses Winnie leaves out of judging, " +
         "responding and sharing; entries added here can be edited here. Indicators and Behaviour rules hold " +
         "the operator's own indicators and behaviour rules beside the shipped ones. Feature switches turn a short " +
-        "list of local matching, labelling and display features on or off over config.ini. Configuration lists " +
+        "list of features on or off over config.ini: matching, labelling and display, the actor assessment and " +
+        "Suricata rule titles. Configuration lists " +
         "config.ini as this console read it when it started; a value is shown only for keys that hold no secret, " +
         "path or address."),
       el("p", { cls: "readonly-line", text: "Configuration is changed in config.ini, not here. The SSH " +
@@ -6899,7 +6900,7 @@
   const SWITCH_ORIGIN = { "settings.toml": "set here", "config.ini": "from config.ini", default: "default" };
   const SWITCH_EFFECT = "Each pipeline run reads these at its start. The match loop and this console keep the " +
     "values they started with until they are restarted. The SSH trap and the listeners never read them.";
-  const SWITCH_CONFIRM = "Feature switches change what the next pipeline run matches, labels and shows.";
+  const SWITCH_CONFIRM = "Feature switches change what the next pipeline run matches, labels, shows and sends.";
   const SWITCH_REPLACE = "settings.toml in the state folder is refused as it is on disk, so config.ini alone " +
     "is in force; this save replaces it.";
 
@@ -6972,6 +6973,7 @@
             : el("label", { attrs: { for: selId }, text: str(r.label) }),
           el("span", { cls: "mono faint", text: "[" + str(r.section) + "] " + str(r.key) })),
         el("p", { cls: "muted switch-effect", text: str(r.effect) }),
+        str(r.context) ? el("p", { cls: "wrap switch-context", text: str(r.context) }) : null,
         values, running, el("div", "switch-control", control)));
     }
     out.push(list);
@@ -7049,6 +7051,7 @@
       el("span", { cls: "mono", text: switchWord(k.before) + " → " + switchWord(k.after) +
         " (" + lookup(SWITCH_ORIGIN, k.afterFrom, "from config.ini") + ")" }),
       k.note ? el("span", { cls: "wrap", text: k.note }) : null,
+      k.context ? el("span", { cls: "wrap switch-context", text: k.context }) : null,
       k.pickup.length ? el("span", { cls: "faint wrap", text: "Picked up by " + k.pickup.join("; ") + "." }) : null)]);
     if (c.dropped.length) {
       rows.push(["Dropped", el("span", { cls: "wrap", text: c.dropped.join("; ") })]);

@@ -68,7 +68,8 @@ below.
   `reports/actors/`, which the console shows. Nothing acts on it. With `[actor] model` on, it
   may ask the analyst model (flow 5) for the sources that went furthest.
 - **Feature switches** (flow 34): with actions on, the console's Settings screen turns a fixed
-  list of local matching and labelling features on or off in `settings.toml` in the state
+  list of features (local matching and labelling, the actor assessment, Suricata rule
+  titles) on or off in `settings.toml` in the state
   directory, each save with an audit record under `reports/response/`. Every
   `python -m agents` command applies the file over `config.ini` at its start: each pipeline
   stage, the match loop and the console. The SSH honeypot and the protocol traps never read it.

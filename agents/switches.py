@@ -2,12 +2,15 @@
 from the console's Settings screen, kept in ``<state dir>/settings.toml`` and applied on top
 of ``config.ini`` by every ``python -m agents`` command (``agents.__main__._configuration``).
 
-A key is on the list (``SWITCHES``) only when the code under it does local matching,
-labelling or display and starts no new kind of sending. Nothing that makes a request to
-another host, needs a credential, turns on or starts model calls, decides what is included in
-what is sent, enforces a response, guards the console, or names an account, a path or a limit
-is ever switched here, whatever the file says (``NOT_SWITCHABLE``). Where a switch changes the
-content of something ``config.ini`` already sends, its ``on_note`` or ``off_note`` says so.
+A key is on the list (``SWITCHES``) when the code under it does local matching, labelling or
+display, plus two keys that decide what goes out within what ``config.ini`` already turns on:
+``[actor] enabled`` (the actor stage, which asks the analyst model only while ``[actor]
+model`` is on in ``config.ini``) and ``[suricata] show_titles`` (Suricata rule titles in what
+is stored, shown and sent). Nothing that makes a request to another host, needs a credential,
+turns on model calls by itself, enforces a response, guards the console, or names an account,
+a path or a limit is ever switched here, whatever the file says (``NOT_SWITCHABLE``). Each
+switch's ``on_note`` or ``off_note`` says what turning it on or off starts, adds or sends;
+``context`` adds a line read from ``config.ini`` as it is now.
 
 The file holds ``[section]`` tables with listed keys only, each a TOML boolean (or one of the
 words ``ACCEPTED``). A key not in the file means "as ``config.ini`` says".
@@ -84,6 +87,38 @@ def _rules(name: str) -> Callable[[Optional[str]], Optional[bool]]:
     return read
 
 
+def _actor(raw: Optional[str]) -> Optional[bool]:
+    from agents import actor
+    try:
+        return actor.enabled_value(raw)
+    except actor.ConfigError:
+        return None
+
+
+def _suricata_titles(raw: Optional[str]) -> Optional[bool]:
+    from agents import suricata
+    try:
+        return suricata.flag_value(raw, "show_titles")
+    except suricata.ConfigError:
+        return None
+
+
+def _actor_model(cp: configparser.ConfigParser) -> str:
+    """Whether ``[actor] model`` is on in ``cp``, read by the actor module, and so which case
+    of the ``[actor] enabled`` switch applies."""
+    from agents import actor
+    try:
+        on = actor.model_value(_get(cp, "actor", "model"))
+    except actor.ConfigError:
+        return ("[actor] model in config.ini is a value its parser refuses, so the actor stage "
+                "stops with an error and asks the analyst model nothing.")
+    if on:
+        return ("[actor] model is on in config.ini now: with this switch on, the actor stage "
+                "asks the analyst model about sources, within [actor] max_calls_per_run.")
+    return ("[actor] model is off in config.ini now: with this switch on, the actor stage "
+            "writes assessments from its rules alone and asks the analyst model nothing.")
+
+
 @dataclass(frozen=True)
 class Switch:
     """One switched key: its ``[section] key``, the words its parser accepts, the label and
@@ -91,7 +126,8 @@ class Switch:
     change turns it on (``on_note``) or off (``off_note``), its default, which processes
     pick a change up (``readers``), and ``reads``: the feature's own parser for a
     ``config.ini`` value (None when absent), giving on, off or None when it refuses the
-    value. ``empty_is_default``: an empty value means the default, not a value."""
+    value. ``empty_is_default``: an empty value means the default, not a value. ``context``:
+    a line the row and the confirmation add, read from ``config.ini`` as it is now."""
     section: str
     key: str
     label: str
@@ -103,6 +139,7 @@ class Switch:
     off_note: str = ""
     accepted: tuple[str, ...] = ACCEPTED
     empty_is_default: bool = False
+    context: Optional[Callable[[configparser.ConfigParser], str]] = None
 
     @property
     def id(self) -> str:
@@ -163,6 +200,36 @@ SWITCHES: tuple[Switch, ...] = (
                     "model on the actor stage includes their titles in what it sends the "
                     "analyst model.",
            empty_is_default=True),
+    Switch("actor", "enabled", "Actor assessment",
+           "Assess each source of the kept records in every pipeline run and write one file "
+           "per source to reports/actors/.", True, (PIPELINE, CONSOLE_RESTART), _actor,
+           on_note="The actor stage runs in each pipeline run (run-all after triage, and the "
+                   "actors command) and writes reports/actors/. While [actor] model is on in "
+                   "config.ini it sends evidence rows about sources to the analyst model, "
+                   "within [actor] max_calls_per_run: among them indicator, behaviour, feed "
+                   "and rule matches with their titles, OTX pulse and MalwareBazaar rows, "
+                   "network labels and location (docs/actor-assessment.md lists every row "
+                   "and what is never sent).",
+           off_note="The actor stage writes no assessment and makes no model call; the "
+                    "console shows no assessment after a restart. Files already in "
+                    "reports/actors/ stay on disk.",
+           context=_actor_model),
+    Switch("suricata", "show_titles", "Suricata rule titles",
+           "Store and show Suricata rule titles in place of rule ids, while [suricata] is "
+           "on.", True, (PIPELINE, CONSOLE_RESTART, LOOP_RESTART), _suricata_titles,
+           on_note="Suricata alerts matched from now on are stored with their rule titles, "
+                   "and the titles appear in the console, the digest, the triage records in "
+                   "reports/, the evidence of queued approvals and their audit records, and "
+                   "the actor stage's evidence rows, which go to the analyst model while "
+                   "[actor] model is on. Matches stored while this was off keep their rule "
+                   "ids. A rule set's licence may restrict passing its titles on.",
+           off_note="Rule ids replace Suricata rule titles in matches stored from now on, and "
+                    "in the console, new digests, approval evidence and the actor stage's "
+                    "evidence rows. Files written while titles were on keep them: digests in "
+                    "reports/daily/ (the console shows them as written), triage records in "
+                    "reports/ and approval audit records in reports/response/; actor "
+                    "assessment files keep them until the actor stage runs again.",
+           empty_is_default=True),
 )
 
 BY_ID: dict[str, Switch] = {s.id: s for s in SWITCHES}
@@ -172,12 +239,8 @@ NOT_SWITCHABLE: tuple[tuple[str, str], ...] = (
     ("[rules] enabled", "triage reads only to the match cursor while it is on, and the "
      "standalone triage command runs no match stage, so turning it on here could leave "
      "triage waiting"),
-    ("[suricata] show_titles", "it decides whether rule titles are included in what is sent "
-     "to connectors and the analyst model"),
     ("[connector.*], [feeds] enabled and fetch, [rdns]", "each makes requests to another "
      "host"),
-    ("[actor] enabled", "with [actor] model on, it starts the actor stage's calls to the "
-     "analyst model"),
     ("[actor] model, [agents], [llm], [listeners] llm", "each turns on model calls by itself"),
     ("[respond]", "response enforcement"),
     ("[ui]", "the console's own security"),
@@ -295,12 +358,16 @@ def config_value(cp: configparser.ConfigParser, switch: Switch) -> Optional[str]
     """The key's value in ``cp`` as the feature's module reads it (``[DEFAULT]`` included),
     or None when the section or the key is absent. Each module reads a section it does not
     find as absent, ``[DEFAULT]`` or not."""
-    if not cp.has_section(switch.section):
+    return _get(cp, switch.section, switch.key)
+
+
+def _get(cp: configparser.ConfigParser, section: str, key: str) -> Optional[str]:
+    if not cp.has_section(section):
         return None
     try:
-        return cp.get(switch.section, switch.key, fallback=None)
+        return cp.get(section, key, fallback=None)
     except configparser.Error:
-        return cp.get(switch.section, switch.key, raw=True, fallback=None)
+        return cp.get(section, key, raw=True, fallback=None)
 
 
 def module_value(cp: configparser.ConfigParser, switch: Switch) -> Optional[bool]:
@@ -334,7 +401,8 @@ class Reading:
     ``config.ini`` (None: refused), ``config_origin`` is ``config.ini`` or ``default``,
     ``held`` why an override is not applied (""), ``override`` the value in force from the
     file, ``effective`` and ``origin`` (``settings.toml``, ``config.ini`` or ``default``)
-    what the run uses."""
+    what the run uses. ``context`` is the switch's ``context`` line for ``config.ini``
+    ("" without one)."""
     switch: Switch
     raw: Optional[str]
     config: Optional[bool]
@@ -343,6 +411,7 @@ class Reading:
     override: Optional[bool]
     effective: Optional[bool]
     origin: str
+    context: str = ""
 
 
 def resolve(cp: configparser.ConfigParser, values: dict) -> list:
@@ -361,7 +430,8 @@ def resolve(cp: configparser.ConfigParser, values: dict) -> list:
             effective, origin = listed, FILE_NAME
         else:
             effective, origin = config, config_origin
-        out.append(Reading(s, raw, config, config_origin, reason, listed, effective, origin))
+        out.append(Reading(s, raw, config, config_origin, reason, listed, effective, origin,
+                           s.context(cp) if s.context else ""))
     return out
 
 
