@@ -641,10 +641,10 @@ PLAYBOOK = ('name = "suricata_alert"\n[when]\nrule_sources = ["suricata"]\n'
 def _loop(env: Env, books: Path, **kw) -> matchloop.MatchLoop:
     from agents.respond import RespondSettings
 
+    kw.setdefault("respond_settings", RespondSettings())
     return matchloop.MatchLoop(env.settings, matchloop.LoopSettings(), env.state, env.log,
                                source_state_file=env.root / "source_state.json",
-                               reports_dir=env.reports, playbooks_dir=books,
-                               respond_settings=RespondSettings(), seed="b" * 64,
+                               reports_dir=env.reports, playbooks_dir=books, seed="b" * 64,
                                load_rules=lambda _n: EMPTY, now=lambda: NOW, **kw)
 
 
@@ -668,6 +668,27 @@ def test_an_alert_triggers_a_playbook_through_the_match_loop(env):
     _write(env.eve, eve(severity=1, minutes=0.2))
     loop.turn()
     assert loop.hb["last_turn"]["matches"] == 0 and len(matchloop.read_notes(env.state)) == 1
+
+
+def test_the_match_loop_takes_no_local_step_against_a_known_source(env):
+    """Rows stored before the entry was added (no ``known`` on the stage) still meet the
+    gate, which reads [known_sources] through ``runtime.respond_settings``."""
+    from configparser import ConfigParser
+
+    from agents import runtime
+
+    books = env.root / "playbooks"
+    books.mkdir()
+    (books / "suricata_alert.toml").write_text(PLAYBOOK, encoding="utf-8")
+    cp = ConfigParser()
+    cp.read_string(f"[known_sources]\nscanner = {IP}\n")
+    loop = _loop(env, books, respond_settings=runtime.respond_settings(cp))
+    _write(env.log, _redis(), _redis(ip=OTHER, task="r2"))
+    _write(env.eve, eve(severity=1, minutes=0.1), eve(severity=1, src=OTHER, minutes=0.1))
+    loop.turn()
+    entries = ss.load(env.root / "source_state.json").entries
+    assert IP not in entries
+    assert entries[OTHER].tarpit_ms == 1500 and "suricata" in entries[OTHER].tags
 
 
 def test_a_new_alert_wakes_the_loop(env):

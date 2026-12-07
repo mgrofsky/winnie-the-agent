@@ -304,7 +304,8 @@ class DailyState:
 
 @dataclass
 class _SessionState:
-    ip: str
+    ip: str                     # the source key (IPv4 address or IPv6 /64) the caps count by
+    addr: str = ""              # the session's own address, which the source mode is read for
     commands: int = 0
     answered_locally: int = 0   # commands counted without a model call (local, cached, capped)
     cached: int = 0             # of those, model replies served from the reply cache
@@ -354,7 +355,7 @@ class Budget:
         if self._open_by_ip.get(key, 0) >= self.config.max_concurrent_sessions_per_ip:
             return "max_concurrent_sessions_per_ip"
         self._open_by_ip[key] = self._open_by_ip.get(key, 0) + 1
-        self._sessions[session_id] = _SessionState(ip=key, registered=True)
+        self._sessions[session_id] = _SessionState(ip=key, addr=ip, registered=True)
         return None
 
     def session_close(self, session_id: str) -> None:
@@ -370,7 +371,7 @@ class Budget:
     def _session(self, session_id: str, ip: str) -> _SessionState:
         state = self._sessions.get(session_id)
         if state is None:  # not admitted via session_open (direct callers, tests)
-            state = _SessionState(ip=ip_key(ip))
+            state = _SessionState(ip=ip_key(ip), addr=ip)
             self._sessions[session_id] = state
         return state
 
@@ -412,7 +413,7 @@ class Budget:
         """The session's ``max_model_commands_per_session`` (doubled for a ``deep``
         source)."""
         state = self._session(session_id, ip)
-        factor = 2 if self.mode(state.ip) == "deep" else 1
+        factor = 2 if self._mode_of(state) == "deep" else 1
         return self.config.max_model_commands_per_session * factor
 
     def model_cap_reached(self, session_id: str, ip: str) -> bool:
@@ -430,19 +431,25 @@ class Budget:
 
     # ---- model calls --------------------------------------------------------------------
 
-    def mode(self, key: str) -> str:
+    def mode(self, address: str) -> str:
+        """The source mode for ``address``. The provider is given the session's own address,
+        not its /64 key, so a ``[known_sources]`` /128 inside a /64 with a mode stays exempt
+        while the other addresses of that /64 keep the mode."""
         if self.mode_provider is None:
             return "normal"
         try:
-            mode = self.mode_provider(key)
+            mode = self.mode_provider(address)
         except Exception:  # noqa: BLE001 - a broken state view must not lift limits
             return "normal"
         return mode if mode in ("normal", "deep", "shallow") else "normal"
 
+    def _mode_of(self, state: _SessionState) -> str:
+        return self.mode(state.addr or state.ip)
+
     def _session_reason(self, state: _SessionState, counts_as_command: bool,
                         extra_tokens: int = 0) -> Optional[str]:
         """Caps that depend only on this process's view of the session and the source mode."""
-        mode = self.mode(state.ip)
+        mode = self._mode_of(state)
         if mode == "shallow":
             return "shallow_source"
         factor = 2 if mode == "deep" else 1
@@ -456,7 +463,7 @@ class Budget:
     def _daily_reason(self, state: _SessionState, global_used: int, ip_used: int,
                       extra_tokens: int = 0) -> Optional[str]:
         """The per-source and host-wide daily caps, judged from the given counters."""
-        factor = 2 if self.mode(state.ip) == "deep" else 1
+        factor = 2 if self._mode_of(state) == "deep" else 1
         ip_cap = self.config.max_tokens_per_ip_per_day * factor
         if ip_used >= ip_cap or ip_used + extra_tokens > ip_cap:
             return "max_tokens_per_ip_per_day"
@@ -498,7 +505,7 @@ class Budget:
         Only the per-session command cap and the source's mode apply; no tokens are
         charged, and it does not count toward the model cap."""
         state = self._session(session_id, ip)
-        mode = self.mode(state.ip)
+        mode = self._mode_of(state)
         if mode == "shallow":
             return "shallow_source"
         factor = 2 if mode == "deep" else 1

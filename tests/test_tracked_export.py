@@ -408,6 +408,25 @@ def test_ship_command_sends_the_tracked_export(tmp_path, monkeypatch):
     assert out["tracked_export"]["status"] == "sent" and len(s3.puts) == 1
 
 
+def test_entries_tracked_before_a_source_was_named_known_are_not_sent(tmp_path, monkeypatch):
+    two = {**ENTRIES, "198.51.100.8": {**ENTRIES["198.51.100.7"]},
+           "2001:db8:1:2::/64": {**ENTRIES["198.51.100.7"]}}
+    _file(tmp_path, entries=two)
+    s3 = FakeS3()
+    monkeypatch.setattr(objectstore, "guarded_client_factory", lambda op: lambda target: s3)
+    out = _cli(tmp_path, monkeypatch, S3_SECTION + "[known_sources]\nscanner = 198.51.100.7, "
+               "2001:db8:1:2::9\n", "ship")
+    assert out["tracked_export"]["status"] == "sent"
+    assert out["tracked_export"]["entries"] == 1 and out["tracked_export"]["known_left_out"] == 2
+    body = s3.puts[0]["Body"].decode()
+    assert "198.51.100.8" in body and "198.51.100.7" not in body and "2001:db8" not in body
+    # The control: without the section every entry is sent.
+    s3.puts.clear()
+    (tmp_path / "state" / tracked.STATE_FILE).unlink()
+    out = _cli(tmp_path, monkeypatch, S3_SECTION, "ship")
+    assert out["tracked_export"]["entries"] == 3 and "198.51.100.7" in s3.puts[0]["Body"].decode()
+
+
 def test_a_failed_export_does_not_stop_run_all(tmp_path, monkeypatch):
     _file(tmp_path)
     monkeypatch.setattr(objectstore, "guarded_client_factory",

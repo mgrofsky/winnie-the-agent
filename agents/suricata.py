@@ -109,8 +109,9 @@ BOTH_SENSOR = "both addresses are the sensor's"
 TOO_OLD = "too old"
 AHEAD = "time ahead of the clock"
 OVER_SOURCE = "over the per-source bound"
+KNOWN_SOURCE = "known source"
 REASONS = (OTHER_EVENT, MALFORMED, TOO_LONG, TOO_DEEP, INVALID, NO_SENSOR, NOT_SENSOR,
-           BOTH_SENSOR, TOO_OLD, AHEAD, OVER_SOURCE)
+           BOTH_SENSOR, TOO_OLD, AHEAD, OVER_SOURCE, KNOWN_SOURCE)
 
 
 class ConfigError(ValueError):
@@ -526,13 +527,15 @@ def _bucket_key(src: str, rule_id: str, protocol: str, session: str, ts: float,
 class Reader:
     """One call's reading of the EVE file: ``observe`` each event log line the stage reads,
     then ``read``, then (unless a dry run) ``commit``. ``now`` is the call's time and
-    ``clock`` a monotonic clock for the time bound."""
+    ``clock`` a monotonic clock for the time bound. An alert whose attacker is a ``known``
+    source (``agents.knownsources.KnownSources``) is left out."""
     settings: SuricataSettings
     state_dir: Path
     now: datetime.datetime
     clock: Callable[[], float] = time.monotonic
     alerts: list = field(default_factory=list)       # (alert id, row key, RuleMatch)
     more: bool = False
+    known: object = None
 
     def __post_init__(self) -> None:
         self.state_dir = Path(self.state_dir)
@@ -558,6 +561,8 @@ class Reader:
         protocol = event.get("protocol")
         dt = parse_time(event.get("time")) if isinstance(event.get("time"), str) else None
         if not src or not isinstance(protocol, str) or dt is None:
+            return
+        if self.known and self.known.holds(src):
             return
         session = event.get("session") if isinstance(event.get("session"), str) else ""
         session = sigmamatch.clean_label(session, sigmamatch.SESSION_MAX)
@@ -593,7 +598,11 @@ class Reader:
 
     def _keep(self, alert_id: str, src: str, rule_id: str, title: str, level: str,
               techniques: tuple, when: str, protocol: str, session: str) -> bool:
-        """Queue one alert for the store; False when the per-source bound leaves it out."""
+        """Queue one alert for the store; False when the per-source bound leaves it out, or
+        its source is known (an alert that waited from before the entry was added)."""
+        if self.known and self.known.holds(src):
+            self.run["left_out"][KNOWN_SOURCE] += 1
+            return False
         ts = parse_time(when).timestamp()
         key = _bucket_key(src, rule_id, protocol, session, ts, self.settings.repeat_window_s)
         keys = self._keys.setdefault(src, set())
@@ -688,6 +697,9 @@ class Reader:
                 src, why = attacker(alert, s.sensor_networks)
                 if not src:
                     self.run["left_out"][why] += 1
+                    continue
+                if self.known and self.known.holds(src):
+                    self.run["left_out"][KNOWN_SOURCE] += 1
                     continue
                 if alert.ts < oldest or alert.ts > newest:
                     self.run["left_out"][TOO_OLD if alert.ts < oldest else AHEAD] += 1

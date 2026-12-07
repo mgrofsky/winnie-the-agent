@@ -420,6 +420,8 @@ class ParsedLog:
     sensor_limits: list = field(default_factory=list)
     # The latest event time of the lines read (None when none had one).
     last_time: Optional[datetime.datetime] = None
+    # Lines from ``[known_sources]`` addresses, read past and left out of every item.
+    known_lines: int = 0
 
 
 def _window(ts: datetime.datetime, minutes: int) -> tuple[datetime.datetime, datetime.datetime]:
@@ -580,16 +582,21 @@ def _sensor_limit(parsed: "ParsedLog", task: str, ts: datetime.datetime, protoco
 
 def parse_log(path: os.PathLike | str, window_minutes: int = 60,
               start_offset: int = 0, end_offset: Optional[int] = None,
-              ledger: Optional[Ledger] = None) -> ParsedLog:
+              ledger: Optional[Ledger] = None, known=None) -> ParsedLog:
     """Parse complete lines from ``start_offset``; with ``end_offset``, only lines that
     start before it (the console replays one session's byte range this way). With
-    ``ledger``, each line's cross-service stage evidence is added to it (``agents.chain``)."""
+    ``ledger``, each line's cross-service stage evidence is added to it (``agents.chain``).
+    With ``known`` (``agents.knownsources.KnownSources``), lines from a known source are
+    read past and counted in ``known_lines``: they join no session or campaign and add
+    nothing to the ledger. An SSH session with any line from a known source is left out
+    whole."""
     sessions: dict[str, Session] = {}
     campaigns: dict[str, Campaign] = {}
     ssh_auth: dict[str, list[tuple[datetime.datetime, AuthAttempt]]] = {}
     conn_success: set[str] = set()       # listener task_names with a successful login
     sip_registered: set[str] = set()     # src IPs with an accepted SIP registration
     unverified_counts: dict = {}         # (protocol, window) -> unverified UDP campaigns
+    known_tasks: set[str] = set()        # SSH sessions of a known source
     parsed = ParsedLog(sessions, campaigns, start_offset=start_offset,
                        end_offset=start_offset, window_minutes=window_minutes)
 
@@ -613,6 +620,13 @@ def parse_log(path: os.PathLike | str, window_minutes: int = 60,
             parsed.last_time = ts
         task = _cap(task, 128)
         ip = _cap(rec.get("src_ip", "-"), 64)
+        if known and (task in known_tasks or known.holds(ip)):
+            parsed.known_lines += 1
+            if protocol == SSH_PROTOCOL and task not in known_tasks:
+                known_tasks.add(task)
+                sessions.pop(task, None)        # lines read before its address was
+                ssh_auth.pop(task, None)
+            continue
 
         if protocol == SSH_PROTOCOL:
             message = rec.get("message")

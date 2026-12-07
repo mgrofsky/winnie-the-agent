@@ -377,14 +377,15 @@ class EventIndex(LogTail):
 
     # -- queries --
 
-    def history_counts(self, first_hour: int):
+    def history_counts(self, first_hour: int, with_known: bool = False):
         """(``rollup.Counts`` from ``first_hour`` to now, complete-since time, loading) of
-        the rollup, read under the lock; None without one."""
+        the rollup, read under the lock; None without one. Known sources' events are
+        counted only ``with_known``."""
         if self.history is None:
             return None
         with self._lock:
             h = self.history
-            return h.counts(first_hour), h.complete_since(), h.loading()
+            return h.counts(first_hour, with_known), h.complete_since(), h.loading()
 
     def history_coverage(self) -> Optional[tuple[float, bool, Optional[float]]]:
         """(complete-since time, loading, first event of the log or None) of the rollup,

@@ -173,9 +173,10 @@ class Lab:
 
 def start(root: Path | str, port: int = 0, token: str = "",
           now: datetime.datetime | None = None, actions: bool = True,
-          feeds_enabled: bool = True) -> Lab:
+          feeds_enabled: bool = True, known_sources=None) -> Lab:
     """Build the fixture tree under ``root``, dated around ``now`` (the wall clock by
-    default), and serve the console on 127.0.0.1:``port``."""
+    default), and serve the console on 127.0.0.1:``port``. ``known_sources`` is an
+    ``agents.knownsources.KnownSources`` (none by default)."""
     stack = ExitStack()
     stack.enter_context(public_for_tests(FIXTURE_NET))
     try:
@@ -186,7 +187,8 @@ def start(root: Path | str, port: int = 0, token: str = "",
         api = Api(tree.api_paths(), cache_seconds=0, operator=OPERATOR, geo=FakeGeo(nets=LAB_NETS),
                   sensor="fixture", map_home=(40.7, -74.0), map_label="Lab sensor",
                   feed_settings=feeds, feed_transport=transport, feed_resolver=lab_resolver,
-                  rules_on=True, shipped_rules=lab_shipped_rules)
+                  rules_on=True, shipped_rules=lab_shipped_rules,
+                  **({"known_sources": known_sources} if known_sources is not None else {}))
         server = build_server(UiSettings(bind="127.0.0.1", port=port, token=token,
                                          actions=actions, operator=OPERATOR), api)
     except BaseException:

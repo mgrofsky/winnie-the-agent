@@ -1394,11 +1394,14 @@ def run_respond(reports_dir: os.PathLike | str, state_dir: os.PathLike | str,
                 scenario_name: Optional[str] = None, seed: Optional[str] = None,
                 dry_run: bool = False, now: Optional[datetime.datetime] = None,
                 settings: Optional[RespondSettings] = None, sensor: str = "",
-                titles=None, **options) -> dict:
+                titles=None, known=None, **options) -> dict:
     """Run enabled playbooks on new records. ``options`` override fields of ``settings``
     (for example ``queue_enforce=True``). ``sensor`` names the sensor in the tracked
     export. ``titles`` (``agents.ruletitles.TitlePolicy``) hides the titles of rule
-    sources with ``show_titles = false`` in what is sent and queued."""
+    sources with ``show_titles = false`` in what is sent and queued. Records of a
+    ``known`` source (``agents.knownsources``) start no playbook: no run, notification or
+    queue item (their networks are also in ``never_act_on``, see
+    ``agents.runtime.respond_settings``)."""
     settings = dataclasses.replace(settings or RespondSettings(), **options)
     networks = settings.networks()
     if playbooks is None:
@@ -1412,7 +1415,7 @@ def run_respond(reports_dir: os.PathLike | str, state_dir: os.PathLike | str,
                st=EngineState(Path(state_dir)), sensor=sensor)
     run.st.roll(run.now)
 
-    window = _records_in_window(run.reports_dir, run.now, settings.lookback_hours)
+    window = _records_in_window(run.reports_dir, run.now, settings.lookback_hours, known)
     if titles is not None:
         from agents import ruletitles
 
@@ -1456,11 +1459,12 @@ def _loop_notes(state_dir: Path, now: datetime.datetime, lookback_hours: float) 
 
 
 def _records_in_window(reports_dir: Path, now: datetime.datetime,
-                       lookback_hours: float) -> list[TriageRecord]:
-    """Records seen within the lookback; older history is not acted on."""
+                       lookback_hours: float, known=None) -> list[TriageRecord]:
+    """Records seen within the lookback, none of a ``known`` source; older history is not
+    acted on."""
     since = now - datetime.timedelta(hours=lookback_hours)
     window = []
-    for record in load_records(reports_dir):
+    for record in load_records(reports_dir, known):
         stamp = record.last_seen or record.first_seen
         if stamp and _parse(stamp) < since:
             continue

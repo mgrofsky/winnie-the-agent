@@ -198,12 +198,19 @@ class Counts:
 
 class HourlyRollup:
     """Hourly counts of the event log beside the event index. Not locked itself: the
-    index calls every method with its own lock held."""
+    index calls every method with its own lock held.
+
+    With ``known`` (``agents.knownsources.KnownSources``), the events of a known source are
+    counted apart, in ``aside`` (a rollup of its own), so ``counts`` leaves them out and
+    ``counts(..., with_known=True)`` adds them back."""
 
     def __init__(self, now: Callable[[], float] = time.time, days: int = DAYS,
                  keep_hours: int = KEEP_HOURS, sources: int = HOUR_SOURCES,
                  pairs: int = HOUR_PAIRS,
-                 slice_bytes: int = BACKFILL_BYTES) -> None:
+                 slice_bytes: int = BACKFILL_BYTES, known=None) -> None:
+        self.known = known if known else None
+        self.aside: Optional["HourlyRollup"] = HourlyRollup(
+            now, days, keep_hours, sources, pairs, slice_bytes) if self.known else None
         self.now = now
         self.days = days
         self.keep_hours = max(1, int(keep_hours))
@@ -234,6 +241,8 @@ class HourlyRollup:
         self._clear()
         self.resets += 1
         self.backfilled_bytes = 0
+        if self.aside is not None:
+            self.aside.reset()
 
     def start(self, offset: int) -> None:
         """The index's first line is at ``offset``: walk back from there."""
@@ -243,6 +252,8 @@ class HourlyRollup:
     def tick(self) -> None:
         """Take the time and drop hours that left the kept range. Called at the start of
         every index refresh, so ``add`` reads no clock."""
+        if self.aside is not None:
+            self.aside.tick()
         cur = int(self.now() // HOUR)
         self._cur = cur
         self._floor = cur - self.keep_hours + 1
@@ -264,6 +275,9 @@ class HourlyRollup:
 
     def add(self, ts: Optional[float], src: Optional[str], service: str) -> None:
         if ts is None:
+            return
+        if self.aside is not None and src is not None and self.known.holds(src):
+            self.aside.add(ts, src, service)
             return
         if self.low is None or ts < self.low:
             self.low = ts
@@ -309,6 +323,8 @@ class HourlyRollup:
 
     def pack(self) -> None:
         """Pack every hour before the previous one (those take only stray late lines)."""
+        if self.aside is not None:
+            self.aside.pack()
         for h in [h for h in self._loose if h < self._cur - 1]:
             hour = self._hours.get(h)
             if hour is not None:
@@ -388,10 +404,17 @@ class HourlyRollup:
             self._blocks[b] = c
         return c
 
-    def counts(self, first_hour: int) -> Counts:
+    def counts(self, first_hour: int, with_known: bool = False) -> Counts:
         """Sums over the hours from ``first_hour`` to the current one (a fresh copy). The
         closed hours' sum is cached until one of them changes; whole blocks of
-        ``BLOCK_HOURS`` are cached on their own."""
+        ``BLOCK_HOURS`` are cached on their own. Known sources' events are left out unless
+        ``with_known``."""
+        out = self._counts(first_hour)
+        if with_known and self.aside is not None:
+            out.merge(self.aside._counts(first_hour))
+        return out
+
+    def _counts(self, first_hour: int) -> Counts:
         cur = int(self.now() // HOUR)
         first = max(first_hour, self._floor)
         key = (first, cur, self.revision)

@@ -23,8 +23,9 @@ SOURCES = sorted([*ROOT.glob("agents/**/*.py"), *ROOT.glob("listeners/**/*.py"),
                   *ROOT.glob("scenarios/**/*.py"), ROOT / "SSH" / "ssh_server.py"])
 CONNECTOR_ANY = "connector.*"          # keys read by code shared between connector sections
 READ_METHODS = {"get", "getint", "getfloat", "getboolean"}
-# Sections whose keys are not settings: [user_accounts] maps usernames to passwords.
-FREE_FORM = {"user_accounts"}
+# Sections whose keys are not settings: [user_accounts] maps usernames to passwords and
+# [known_sources] entry names to addresses.
+FREE_FORM = {"user_accounts", "known_sources"}
 
 
 def template_keys() -> dict[str, set[str]]:

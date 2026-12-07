@@ -17,6 +17,7 @@ section after `[user_accounts]` is optional and has safe defaults.
 | `[listeners]` | Bind address, per-service overrides (`<service>_enabled`, `_port`, `_accept`), connection and rate limits (including the global inbound SIP UDP limit), quarantine caps, FTP passive ports and their timeout and per-source limit, PostgreSQL auth method, SIP UDP slack, optional model fallback for unknown SQL and API requests, operator lines for the HTTP trap's environment files (`http_env_lines`, below). |
 | `[agents]` | Analyst model and call caps per run and per day, tuner changes per run, triage records per run and record retention. |
 | `[respond]` | Response engine: enforcement queue, approval expiry, blocklist file and format, `never_act_on` ranges, proxy guard, notification caps, retention. See [blocking.md](blocking.md) for the blocklist files and how to consume them. |
+| `[known_sources]` | Named addresses and ranges the operator owns, such as a scanner. The traps answer and log them as usual; the agents leave them out. Empty by default. See [Known sources](#known-sources). |
 | `[rules]` | Rule matching: Sigma rules and STIX indicators on the sensor's events, YARA rules on captured files and event text, the match loop, and their bounds. Off by default. See [operations.md](operations.md#rule-matching). |
 | `[suricata]` | Suricata EVE alerts from the optional sidecar: the EVE file, the sensor's own addresses, `show_titles`, and read bounds. Off by default. See [operations.md](operations.md#suricata-alerts). |
 | `[connector.*]` | Outbound connectors (webhook, siem_http, email, enrich, ticket, block_webhook). All off by default. |
@@ -36,6 +37,60 @@ Two files in the agents' state directory hold choices the console also writes:
 `feeds.toml` (threat feeds and rule sources, with `show_titles` and `[titles] hidden`, see
 [operations.md](operations.md#choosing-feeds-feedstoml)) and `rule_choices.toml` (shipped
 rules turned on or off, see [operations.md](operations.md#rule-choices)).
+
+## Known sources
+
+`[known_sources]` names the addresses an operator owns and points at the sensor, such as a
+vulnerability scanner or a monitoring probe. Each key is an entry name, and each value is a
+comma-separated list of IPv4 or IPv6 addresses and CIDR ranges:
+
+    [known_sources]
+    scanner = 192.0.2.10, 198.51.100.0/28
+    uptime_probe = 2001:db8:10::/64
+
+| Rule | Value |
+|---|---|
+| Entry name | Lowercase letters, digits, `-` and `_`, up to 32 characters, starting with a letter or digit. |
+| Entries | Up to 64. |
+| Addresses and ranges per entry | Up to 256, in a value of up to 8,192 characters. |
+| Widest range | `/8` for IPv4, `/16` for IPv6. A wider range is refused as a likely mistake. |
+| IPv4-mapped IPv6 | `::ffff:192.0.2.10` matches the entry that holds `192.0.2.10`. |
+
+A malformed section is a configuration error that names the entry and not its value. The
+agents refuse to run with it; the traps log it and run with no known sources.
+
+The traps answer a known source and log its events. The SSH shell and the traps answer it
+from their local replies, with no model call. Everything after the log leaves its events
+out:
+
+- triage, the analyst model and the session summary;
+- rule matching (Sigma, STIX, YARA and Suricata alerts) and the match loop;
+- response playbooks, the approval queue, blocklists and per-source state;
+- the tuner and its ranking, detection drafts and blocklist candidates;
+- the chain ledger, interval data, behaviour and indicator statistics, and campaigns;
+- the event export, STIX bundles, OTX, InternetDB, MalwareBazaar, reverse DNS, sightings,
+  connectors and the daily digest.
+
+A record counts as known when any of its addresses is known. Actions on IPv6 sources apply
+to the /64, so a /64 that holds one known address is never acted on.
+
+The console hides known sources by default and counts them out of its totals. Its "Known
+sources" control shows them, each labelled with its entry name. The console reads the
+section and has no way to change it.
+
+`python -m agents known` lists the entries and how many addresses and ranges each holds.
+`python -m agents known check <address>` prints the entry that holds an address, or that
+none does.
+
+### Known sources and never_act_on
+
+`[respond] never_act_on` keeps networks out of actions and sharing: no playbook step, block,
+lookup or export targets them, and they are still triaged, scored and shown. A known source
+is in that list as well, so every path that honors `never_act_on` honors it, and on top of
+that it is left out of triage, model calls, the tuner, the ledgers and statistics, and the
+console's default views. Use `never_act_on` for networks that must never be acted on but
+are still worth studying, such as a partner's range; use `[known_sources]` for traffic the
+operator generates.
 
 ## Operator lines in environment files
 
