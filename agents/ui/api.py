@@ -1372,11 +1372,7 @@ class Api:
     def _actor_of(self, r: TriageRecord) -> Optional[actor.Assessment]:
         """The actor assessment of ``r``'s source, or None (none stored, the feature off,
         the aggregated unverified record, or a source that masking would change)."""
-        recs = self._records.get()
-        found = recs.actors.get(source_group(r.src_ip)) if recs.actors else None
-        if found is None or self._masker()(r.src_ip) != r.src_ip:
-            return None
-        return found
+        return self._actor_for(r, self._records.get(), self._masker())
 
     def _load_queue(self) -> list[_Approval]:
         """Every approval file, as ``peek_queue`` lists them (a pure read; a file without a
@@ -1680,22 +1676,47 @@ class Api:
         if not self.actor_enabled:
             # With [actor] off the filter does not exist: the value is ignored, as before.
             query = {k: v for k, v in query.items() if k != "actor"}
-        items, facets = self._signal_filter(items, recs.signals, query)
+        mask = self._masker()
+        items, facets = self._signal_filter(items, self._actor_signals(items, recs, mask), query)
         page = paginate(items, query)
-        page["items"] = [self._listed(r, recs) for r in page["items"]]
+        page["items"] = [self._listed(r, recs, mask) for r in page["items"]]
         page["facets"] = facets
         page["sort"] = sort
         if self.geo is not None:
             page["geo"] = bool(getattr(self.geo, "enabled", True))
         return 200, page
 
-    def _listed(self, r: TriageRecord, recs: _Records) -> dict:
-        """One Records list item; ``actor`` is added when its source has an assessment."""
+    def _listed(self, r: TriageRecord, recs: _Records, mask) -> dict:
+        """One Records list item; ``actor`` is added when its source's assessment is shown
+        (``_actor_for``)."""
         item = {**_summary(self._shown(r)), "signals": _signals_view(recs.signals[r.id])}
-        found = recs.actors.get(source_group(r.src_ip)) if recs.actors else None
+        found = self._actor_for(r, recs, mask)
         if found is not None:
             item["actor"] = actor_summary(found)
         return item
+
+    @staticmethod
+    def _actor_for(r: TriageRecord, recs: _Records, mask) -> Optional[actor.Assessment]:
+        """The actor assessment shown for ``r``, or None: none stored, the feature off, the
+        aggregated unverified record, or a source that masking would change. The list
+        item, the ``actor`` facet and filter, and the record page all follow this."""
+        found = recs.actors.get(source_group(r.src_ip)) if recs.actors else None
+        if found is None or mask(r.src_ip) != r.src_ip:
+            return None
+        return found
+
+    def _actor_signals(self, items: list[TriageRecord], recs: _Records,
+                       mask) -> dict[str, _Signals]:
+        """``recs.signals`` with the actor key cleared on each record whose assessment
+        ``_actor_for`` does not show; decided per request, as the mask can change."""
+        hidden = [r.id for r in items
+                  if recs.signals[r.id].actor and self._actor_for(r, recs, mask) is None]
+        if not hidden:
+            return recs.signals
+        out = dict(recs.signals)
+        for rid in hidden:
+            out[rid] = dataclasses.replace(out[rid], actor="")
+        return out
 
     @staticmethod
     def _signal_filter(items: list[TriageRecord], index: dict[str, _Signals],

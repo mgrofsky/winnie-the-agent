@@ -801,8 +801,9 @@ fixed categories, with the rows against. Rules give the answer; with `[actor] mo
 analyst model may be asked for sources that went past login or that threat data names, and
 its answer (a label, a confidence and row numbers) is checked in code before it is kept. A
 stored answer is reused until the rows sent change. The assessment is display only: the
-console and the `actors` command show it, and the respond, tuner, detect, STIX, OTX and export
-modules never import it. See [actor-assessment.md](actor-assessment.md).
+console and the `actors` command show it, and no module that acts (respond, tuner, detect,
+STIX, OTX, export, playbooks, the match loop, triage, sightings, tracked sources, source state
+or a connector) imports it or reads its folder. See [actor-assessment.md](actor-assessment.md).
 
 ### Tuner
 

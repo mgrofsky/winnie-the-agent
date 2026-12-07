@@ -97,6 +97,29 @@ def test_hidden_rule_titles_and_planted_values_stay_hidden(tree):
     assert not any("PLANTEDVALUE123" in t for t in texts)
 
 
+def test_a_masked_source_shows_no_assessment_anywhere(tree):
+    assessed(tree)
+    api = Api(tree.api_paths(), cache_seconds=0)
+    _, page = api.get("/api/records", {})
+    masked, plain = "198.51.100.77", next(
+        i["src_ip"] for i in page["items"] if "actor" in i and i["src_ip"] != "198.51.100.77")
+    key = actor.load_one(tree.reports, masked).assessment
+    before = {f["key"]: f["records"] for f in page["facets"]["actors"]}
+    shown_before = api.get("/api/records", {"actor": key})[1]["total"]
+    tokens = {"tokens": [{"name": "t", "value": masked}]}
+    (tree.reports / "honeytokens.json").write_text(json.dumps(tokens))
+    _, page = api.get("/api/records", {})
+    _, own = api.get("/api/records", {"src": masked})
+    assert own["items"] and all("actor" not in i for i in own["items"])
+    assert api.get(f"/api/records/{own['items'][0]['id']}", {})[1].get("actor") is None
+    after = {f["key"]: f["records"] for f in page["facets"].get("actors", [])}
+    assert after.get(key, 0) == before[key] - own["total"]
+    assert api.get("/api/records", {"actor": key})[1]["total"] == shown_before - own["total"]
+    # The control: an ordinary source keeps its label.
+    _, other = api.get("/api/records", {"src": plain})
+    assert all("actor" in i for i in other["items"])
+
+
 def test_a_bad_file_is_left_out(tree):
     assessed(tree)
     path = tree.reports / "actors" / "198.51.100.77.json"

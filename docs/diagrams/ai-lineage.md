@@ -178,8 +178,8 @@ lighter strokes on dark fills.
 13. **Actor assessment.** With `[actor] model` on (it is off by default), the actor stage
     sends one source's numbered evidence rows, built in code from its triage records and
     wrapped as untrusted data, to the analyst provider (`agents/actor.py`). The answer is a
-    label, a confidence and row numbers. Code checks every number and the citation rules;
-    an answer that fails becomes `unknown`. It is written to `reports/actors/` and shown in
+    label, a confidence and row numbers. Code checks every number and the citation rules,
+    in which baseline rows never count; an answer that fails keeps the rules answer. It is written to `reports/actors/` and shown in
     the console; nothing acts on it. See [Actor assessment](../actor-assessment.md).
 
 ## Records of model calls
@@ -201,7 +201,8 @@ lighter strokes on dark fills.
 - **Triage.** Each record keeps `llm_used`, `analysis_reused` and `analysis_key`.
 - **Actor assessment.** Each source's file in `reports/actors/` keeps `basis` (`model` for a
   checked model answer), `asked` and `key`, the hash of the prompt and rows sent. The stage's
-  result counts calls, reused answers and refused answers (`model_rejected`).
+  result counts calls, reused answers, refused answers (`model_rejected`) and calls that gave
+  no answer (`model_errors`).
 - **Tune.** A record in `reports/tuner/` keeps the changes, the rejections and the snapshot.
 - **Detect.** Each draft is marked `author: winnie detect agent (draft, needs human review)`,
   and `provenance.json` sits beside the drafts.

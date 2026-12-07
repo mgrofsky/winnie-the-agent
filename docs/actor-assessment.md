@@ -32,8 +32,9 @@ written `_`):
 | `updated` | When the file was last written |
 | `key`, `asked` | The hash of what a model call sends, and whether the model was asked for it |
 
-A row is `{category, text, origin}`. The text is built in code from record fields, at most 160
-characters. Visitor-supplied strings (announced clients, reverse DNS names) are cleaned of
+A row is `{category, text, origin}`, with `group` on a feed row that names a tracked group,
+`rule` on a rule match row and `baseline: true` on a baseline row. The text is built in code
+from record fields, at most 160 characters. Visitor-supplied strings (announced clients, reverse DNS names) are cleaned of
 control characters, clipped to 60 characters and quoted. Each category holds at most eight
 rows; past that, the last row says how many were left out. Counts that grow while a source
 stays active (records, days, sessions, commands) are written as ranges such as "5 to 19".
@@ -55,59 +56,74 @@ stays active (records, days, sessions, commands) are written as ranges such as "
 6. **Behaviour**: skill tiers seen, protocols, sessions, commands and logins, behaviour matches
    such as a steady interval, honeytoken reuse, high-signal actions.
 
+### Baseline rows
+
+Some rows hold facts every source has, and say nothing about who the actor is: the address
+or /64, the AS owner, the location, the protocols, the history on this sensor, and the
+furthest stage when it is not past login. They are marked `baseline`. They are shown, and
+an answer may cite them, but they never count toward a check below.
+
 ### Against
 
 - A cloud, hosting, VPN, Tor or research scanner network class: the address may not belong to
   whoever is behind it.
 - A source seen over UDP without a verified round trip: the address may be forged.
 - One short visit only: a single record of one connection or under a minute.
+- A research-class indicator matched but the answer is not `research`: the source announces
+  a research scanner's client, which anyone can send.
 
 ## Labels
 
 | Key | Label | What it takes |
 |---|---|---|
 | `unknown` | Unknown | The default: nothing below places the source |
-| `research` | Research scanner | An indicator of class `research`, or network class `scanner`. Medium confidence with both |
+| `research` | Research scanner | Network class `scanner`, or an indicator of class `research` on a source with no stage past login, no upload and no high-signal action. Medium confidence with both |
 | `automated` | Automated scanning or botnet | Every skill tier seen is AUTOMATED and no stage past login. Medium confidence with two or more records or a behaviour match |
 | `low_skill` | Low-skill operator | A stage past login and LOW skill, with no MEDIUM or HIGH |
 | `experienced` | Experienced operator | A stage past login and HIGH skill |
 | `tracked_group` | Linked to a tracked group | A prior activity row from a feed the operator declared as tracking a named group |
 
-The rules give `research` before anything else, then `tracked_group`, then the others. Rule
-answers other than `research` and `automated` are low confidence. "Past login" means a stage
-after initial access.
+The rules give `tracked_group` first, then `research`, then the others. Rule answers other
+than `research` and `automated` are low confidence. "Past login" means a stage after initial
+access.
 
 `tracked_group` is never reached from a feed's name or anything a visitor sent. Only feeds
 listed in `[actor] group_feeds` (`<feed id>:<group name>`) name a group, and only when one of
-the source's kept records holds a match from that feed for the source or one of its uploads.
+the source's kept records holds a match from that feed on the source address. A group feed's
+match on an uploaded file's hash is shown as a prior activity row without a group.
 
 ## The analyst model
 
-With `[actor] model = true` the analyst model is asked about a source when its rules answer is
-not `research` and it went past login, or a feed or MalwareBazaar row names it. The sources that
+With `[actor] model = true` the analyst model is asked about every source that went past
+login, whatever the rules said, and about a source whose rules answer is not `research` when
+a feed or MalwareBazaar row names it. The sources that
 went furthest are asked first, at most `max_calls_per_run` a run, within the shared
 `[agents] max_llm_calls_per_run` and `max_analyst_calls_per_day`.
 
 **What the model sees.** The fixed set of labels and confidences, and the numbered evidence and
-against rows inside an untrusted-data block with a random end marker. Never a transcript, a
-command, a password or an InternetDB row.
+against rows, baseline rows marked as such, inside an untrusted-data block with a random end
+marker. Never a transcript, a command, a password or an InternetDB row.
 
 **What it returns.** `{assessment, confidence, cites, against}`: a label, a confidence and row
 numbers. No free text.
 
 **The checks.**
 
-- Every number is a row the prompt held.
-- An answer other than `unknown` cites at least two rows from at least two categories.
-- `tracked_group` cites a prior activity row of a group feed.
-- `high` cites rows from at least three categories, one of them prior activity or tactics.
+Baseline rows are never counted.
 
-An answer that fails a check, or does not validate, becomes `unknown` with `low` confidence and
-basis `rules`; the stage counts it in `model_rejected`. Either way the answer is kept under the
-hash of the prompt and the rows sent, and the model is asked again only when that hash
-changes. When the model is unavailable, the budget is spent, or the provider rejects the
-request (counted in `model_errors`), the rules answer stands for this run and the source is
-asked on a later one.
+- Every number is a row the prompt held.
+- An answer other than `unknown` cites at least two counted rows from at least two categories.
+- `tracked_group` cites a prior activity row of a group feed that lists the source address.
+- `high` cites counted rows from at least three categories, one of them a tactics row or a
+  prior activity row from threat data (a feed or MalwareBazaar, not the sensor's history).
+
+An answer that fails a check keeps the rules answer, basis `rules`; the stage counts it in
+`model_rejected`. A checked answer and a failed one are both kept under the hash of the prompt
+and the rows sent, and the model is asked again only when that hash changes. When the model is
+unavailable, the budget is spent, the provider rejects the request, or the reply is unusable
+(a refusal, no text, or a shape that does not validate; these two are counted in
+`model_errors`), the rules answer stands for this run and the source is asked on a later one,
+within the per-run cap.
 
 ## Confidence
 
@@ -115,13 +131,14 @@ asked on a later one.
 |---|---|
 | `low` | Any answer; every `unknown` |
 | `medium` | Rules: `research` with both facts, `automated` with two records or a behaviour match. Model: a checked answer |
-| `high` | Model only: rows from three categories including prior activity or tactics |
+| `high` | Model only: counted rows from three categories, one a tactics row or a threat-data prior activity row |
 
 ## Display only
 
 The assessment never changes a judgement, a queue item, a playbook condition, a blocklist, a
-tuner change or any export. The response, tuner, detection, STIX, OTX and export modules do not
-import it, and a test fails if one does. It shows in the console and the `actors` command only.
+tuner change or any export. The modules that act (response, tuner, detection, STIX, OTX,
+export, playbooks, the match loop, triage, sightings, tracked sources, source state and every
+connector) do not import it or name its folder, and a test fails if one does. It shows in the console and the `actors` command only.
 
 ## Running it
 
