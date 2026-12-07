@@ -26,6 +26,54 @@ def _match(source="lab-sigma", rule="r_1", title="A title", author="Someone"):
 
 # ---- parsing -----------------------------------------------------------------------------
 
+def test_the_docs_say_titles_turned_back_on_apply_from_then_on():
+    from pathlib import Path
+
+    repo = Path(__file__).resolve().parents[1]
+    ops = " ".join((repo / "docs" / "operations.md").read_text(encoding="utf-8").split())
+    template = " ".join((repo / "SSH" / "config.ini.TEMPLATE").read_text(encoding="utf-8")
+                        .replace("#", " ").split())
+    assert "turning titles back on shows them for matches stored from then on" in ops
+    assert "Matches stored before the switch follow it" not in ops
+    assert "stored alerts follow" not in template
+    assert "turning it back on shows signatures for alerts stored from then on" in template
+
+
+def test_the_hidden_titles_list_round_trips_sorted():
+    op = feeds.parse_operator('[titles]\nhidden = ["b-rules", "a-rules"]\n')
+    assert op.hidden_titles == ("a-rules", "b-rules")
+    assert feeds.parse_operator(feeds.operator_text(op)) == op
+    assert "[titles]" not in feeds.operator_text(feeds.OperatorFeeds())
+
+
+@pytest.mark.parametrize("text", [
+    '[titles]\nhidden = "a-rules"\n',
+    '[titles]\nhidden = ["Bad Id"]\n',
+    '[titles]\nhidden = [3]\n',
+    '[titles]\nhidden = ["a-rules", "a-rules"]\n',
+    '[titles]\nshown = []\n',
+    'titles = 3\n',
+])
+def test_a_bad_hidden_titles_list_is_refused(text):
+    with pytest.raises(feeds.OperatorError):
+        feeds.parse_operator(text)
+
+
+def test_the_hidden_titles_list_is_bounded():
+    ids = ", ".join(f'"s-{i}"' for i in range(feeds.MAX_HIDDEN_TITLES + 1))
+    with pytest.raises(feeds.OperatorError, match="more than"):
+        feeds.parse_operator(f"[titles]\nhidden = [{ids}]\n")
+    before = feeds.OperatorFeeds(hidden_titles=tuple(
+        sorted(f"s-{i}" for i in range(feeds.MAX_HIDDEN_TITLES))))
+    gone = feeds.custom_feed({"id": "one-more", "name": "x", "url": "https://r.example.com/r.zip",
+                              "format": "archive", "kind": "sigma", "interval_minutes": 1440,
+                              "expires_hours": 72, "needs_key": False, "show_titles": False})
+    with pytest.raises(feeds.OperatorError, match="more than"):
+        feeds.remember_hidden((), feeds.OperatorFeeds(custom=(gone,),
+                                                      hidden_titles=before.hidden_titles),
+                              before)
+
+
 def test_a_catalog_choice_takes_show_titles_and_round_trips():
     op = feeds.parse_operator("[catalog.lab-sigma]\nenabled = true\nshow_titles = false\n")
     assert op.catalog["lab-sigma"].show_titles is False

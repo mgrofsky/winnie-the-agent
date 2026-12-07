@@ -2520,9 +2520,13 @@ Known limits:
   source), with the "Show rule titles" switch on the Feeds screen, or, for Suricata alerts,
   `[suricata] show_titles = false` in config.ini. Its matches then show the rule id in place
   of the title and no author everywhere: records, the console, the digest, notifications,
-  queued approvals and the match store. Matches stored before the switch follow it when
-  they are read; digests already written to `reports/daily/` are not rewritten. When the
-  catalog or `feeds.toml` is refused, or `[suricata]` does not read, every title is hidden.
+  queued approvals and the match store. Turning titles off hides them when they are read,
+  including matches stored earlier; digests already written to `reports/daily/` are not
+  rewritten. Matches are stored with the rule id while titles are off, so turning titles
+  back on shows them for matches stored from then on, not for those stored while they were
+  hidden. A source removed on the Feeds screen while hiding its titles stays hidden
+  (`[titles] hidden` in `feeds.toml`). When the catalog or `feeds.toml` is refused, or
+  `[suricata]` does not read, every title is hidden.
 
 ### Playbook rule triggers
 

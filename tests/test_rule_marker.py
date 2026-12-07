@@ -21,7 +21,7 @@ import ui_fixture
 from agent_fakes import trap_event, write_log
 from test_triage_feeds import LATER
 
-from agents import rulematch, sigmamatch
+from agents import feeds, rulematch, sigmamatch
 from agents.rulematch import MatchReader, RulesSettings
 from agents.triage import digest, load_records, run_triage
 from agents.ui.api import Api
@@ -410,7 +410,9 @@ def _console_answers(api, record, day: str) -> list:
         assert "(" not in path, f"a console route with no filled value: {pattern.pattern}"
         for query in extra.get(path, [{}]):
             code, body = api.get("/api/" + path, query)
-            assert code in (200, NOT_FOUND[0]), (path, code)
+            # A removed source is refused by the bulk preview; its answer is checked too.
+            ok = (200, NOT_FOUND[0], 400) if path == "rules/covered" else (200, NOT_FOUND[0])
+            assert code in ok, (path, code)
             out.append(body)
     return out
 
@@ -650,32 +652,54 @@ def test_with_show_titles_off_a_marker_in_a_title_reaches_no_output(
         _check_nowhere(secret, outputs, files, caplog, capfd)
 
 
+REMOVAL_CASES = {
+    "hidden": (sorted(SCENARIOS)[:1], True),                    # stored shown, then hidden
+    "hidden_then_removed": (["sigma", "stix", "yara"], True),   # ... then the source removed
+    "removed_after_matching_hidden": (["sigma", "stix", "yara"], False),
+}
+
+
+@pytest.mark.parametrize("case,kind", [(c, k) for c, (kinds, _) in REMOVAL_CASES.items()
+                                       for k in kinds])
 def test_records_written_before_titles_were_hidden_follow_the_switch(
-        tmp_path, caplog, capfd, public_test_net):
-    """Titles stored while shown are hidden by every reader once the source hides them."""
+        tmp_path, caplog, capfd, public_test_net, case, kind):
+    """Titles stored while shown are hidden by every reader once the source hides them, and
+    stay hidden after the source is removed from the console; a source hidden from the
+    start and then removed shows no title either."""
     from agents import ruletitles
     from agents.respond import list_queue
     from agents.ui.api import Api
 
     from agents.respond import approve, reject
 
-    scen = _sigma_scenario(MARKER, " " + TITLE_MARK)
+    scen = SCENARIOS[kind](MARKER, " " + TITLE_MARK)
+    shown_first = REMOVAL_CASES[case][1]
     keep: dict = {}
-    _everything(tmp_path, scen, keep=keep, decide=False)
+    _everything(tmp_path, scen, keep=keep, decide=False, show_titles=shown_first)
     tree, fs, conn = keep["tree"], keep["fs"], keep["conn"]
     reports, state = tree.reports, tree.state
-    assert TITLE_MARK in json.dumps([r.model_dump() for r in load_records(reports)])
     pending = [a for a in list_queue(state, now=LATER) if a["playbook"] == "marker_rules"]
-    assert len(pending) >= 3 and TITLE_MARK in json.dumps(pending)
-    fs.operator_file.write_text(_operator_text(scen, keep["folder"], False), encoding="utf-8")
-    titles = ruletitles.policy(fs)
-    assert titles.hides(scen.source_id)
+    assert len(pending) >= 3
+    if shown_first:                                                 # not vacuous
+        assert TITLE_MARK in json.dumps([r.model_dump() for r in load_records(reports)])
+        assert TITLE_MARK in json.dumps(pending)
     sent_before = len(keep["transport"].calls)
     mail_before = sum(len(i.messages) for i in keep["smtp"].instances)
-    answers_before = set((reports / "response").iterdir())
 
     api = Api(tree.api_paths(), cache_seconds=0, feed_settings=fs, connectors=lambda: conn,
               now=lambda: LATER, shipped_rules=_shipped)
+    if case == "hidden":
+        fs.operator_file.write_text(_operator_text(scen, keep["folder"], False),
+                                    encoding="utf-8")
+    else:
+        if shown_first:
+            assert api.post("/api/feeds/titles", {"id": scen.source_id,
+                                                  "show_titles": False})[0] == 200
+        assert api.post("/api/feeds/remove", {"id": scen.source_id})[0] == 200
+        assert feeds.load_operator(fs.operator_file).custom == ()      # the source is gone
+    answers_before = set((reports / "response").iterdir())
+    titles = ruletitles.policy(fs)
+    assert titles.hides(scen.source_id)
     (record,) = [r for r in load_records(reports) if r.rule_matches and r.protocol == "redis"]
     outputs: list = _console_answers(api, record, LATER.date().isoformat())
     assert all(c["title"] == c["rule_id"] for c in _covered_by(outputs))

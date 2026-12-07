@@ -103,6 +103,8 @@ MAX_CATALOG_FEEDS = 200
 MAX_OPERATOR_BYTES = 256 * 1024
 MAX_CUSTOM_FEEDS = 100
 MAX_OPERATOR_TABLES = 500
+# Rule source ids whose titles stay hidden after the source is gone ([titles] hidden).
+MAX_HIDDEN_TITLES = 500
 MAX_STATE_BYTES = 1024 * 1024
 MAX_URL_LEN = 2048
 MAX_ATTRIBUTION_LEN = 200
@@ -502,6 +504,9 @@ class CustomFeed:
 class OperatorFeeds:
     catalog: dict = field(default_factory=dict)        # id -> FeedChoice
     custom: tuple = ()                                 # CustomFeed, in file order
+    # ``[titles] hidden``: the ids of rule sources that hid their titles, sorted, so their
+    # stored titles stay hidden once the source is removed or leaves the catalog.
+    hidden_titles: tuple = ()
 
 
 _SECRET_KEYS = ("secret_env", "secret_file")
@@ -548,9 +553,29 @@ def parse_operator(text: str) -> OperatorFeeds:
     return _operator_from_doc(doc)
 
 
+def _hidden_titles(raw: object) -> tuple:
+    """``[titles]``: ``hidden`` a list of distinct rule source ids, at most
+    ``MAX_HIDDEN_TITLES``. Raises ``OperatorError``."""
+    if not isinstance(raw, dict) or set(raw) - {"hidden"}:
+        raise OperatorError("[titles] holds only hidden = [\"<source id>\", ...]")
+    ids = raw.get("hidden", [])
+    if not isinstance(ids, list):
+        raise OperatorError("[titles] hidden must be a list of rule source ids")
+    if len(ids) > MAX_HIDDEN_TITLES:
+        raise OperatorError(f"[titles] hidden lists more than {MAX_HIDDEN_TITLES} ids")
+    for fid in ids:
+        if not isinstance(fid, str) or not feedstore.FEED_ID_RE.fullmatch(fid):
+            raise OperatorError("[titles] hidden: an id must match [a-z0-9][a-z0-9_-]{0,47}")
+    if len(set(ids)) != len(ids):
+        raise OperatorError("[titles] hidden: an id is listed twice")
+    return tuple(sorted(ids))
+
+
 def _operator_from_doc(doc: dict) -> OperatorFeeds:
-    if set(doc) - {"catalog", "custom"}:
-        raise OperatorError("the feed file holds only [catalog.<id>] and [[custom]] tables")
+    if set(doc) - {"catalog", "custom", "titles"}:
+        raise OperatorError("the feed file holds only [catalog.<id>], [[custom]] and [titles] "
+                            "tables")
+    hidden = _hidden_titles(doc["titles"]) if "titles" in doc else ()
     tables = doc.get("catalog", {})
     if not isinstance(tables, dict):
         raise OperatorError("catalog must be a table of [catalog.<id>] tables")
@@ -574,7 +599,7 @@ def _operator_from_doc(doc: dict) -> OperatorFeeds:
             raise OperatorError(f"custom feed {i} ({item.feed.id}): the id is used twice")
         seen.add(item.feed.id)
         custom.append(item)
-    return OperatorFeeds(catalog=choices, custom=tuple(custom))
+    return OperatorFeeds(catalog=choices, custom=tuple(custom), hidden_titles=hidden)
 
 
 def feed_choice(raw: object, where: str) -> FeedChoice:
@@ -661,6 +686,10 @@ def operator_text(op: OperatorFeeds) -> str:
         for key in _SECRET_KEYS:
             if getattr(item, key) is not None:
                 lines.append(f"{key} = {_toml_value(getattr(item, key))}")
+    if op.hidden_titles:
+        lines += ["", "# Rule sources whose titles stay hidden, also after the source is gone.",
+                  "[titles]",
+                  "hidden = [" + ", ".join(_toml_value(i) for i in op.hidden_titles) + "]"]
     return "\n".join(lines) + "\n"
 
 
@@ -909,13 +938,44 @@ def titles_hidden(settings: Optional[FeedsSettings]) -> Optional[frozenset]:
     if settings is None:
         return frozenset()
     try:
-        active, _unknown = resolve(load_catalog(settings.catalog),
-                                   load_operator(settings.operator_file))
+        op = load_operator(settings.operator_file)
+        hidden, shown = _titles_now(load_catalog(settings.catalog), op)
     except (CatalogError, OperatorError):
         return None
     except Exception:  # noqa: BLE001 - an unreadable file hides every title, never raises
         return None
-    return frozenset(f.feed.id for f in active if is_rule(f.feed) and not f.show_titles)
+    # A source that is gone keeps its titles hidden: by ``[titles] hidden``, or by its own
+    # ``[catalog.<id>] show_titles = false`` left after the catalog entry went away. A source
+    # that exists now and shows its titles is not hidden by a stale entry.
+    return frozenset(hidden | (set(op.hidden_titles) - shown))
+
+
+def _titles_now(catalog: tuple, op: OperatorFeeds) -> tuple[set, set]:
+    """(ids hiding their titles, ids showing them) among the rule sources configured now,
+    with ``[catalog.<id>]`` tables naming no catalog feed counted as hiding when they say
+    ``show_titles = false``. Raises ``OperatorError``."""
+    active, unknown = resolve(catalog, op)
+    rules = [f for f in active if is_rule(f.feed)]
+    hidden = {f.feed.id for f in rules if not f.show_titles}
+    hidden |= {fid for fid in unknown if op.catalog[fid].show_titles is False}
+    return hidden, {f.feed.id for f in rules if f.show_titles}
+
+
+def remember_hidden(catalog: tuple, before: OperatorFeeds,
+                    after: OperatorFeeds) -> OperatorFeeds:
+    """``after`` with ``[titles] hidden`` holding every rule source id that hid its titles
+    before or after the change (or was listed already), less those that exist after it and
+    show their titles. Called on each change the console writes, so a removed custom source
+    and a catalog entry that later leaves the catalog stay hidden. Raises ``OperatorError``
+    past ``MAX_HIDDEN_TITLES``."""
+    hidden_before, _ = _titles_now(catalog, before)
+    hidden_after, shown_after = _titles_now(catalog, after)
+    keep = (set(before.hidden_titles) | set(after.hidden_titles) | hidden_before
+            | hidden_after) - shown_after
+    if len(keep) > MAX_HIDDEN_TITLES:
+        raise OperatorError(f"[titles] hidden would list more than {MAX_HIDDEN_TITLES} ids")
+    return OperatorFeeds(catalog=after.catalog, custom=after.custom,
+                         hidden_titles=tuple(sorted(keep)))
 
 
 def rule_sources(settings: FeedsSettings, kind: Optional[str] = None, *,

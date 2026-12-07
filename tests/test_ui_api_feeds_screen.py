@@ -1087,6 +1087,67 @@ def test_show_titles_on_a_list_feed_is_refused_when_added(tree):
     assert status == 400 and "rule sources" in body["error"]
 
 
+def _catalog_without_lab_sigma(api) -> None:
+    from console_lab import LAB_CATALOG
+
+    kept = LAB_CATALOG.split('[[feed]]\nid = "lab-sigma"')[0]
+    assert "lab-sigma" not in kept and "lab-drop" in kept
+    api.feed_settings.catalog.write_text(kept, encoding="utf-8")
+
+
+def test_a_removed_custom_source_keeps_its_titles_hidden(tree):
+    api = make_api(tree)
+    assert api.post("/api/feeds/add", rule_custom(show_titles=False))[0] == 200
+    assert feeds.titles_hidden(api.feed_settings) == {"my-rules"}
+    assert api.post("/api/feeds/remove", {"id": "my-rules"})[0] == 200
+    op = feeds.load_operator(op_file(api))
+    assert op.custom == () and op.hidden_titles == ("my-rules",)
+    assert feeds.titles_hidden(api.feed_settings) == {"my-rules"}
+    feeds.load_feeds(api.feed_settings)                # the fetcher takes the file
+
+
+def test_a_hidden_catalog_source_that_leaves_the_catalog_stays_hidden(tree):
+    api = make_api(tree)
+    assert api.post("/api/feeds/titles", {"id": "lab-sigma", "show_titles": False})[0] == 200
+    assert feeds.load_operator(op_file(api)).hidden_titles == ("lab-sigma",)
+    _catalog_without_lab_sigma(api)
+    assert feeds.titles_hidden(api.feed_settings) == {"lab-sigma"}
+    # Hidden by its own leftover [catalog.lab-sigma] table too, even without the list.
+    op_file(api).write_text("[catalog.lab-sigma]\nshow_titles = false\n", encoding="utf-8")
+    assert feeds.titles_hidden(api.feed_settings) == {"lab-sigma"}
+
+
+def test_a_source_hidden_by_the_catalog_itself_is_kept_from_the_next_change(tree):
+    from console_lab import LAB_CATALOG
+
+    api = make_api(tree)
+    api.feed_settings.catalog.write_text(
+        LAB_CATALOG.replace('kind = "sigma"\n', 'kind = "sigma"\nshow_titles = false\n'),
+        encoding="utf-8")
+    assert feeds.titles_hidden(api.feed_settings) == {"lab-sigma"}
+    assert api.post("/api/feeds/switch", {"id": "lab-drop", "on": True})[0] == 200
+    assert feeds.load_operator(op_file(api)).hidden_titles == ("lab-sigma",)
+    _catalog_without_lab_sigma(api)
+    assert feeds.titles_hidden(api.feed_settings) == {"lab-sigma"}
+
+
+def test_titles_turned_back_on_leave_the_hidden_list(tree):
+    api = make_api(tree)
+    api.post("/api/feeds/titles", {"id": "lab-sigma", "show_titles": False})
+    assert api.post("/api/feeds/titles", {"id": "lab-sigma", "show_titles": True})[0] == 200
+    assert feeds.load_operator(op_file(api)).hidden_titles == ()
+    _catalog_without_lab_sigma(api)
+    assert feeds.titles_hidden(api.feed_settings) == frozenset()
+
+
+def test_a_listed_id_does_not_hide_a_source_that_exists_and_shows_titles(tree):
+    api = make_api(tree)
+    op_file(api).parent.mkdir(parents=True, exist_ok=True)
+    op_file(api).write_text('[titles]\nhidden = ["lab-sigma", "gone-rules"]\n',
+                            encoding="utf-8")
+    assert feeds.titles_hidden(api.feed_settings) == {"gone-rules"}
+
+
 def test_the_titles_switch_is_refused_while_feeds_are_off_or_unreadable(tree):
     api = make_api(tree, enabled=False)
     assert api.post("/api/feeds/titles", {"id": "lab-sigma", "show_titles": False})[0] == 409

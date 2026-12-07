@@ -419,7 +419,13 @@ class FeedsScreen:
     def _commit(self, settings: feeds.FeedsSettings, op: feeds.OperatorFeeds,
                 audit: dict) -> None:
         """Write the audit record, then the operator file. A record that cannot be written
-        stops the change."""
+        stops the change. The ids of rule sources hiding their titles are kept in
+        ``[titles] hidden`` (``feeds.remember_hidden``), so removing one keeps them hidden."""
+        catalog, before = self._load(settings)
+        try:
+            op = feeds.remember_hidden(catalog, before, op)
+        except feeds.OperatorError as exc:
+            raise Refused(*_fixed(str(exc))) from None
         now = self.now()
         record = {"timestamp": now.isoformat(timespec="seconds"),
                   "feed": {**audit, "by": self.by()}}
