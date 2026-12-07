@@ -346,6 +346,27 @@ async def _ask(tmp_path, history, ip):
         hooks.reset()
 
 
+def test_a_known_source_takes_no_session_slot(tmp_path):
+    from agents.budget import Budget, BudgetConfig
+
+    hooks.reset()
+    budget = Budget(BudgetConfig(state_file=str(tmp_path / "budget.json"),
+                                 max_concurrent_sessions=1, max_concurrent_sessions_per_ip=1))
+    hooks.set_budget(budget)
+    hooks.set_known(KNOWN)
+    try:
+        # Several of the scanner's sessions at once leave the one visitor slot free.
+        assert [hooks.session_open(f"k{i}", KNOWN_IP) for i in range(3)] == [None] * 3
+        assert hooks.session_open("v1", ORDINARY_IP) is None
+        assert hooks.session_open("v2", ORDINARY_IP) == hooks.CANNED_CONNECTION_REFUSED
+        for i in range(3):
+            hooks.session_close(f"k{i}")
+        hooks.session_close("v1")
+        assert hooks.session_open("v3", ORDINARY_IP) is None
+    finally:
+        hooks.reset()
+
+
 async def test_the_shell_answers_a_known_source_without_a_model_call(tmp_path):
     history = _History()
     reply, summary = await _ask(tmp_path, history, KNOWN_IP)

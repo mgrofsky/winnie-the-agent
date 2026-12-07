@@ -587,7 +587,11 @@ def log_ssh_client(server, logger) -> None:
 
 
 def session_open(session_id: str, src_ip: str, logger=None, log_extra=None) -> Optional[str]:
-    """Admit a session. Returns canned text to send before closing when refused."""
+    """Admit a session. Returns canned text to send before closing when refused. A known
+    source is admitted without a budget slot: it makes no model call, so it takes none of
+    the visitors' sessions or concurrency."""
+    if known_source(src_ip) is not None:
+        return None
     budget = _budget_or_none()
     reason = "budget_not_initialised" if budget is None else budget.session_open(session_id, src_ip)
     if reason is None:
