@@ -101,6 +101,25 @@ ROBOTS_TXT = b"User-agent: *\nDisallow: /\n"
 GIT_HEAD = b"ref: refs/heads/main\n"
 # Honeytoken kinds written to a served /.env, one NAME=value line each.
 ENV_KINDS = ("db_password", "generic_password", "sip_trunk_password", "api_key", "bearer_token")
+# Environment file names the trap serves, and the folders it serves them in (the root and the
+# app folders scanners try). A request path is compared exactly against ENV_PATHS.
+ENV_NAMES = (".env", ".env.production", ".env.prod", ".env.local", ".env.development",
+             ".env.dev", ".env.staging", ".env.backup", ".env.bak", ".env.old", ".env.save",
+             ".env.example")
+ENV_DIRS = ("", "/admin", "/api", "/app", "/backend", "/config", "/laravel")
+ENV_PATHS = {f"{d}/{n}": n for d in ENV_DIRS for n in ENV_NAMES}
+# The environment a file name describes: APP_ENV, APP_DEBUG (None: no line) and the form of
+# APP_URL ("site": the scenario's own host, "staging" and "dev": that name under the
+# scenario's domain, "local": the developer's machine). Unlisted names (.env and its backup
+# copies) read like /.env.
+ENV_HEADS = {".env.production": ("production", "false", "site"),
+             ".env.prod": ("production", "false", "site"),
+             ".env.staging": ("staging", "false", "staging"),
+             ".env.development": ("development", "true", "dev"),
+             ".env.dev": ("development", "true", "dev"),
+             ".env.local": ("local", "true", "local"),
+             ".env.example": ("local", "true", "local")}
+ENV_PLACEHOLDER = "change-me"
 # Paths that never reach the model: hidden files, secrets, archives, code and static assets.
 NO_MODEL_EXT = frozenset(
     "asp aspx bak bz2 cfg cgi conf config crt css csv db dll eot env exe gif gz htaccess "
@@ -294,6 +313,7 @@ class HttpCfg:
     site_cfgs: dict = field(default_factory=dict)
     site_paths: frozenset = frozenset()
     own_names: frozenset = frozenset()     # the scenario's own hostname and FQDN
+    env_lines: tuple = field(default=(), repr=False)    # operator lines for env lures
 
 
 DEFAULT_PAGES = [SimpleNamespace(path="/dashboard", title="Dashboard", requires_login=True,
@@ -351,6 +371,7 @@ def build_cfg(ctx: ListenerContext, settings: ServiceSettings) -> HttpCfg:
         cfg.server = settings.banner or "nginx"
         cfg.pages = list(DEFAULT_PAGES)
     cfg.accounts = frozenset(u.lower() for u, _ in settings.accounts)
+    cfg.env_lines = tuple(settings.env_lines)
     cfg.own_names = frozenset({cfg.hostname, f"{cfg.hostname}.{cfg.domain}"})
     if cfg.sites:
         cfg.site_cfgs = {name: replace(cfg, **fields) for name, fields in per_site.items()}
@@ -949,6 +970,8 @@ class Exchange:
             # Another site's page or login: this host's own 404, never the model's.
             self.log["route"] = "not_found"
             return self.error(404)
+        if path in ENV_PATHS:   # a stray environment file, also inside the API prefix
+            return await self.unknown_path(method)
         if self.is_api_path():
             self.log["route"] = "api_unknown"
             if not self.schemes:
@@ -1036,11 +1059,11 @@ class Exchange:
             self.log["canned"] = "not_found"
             return self.error(404)
         files = {"/robots.txt": lambda: (ROBOTS_TXT, []),
-                 "/.env": self.lure_env,
                  "/.git/config": self.lure_git_config,
                  "/.git/HEAD": lambda: (GIT_HEAD, []) if self.lure_git_config()[0] else (b"", []),
                  AWS_CREDENTIALS_PATH: self.lure_aws}
-        make = files.get(path)
+        env_name = ENV_PATHS.get(path)
+        make = files.get(path) if env_name is None else (lambda: self.lure_env(env_name))
         if make is None:
             return None
         body, names = make()
@@ -1052,6 +1075,8 @@ class Exchange:
             return 405, error_page(405, self.cfg.server), "text/html", []
         if names:
             self.log.update(lure=path, lure_tokens=",".join(names)[:200])
+        elif env_name is not None:      # .env.example: the lure without a token
+            self.log["lure"] = path
         ctype = "text/plain" if path == "/robots.txt" else "application/octet-stream"
         return 200, body, ctype, []
 
@@ -1081,22 +1106,36 @@ class Exchange:
             return None
         return self.ctx.source_token(self.conn.src_ip)
 
-    def lure_env(self) -> tuple[bytes, list[str]]:
-        lines, names = [], []
+    def lure_env(self, name: str = ".env") -> tuple[bytes, list[str]]:
+        """The environment file ``name`` (one of ``ENV_NAMES``): the scenario's issued tokens
+        and the source's own key pair, a head that follows from the name, and the operator's
+        lines. ``.env.example`` holds the same keys with placeholder values, no token and no
+        operator line. Empty when there is no token to plant."""
+        pairs, names = [], []
         for t in self.scenario_tokens(ENV_KINDS):
-            lines.append(f"{t.name.upper()}={t.value}")
+            pairs.append((t.name.upper(), t.value))
             names.append(t.name)
         pair = self.source_pair()
         if pair is not None:
-            lines += [f"AWS_ACCESS_KEY_ID={pair[0]}", f"AWS_SECRET_ACCESS_KEY={pair[1]}"]
+            pairs += [("AWS_ACCESS_KEY_ID", pair[0]), ("AWS_SECRET_ACCESS_KEY", pair[1])]
             names.append("source_token")
         else:
             for t in self.scenario_tokens(("aws_access_key",))[:1]:
-                lines.append(f"AWS_ACCESS_KEY_ID={t.value}")
+                pairs.append(("AWS_ACCESS_KEY_ID", t.value))
                 names.append(t.name)
-        if not lines:
+        if not pairs:
             return b"", []
-        head = ["APP_ENV=production", f"APP_URL=https://{self.cfg.hostname}.{self.cfg.domain}"]
+        cfg, example = self.cfg, name == ".env.example"
+        app_env, debug, url = ENV_HEADS.get(name, ("production", None, "site"))
+        urls = {"site": f"https://{cfg.hostname}.{cfg.domain}",
+                "staging": f"https://staging.{cfg.domain}", "dev": f"https://dev.{cfg.domain}",
+                "local": "http://localhost:8000"}
+        head = [f"APP_ENV={app_env}"] + ([f"APP_DEBUG={debug}"] if debug else []) + \
+            [f"APP_URL={urls[url]}"]
+        if example:
+            lines = [f"{k}={ENV_PLACEHOLDER}" for k, _ in pairs]
+            return ("\n".join(head + lines) + "\n").encode(), []
+        lines = [f"{k}={v}" for k, v in pairs] + list(cfg.env_lines)
         return ("\n".join(head + lines) + "\n").encode(), names
 
     def lure_git_config(self) -> tuple[bytes, list[str]]:

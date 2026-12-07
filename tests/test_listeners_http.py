@@ -11,7 +11,7 @@ import pytest
 from agents.budget import Budget
 from agents.llm import LLMOutputError
 from listeners import http
-from listeners.base import ListenerContext, ServiceSettings
+from listeners.base import Limits, ListenerContext, ServiceSettings
 from listeners.events import EventWriter
 from scenarios.loader import Honeytoken, LoadedScenario
 from scenarios.schema import LoginPolicy, Scenario
@@ -77,13 +77,14 @@ class FixedLLM:
         return self.obj
 
 
-async def start_server(json_llm=None, openapi=None, tokens=(), **http_overrides):
+async def start_server(json_llm=None, openapi=None, tokens=(), env_lines=(), limits=None,
+                       **http_overrides):
     scen = make_scenario(openapi, tokens, **http_overrides)
-    ctx = ListenerContext(EventWriter(None), scenario=scen, bind_host="127.0.0.1",
+    ctx = ListenerContext(EventWriter(None), scenario=scen, bind_host="127.0.0.1", limits=limits,
                           budget=Budget() if json_llm else None, json_llm=json_llm,
                           honeytokens=scen.recognised_tokens())
     settings = ServiceSettings(name="http", enabled=True, port=0, policy=POLICY,
-                               accounts=scen.accounts_for("http"))
+                               accounts=scen.accounts_for("http"), env_lines=env_lines)
     ctx.settings["http"] = settings
     servers = await http.start(ctx, settings)
     return ctx, servers, servers[0].sockets[0].getsockname()[1]
@@ -580,6 +581,106 @@ async def test_lure_files_hold_only_issued_scenario_tokens():
     assert "lure" not in posted and "lure_tokens" not in posted
     assert set(env["lure_tokens"].split(",")) == {"crm_db_password", "ops_bearer", "export_key"}
     assert unknown_events(ctx, "/.aws/credentials")[0]["canned"] == "not_found"
+
+
+ENV_TOKENS = (("crm_db_password", "db_password"), ("ops_bearer", "bearer_token"),
+              ("export_key", "aws_access_key"))
+
+
+async def test_env_variants_answer_with_the_lure_and_its_signal():
+    ctx, servers, port = await start_server(tokens=ENV_TOKENS, api_prefix="/api/v1",
+                                            limits=Limits(rate_per_ip_per_minute=1000))
+    issued = {t.name: t.value for t in ctx.scenario.honeytokens.values()}
+    assert len(http.ENV_PATHS) == len(http.ENV_DIRS) * len(http.ENV_NAMES) <= 100
+    answers = {}
+    try:
+        for path in http.ENV_PATHS:
+            status, headers, body = await req(port, "GET", path)
+            assert status == 200 and headers["content-type"] == "application/octet-stream", path
+            answers[path] = body.decode()
+        await settle()
+    finally:
+        await stop(servers)
+    for path, name in http.ENV_PATHS.items():
+        text = answers[path]
+        event = unknown_events(ctx, path)[0]
+        assert event["canned"] == "file" and event["route"] == "canned" and event["lure"] == path
+        if name == ".env.example":
+            assert all(v not in text for v in issued.values()) and "lure_tokens" not in event
+            assert "CRM_DB_PASSWORD=change-me\n" in text and "AWS_ACCESS_KEY_ID=change-me\n" in text
+            assert ctx.honeytoken_in(text) is None
+            continue
+        assert f"CRM_DB_PASSWORD={issued['crm_db_password']}\n" in text
+        assert f"AWS_ACCESS_KEY_ID={issued['export_key']}\n" in text
+        assert set(event["lure_tokens"].split(",")) == {"crm_db_password", "ops_bearer",
+                                                        "export_key"}
+    assert answers["/.env.production"].startswith(
+        "APP_ENV=production\nAPP_DEBUG=false\nAPP_URL=https://web01.northwind.test\n")
+    assert answers["/.env.staging"].startswith(
+        "APP_ENV=staging\nAPP_DEBUG=false\nAPP_URL=https://staging.northwind.test\n")
+    assert answers["/api/.env.dev"].startswith("APP_ENV=development\nAPP_DEBUG=true\n")
+    assert answers["/.env.local"].startswith("APP_ENV=local\nAPP_DEBUG=true\n")
+    assert answers["/config/.env.bak"] == answers["/.env"] == answers["/laravel/.env"]
+
+
+async def test_env_variants_inside_the_api_prefix_answer_with_the_lure():
+    ctx, servers, port = await start_server(tokens=ENV_TOKENS, api_prefix="/api")
+    try:
+        status, _, body = await req(port, "GET", "/api/.env.production")
+        assert status == 200 and b"CRM_DB_PASSWORD=" in body
+        status, _, _ = await req(port, "GET", "/api/.env.production.zip")
+        assert status == 401        # still the API's answer to an unknown route
+    finally:
+        await stop(servers)
+
+
+async def test_env_lure_without_the_setting_is_unchanged():
+    ctx, servers, port = await start_server(tokens=ENV_TOKENS)
+    issued = {t.name: t.value for t in ctx.scenario.honeytokens.values()}
+    try:
+        _, _, body = await req(port, "GET", "/.env")
+    finally:
+        await stop(servers)
+    assert body == (f"APP_ENV=production\nAPP_URL=https://web01.northwind.test\n"
+                    f"CRM_DB_PASSWORD={issued['crm_db_password']}\n"
+                    f"OPS_BEARER={issued['ops_bearer']}\n"
+                    f"AWS_ACCESS_KEY_ID={issued['export_key']}\n").encode()
+
+
+ENV_NEAR_MISSES = ["/.envx", "/.env.production.zip", "/.env.prod/", "/.ENV.production",
+                   "/.env.production%00", "/%252eenv.production", "/api//.env.production",
+                   "/app/.env/.env", "/static/.env.local", "/.env.local.bak", "/.env.example.txt"]
+
+
+async def test_env_near_misses_keep_their_present_answer():
+    llm = PageLLM(GOOD_PAGE)
+    ctx, servers, port = await start_server(json_llm=llm, tokens=ENV_TOKENS, api_prefix="/api/v1")
+    try:
+        for path in ENV_NEAR_MISSES:
+            await req(port, "GET", path)
+        await settle()
+    finally:
+        await stop(servers)
+    logged = [e["data"] for e in events(ctx, "command")]
+    assert len(logged) == len(ENV_NEAR_MISSES)
+    for path, data in zip(ENV_NEAR_MISSES, logged):
+        assert "lure" not in data and data.get("canned") != "file", path
+        assert data.get("route") != "canned" or data.get("canned") == "not_found", path
+
+
+async def test_env_operator_lines_go_in_every_lure_but_the_example():
+    ctx, servers, port = await start_server(
+        tokens=ENV_TOKENS, env_lines=("CANARY_KEY=cn-0001-example", "SENTRY_DSN="))
+    try:
+        _, _, env = await req(port, "GET", "/.env")
+        _, _, prod = await req(port, "GET", "/backend/.env.production")
+        _, _, example = await req(port, "GET", "/.env.example")
+    finally:
+        await stop(servers)
+    assert env.endswith(b"\nCANARY_KEY=cn-0001-example\nSENTRY_DSN=\n")
+    assert prod.endswith(b"\nCANARY_KEY=cn-0001-example\nSENTRY_DSN=\n")
+    assert b"CANARY" not in example and b"SENTRY" not in example
+    assert not any("cn-0001-example" in json.dumps(e) for e in ctx.writer.events)
 
 
 async def test_apache_stack_answers_with_apache_pages():

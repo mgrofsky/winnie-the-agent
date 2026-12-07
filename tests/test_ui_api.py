@@ -11,6 +11,7 @@ import secrets
 import stat
 import threading
 import urllib.parse
+from collections import Counter
 
 import pytest
 
@@ -835,6 +836,15 @@ def names_of(body, tree, signals):
     ({"signal": "path-env"}, {"plain"}),                       # an indicator
     ({"framework": "ARTEX", "technique": "T1110"}, {"artex_a", "artex_b"}),
     ({"framework": "ARTEX", "signal": "path-env"}, set()),
+    ({"behaviour": "discovered-routes-used"}, {"artex_a"}),
+    ({"indicator": "path-env"}, {"plain"}),
+    ({"indicator": "artex-ua-norma"}, {"artex_a"}),
+    ({"behaviour": "path-env"}, set()),                        # an indicator, not a behaviour
+    ({"indicator": "discovered-routes-used"}, set()),
+    ({"behaviour": "discovered-routes-used", "indicator": "artex-ua-norma"}, {"artex_a"}),
+    ({"behaviour": "discovered-routes-used", "indicator": "path-env"}, set()),
+    ({"feed": "feed.example-none"}, set()),
+    ({"rule": "rule.incomplete"}, set()),
     ({"framework": "ARTEX", "judgement": "malicious"}, {"artex_b"}),
     ({"technique": "T1110", "kind": "session"}, set()),
     ({"technique": "T1110", "q": "198.51.100.79"}, {"plain"}),
@@ -849,6 +859,9 @@ def test_signal_filters(api, tree, signals, query, expected):
     {"technique": "T111"}, {"technique": "1110"}, {"technique": "T1110.1"},
     {"technique": "T1110.0001"}, {"technique": "T1110 "+"x"},
     {"signal": "Bad"}, {"signal": "a"}, {"signal": "x" * 65}, {"signal": "../x"},
+    *({kind: bad} for kind in ("behaviour", "indicator", "feed", "rule")
+      for bad in ("Bad", "a", "x" * 65, "../x", "<b>")),
+    {"rule": "rule.example-sigma.<script>"},
     {"framework": "ARTEX", "technique": "nope"},
 ])
 def test_bad_signal_filters_are_400(api, signals, query):
@@ -1015,14 +1028,53 @@ def test_facets_follow_the_other_filters_but_not_their_own(api, signals):
 
 
 @pytest.mark.parametrize("start", [{}, {"framework": "ARTEX"}, {"technique": "T1110"},
-                                   {"signal": "path-env"}, {"kind": "campaign"}])
+                                   {"signal": "path-env"}, {"indicator": "path-env"},
+                                   {"behaviour": "discovered-routes-used"},
+                                   {"kind": "campaign"}])
 def test_every_facet_entry_selects_as_many_records_as_it_counts(api, signals, start):
     facets = ok(api, "/api/records", **start)["facets"]
     for group, param, key in (("frameworks", "framework", "name"),
-                              ("techniques", "technique", "id"), ("signals", "signal", "id")):
+                              ("techniques", "technique", "id"), ("signals", None, "id")):
         for entry in facets[group]:
-            body = ok(api, "/api/records", **{**start, param: entry[key]})
+            # A signal entry's filter is its kind's; a trap signal is a behaviour.
+            p = param or api_mod.SIGNAL_TYPE_KIND[entry["type"]]
+            # An older ``signal`` filter is replaced by a choice in its own kind's group
+            # (``path-env`` is an indicator) and kept by a choice in any other.
+            kept = {k: v for k, v in start.items() if not (k == "signal" and p == "indicator")}
+            body = ok(api, "/api/records", **{**kept, p: entry[key]})
             assert body["total"] == entry["records"], (start, group, entry)
+
+
+def test_a_behaviour_facet_counts_over_the_chosen_indicator(api, signals):
+    facets = ok(api, "/api/records", indicator="artex-ua-norma")["facets"]["signals"]
+    by_id = {(f["id"], f["type"]): f["records"] for f in facets}
+    # Indicators are counted without their own filter; behaviours within it.
+    assert by_id[("path-env", "indicator")] == 1
+    assert by_id[("discovered-routes-used", "behaviour")] == 1
+    assert ("hostile-label", "behaviour") not in by_id
+
+
+def test_one_id_held_by_two_kinds_is_listed_and_filtered_per_kind(api, tree):
+    from agents.behaviours import BehaviourMatch
+    from agents.indicators import IndicatorMatch
+    at = tree.now - datetime.timedelta(minutes=5)
+    both = ui_fixture._record(
+        "campaign-http-198_51_100_95-both", "campaign", "http", "198.51.100.95", at, "BENIGN",
+        behaviours=[BehaviourMatch(id="shared-id", label="as a behaviour", confidence="low",
+                                   count=1)])
+    ind = ui_fixture._record(
+        "campaign-http-198_51_100_96-ind", "campaign", "http", "198.51.100.96", at, "BENIGN",
+        indicator_matches=[IndicatorMatch(id="shared-id", label="as an indicator",
+                                          confidence="low", count=1)])
+    for r in (both, ind):
+        triage.write_record(r, tree.reports)
+    facets = ok(api, "/api/records")["facets"]["signals"]
+    assert {(f["id"], f["type"], f["label"]) for f in facets} == {
+        ("shared-id", "behaviour", "as a behaviour"), ("shared-id", "indicator", "as an indicator")}
+    assert [i["id"] for i in ok(api, "/api/records", behaviour="shared-id")["items"]] == [both.id]
+    assert [i["id"] for i in ok(api, "/api/records", indicator="shared-id")["items"]] == [ind.id]
+    # The id in any kind.
+    assert ok(api, "/api/records", signal="shared-id")["total"] == 2
 
 
 def test_facets_and_item_techniques_are_capped(api, signals, monkeypatch):
@@ -1031,8 +1083,24 @@ def test_facets_and_item_techniques_are_capped(api, signals, monkeypatch):
     monkeypatch.setattr(api_mod, "SUMMARY_TECHNIQUES", 1)
     body = ok(api, "/api/records", per=200)
     assert [t["id"] for t in body["facets"]["techniques"]] == ["T1110", "T1110.001"]
-    assert len(body["facets"]["signals"]) == 1
+    # One entry per kind: a behaviour and an indicator.
+    assert sorted(f["type"] for f in body["facets"]["signals"]) == ["behaviour", "indicator"]
     assert max(len(i["signals"]["techniques"]) for i in body["items"]) == 1
+
+
+def test_many_rule_matches_leave_behaviours_and_indicators_in_the_facets(api, tree, signals):
+    at = tree.now - datetime.timedelta(minutes=5)
+    flood = [triage.RuleMatchInfo(source_id="example-yara", format="yara", kind="event",
+                                  rule_id=f"Flood_{n:03d}", title=f"Flood {n}")
+             for n in range(api_mod.FACET_SIGNALS + 10)]
+    for n in range(3):
+        triage.write_record(ui_fixture._record(
+            f"campaign-http-198_51_100_{120 + n}-flood", "campaign", "http",
+            f"198.51.100.{120 + n}", at, "BENIGN", rule_matches=flood), tree.reports)
+    facets = ok(api, "/api/records", per=200)["facets"]["signals"]
+    kinds = Counter(f["type"] for f in facets)
+    assert kinds["rule"] == api_mod.FACET_SIGNALS
+    assert kinds["behaviour"] == 2 and kinds["indicator"] == 3
 
 
 def test_a_framework_name_outside_the_pattern_is_never_served(api, tree):

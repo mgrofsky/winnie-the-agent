@@ -156,7 +156,7 @@ async def _reload_overlay(ctx: ListenerContext, config: ConfigParser, interval: 
         except Exception as exc:  # noqa: BLE001 - keep the last good overlay
             log.warning("overlay reload failed: %s", type(exc).__name__)
             continue
-        fresh = resolve_settings(config, ctx.scenario)
+        fresh = resolve_settings(config, ctx.scenario, read_files=False)
         for name, s in ctx.settings.items():
             s.accounts = fresh[name].accounts
             s.policy = fresh[name].policy

@@ -14,7 +14,7 @@ section after `[user_accounts]` is optional and has safe defaults.
 | `[user_accounts]` | SSH accounts. A blank password allows login without a password; `*` accepts any password. |
 | `[budget]` | Line length, commands and tokens per session, tokens per source and globally per day, concurrent sessions. |
 | `[scenario]` | Active scenario, optional fixed seed, overlay path. |
-| `[listeners]` | Bind address, per-service overrides (`<service>_enabled`, `_port`, `_accept`), connection and rate limits (including the global inbound SIP UDP limit), quarantine caps, FTP passive ports and their timeout and per-source limit, PostgreSQL auth method, SIP UDP slack, optional model fallback for unknown SQL and API requests. |
+| `[listeners]` | Bind address, per-service overrides (`<service>_enabled`, `_port`, `_accept`), connection and rate limits (including the global inbound SIP UDP limit), quarantine caps, FTP passive ports and their timeout and per-source limit, PostgreSQL auth method, SIP UDP slack, optional model fallback for unknown SQL and API requests, operator lines for the HTTP trap's environment files (`http_env_lines`, below). |
 | `[agents]` | Analyst model and call caps per run and per day, tuner changes per run, triage records per run and record retention. |
 | `[respond]` | Response engine: enforcement queue, approval expiry, blocklist file and format, `never_act_on` ranges, proxy guard, notification caps, retention. See [blocking.md](blocking.md) for the blocklist files and how to consume them. |
 | `[known_sources]` | Named addresses and ranges the operator owns, such as a scanner. The traps answer and log them as usual; the agents leave them out. Empty by default. See [Known sources](#known-sources). |
@@ -91,6 +91,32 @@ that it is left out of triage, model calls, the tuner, the ledgers and statistic
 console's default views. Use `never_act_on` for networks that must never be acted on but
 are still worth studying, such as a partner's range; use `[known_sources]` for traffic the
 operator generates.
+
+## Operator lines in environment files
+
+The HTTP trap serves `/.env` and its variants (`.env.production`, `.env.local`,
+`.env.bak` and others, at the root and in common app folders; see
+[scenarios.md](scenarios.md)). `[listeners] http_env_lines` names a file of `KEY=value`
+lines that the trap adds to the end of every one of these files except `.env.example`. It is
+for values the operator watches elsewhere, such as a canary token from a service of their
+choice: a visitor who takes the file and uses the value shows up wherever that value is
+watched. The lines go into a file only when it is served, that is when the scenario or the
+source has a honeytoken to plant in it. The setting is off by default.
+
+    [listeners]
+    http_env_lines = /etc/winnie/env_lines
+
+    # /etc/winnie/env_lines
+    MAILER_API_KEY=placeholder-for-your-canary-value
+    BACKUP_BUCKET_URL=https://backups.example.com/
+
+The file is read once when the listeners start, and never through a symlink. It holds at
+most 16384 bytes and 64 lines of at most 512 characters. Each line is an upper-case key
+(letters, digits and `_`, starting with a letter), `=` and a value of printable ASCII.
+Blank lines and lines starting with `#` are skipped. A file that breaks any of these rules,
+or cannot be read, is skipped as a whole with one logged error naming the reason and the
+line number; values never appear in the log. In a container, mount the file read-only at
+the path the setting names.
 
 ## SSH persona
 

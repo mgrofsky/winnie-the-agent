@@ -2023,21 +2023,36 @@
     };
   }
 
-  // The Signals filters of a route: a framework name, a technique id and a behaviour or
-  // indicator id, each kept only when it has the server's form.
+  // The filter values the bar sets, every one cleared by "Clear all".
+  const SIGNAL_KINDS = ["behaviour", "indicator", "feed", "rule"];
+  const BAR_PARAMS = ["identity", "net", "framework", "technique", ...SIGNAL_KINDS, "signal"];
+
+  // The filter bar's values of a route: a framework name, a technique id, one behaviour,
+  // indicator, feed and rule id, an id of any of those kinds (`signal`, from older links),
+  // an identity class and a network class, each kept only when it has the server's form.
   function signalFilters(params) {
     const framework = (params.get("framework") || "").trim();
     const technique = (params.get("technique") || "").trim().toUpperCase();
-    const signal = (params.get("signal") || "").trim();
     const identity = (params.get("identity") || "").trim();
     const net = (params.get("net") || "").trim();
-    return {
+    const out = {
       framework: FRAMEWORK_RE.test(framework) ? framework : "",
       technique: TECHNIQUE_RE.test(technique) ? technique : "",
-      signal: SIGNAL_RE.test(signal) ? signal : "",
       identity: IDENTITY_CLASSES.includes(identity) ? identity : "",
       net: NETCLASS_KEYS.includes(net) ? net : "",
     };
+    for (const key of [...SIGNAL_KINDS, "signal"]) {
+      const v = (params.get(key) || "").trim();
+      out[key] = SIGNAL_RE.test(v) ? v : "";
+    }
+    return out;
+  }
+
+  // The filter group of each signal type the server sends; a trap signal is a behaviour and
+  // a type this page does not know is listed with the indicators.
+  function signalKind(type) {
+    return type === "behaviour" || type === "trap" ? "behaviour"
+      : type === "feed" ? "feed" : type === "rule" ? "rule" : "indicator";
   }
 
   // A record's (or a source's latest record's) "what this is" label, as text, from the
@@ -2074,11 +2089,12 @@
   // that click set, the panel to open again and the control to focus.
   let barReturn = null;
 
-  // The filter bar's options from the list answer's facets, in three groups: "What this
-  // is" holds the identity classes, "Network" the network classes, and "Signals" the
-  // frameworks, techniques, behaviours and indicators, each under its kind. An option sets
-  // its filter in the route hash (one value per kind); its count is the number of records
-  // it selects.
+  // The filter bar's options from the list answer's facets, one group per kind: "What this
+  // is" (identity classes), "Network" (network classes), Frameworks, Techniques, Behaviours
+  // (with the trap signals), Indicators, Feeds (with malware families) and Rules (with the
+  // ATT&CK techniques rules name). An option sets its group's filter in the route hash, so
+  // one option of each group can be on together; its count is the number of records it
+  // selects.
   function drawSignals(bar, facets, f, ui) {
     const fx = obj(facets);
     const make = () => {
@@ -2105,32 +2121,53 @@
       }
     }
     if (f.net) nets.add("net", f.net, netName(f.net), 0, "chip-net", "");
-    const sig = make();
+    const fws = make();
     for (const x of arr(fx.frameworks).map(obj)) {
-      if (FRAMEWORK_RE.test(str(x.name))) sig.add("framework", x.name, x.name, x.records, "chip-fw", "Frameworks");
-    }
-    for (const x of arr(fx.techniques).map(obj)) {
-      if (TECHNIQUE_RE.test(str(x.id))) sig.add("technique", x.id, x.id + " " + str(x.name), x.records, "", "Techniques");
-    }
-    const signals = arr(fx.signals).map(obj).filter((x) => SIGNAL_RE.test(str(x.id)));
-    // Behaviours, then indicators, then feed matches, then rule matches and the ATT&CK
-    // techniques those rules name; a type this page does not know is listed with the
-    // indicators.
-    const group = (s) => (s.type === "behaviour" ? 0 : s.type === "feed" ? 2 : s.type === "rule" ? 3 : 1);
-    for (const [g, kind] of [[0, "Behaviours"], [1, "Indicators"], [2, "Feeds"], [3, "Rules"]]) {
-      for (const x of signals.filter((s) => group(s) === g)) {
-        sig.add("signal", x.id, str(x.label) || x.id, x.records, "", kind);
-      }
+      if (FRAMEWORK_RE.test(str(x.name))) fws.add("framework", x.name, x.name, x.records, "chip-fw", "");
     }
     // An active filter keeps its option even when nothing matches it now.
-    if (f.framework) sig.add("framework", f.framework, f.framework, 0, "chip-fw", "Frameworks");
-    if (f.technique) sig.add("technique", f.technique, f.technique, 0, "", "Techniques");
-    if (f.signal) sig.add("signal", f.signal, f.signal, 0, "", f.signal.startsWith("feed.") || f.signal.startsWith("malware.") ? "Feeds"
-      : f.signal.startsWith("rule.") || f.signal.startsWith("attack.") ? "Rules" : "Behaviours and indicators");
+    if (f.framework) fws.add("framework", f.framework, f.framework, 0, "chip-fw", "");
+    const techs = make();
+    for (const x of arr(fx.techniques).map(obj)) {
+      if (TECHNIQUE_RE.test(str(x.id))) techs.add("technique", x.id, (x.id + " " + str(x.name)).trim(), x.records, "", "");
+    }
+    if (f.technique) techs.add("technique", f.technique, f.technique, 0, "", "");
+    // Each signal kind's options, under a sub-heading when the group holds two: trap signals
+    // after the behaviours, malware families after the feeds, and the ATT&CK techniques
+    // rules name after the rules.
+    const sub = (kind, id, type) => kind === "behaviour" ? (type === "trap" ? "Trap signals" : "Behaviour matches")
+      : kind === "feed" ? (id.startsWith("malware.") ? "Malware families" : "Feed matches")
+        : kind === "rule" ? (id.startsWith("attack.") ? "ATT&CK techniques" : "Rule matches") : "";
+    const order = ["Behaviour matches", "Trap signals", "Feed matches", "Malware families", "Rule matches",
+      "ATT&CK techniques", ""];
+    const signals = arr(fx.signals).map(obj).filter((x) => SIGNAL_RE.test(str(x.id)))
+      .map((x) => ({ id: str(x.id), label: str(x.label) || str(x.id), records: x.records, kind: signalKind(x.type),
+        sub: sub(signalKind(x.type), str(x.id), x.type) }))
+      .sort((a, b) => order.indexOf(a.sub) - order.indexOf(b.sub));
+    const kinds = Object.fromEntries(SIGNAL_KINDS.map((k) => [k, make()]));
+    // A `signal` filter from an older link shows as its entry's option (removing it clears
+    // `signal`), in the group of the first kind that lists it, or by its prefix.
+    const legacy = f.signal ? signals.find((x) => x.id === f.signal) : null;
+    for (const x of signals) {
+      if (x === legacy) kinds[x.kind].add("signal", x.id, x.label, x.records, "", x.sub);
+      else kinds[x.kind].add(x.kind, x.id, x.label, x.records, "", x.sub);
+    }
+    for (const k of SIGNAL_KINDS) {
+      if (f[k]) kinds[k].add(k, f[k], f[k], 0, "", sub(k, f[k], ""));
+    }
+    if (f.signal && !legacy) {
+      const k = /^(feed|malware)\./.test(f.signal) ? "feed" : /^(rule|attack)\./.test(f.signal) ? "rule" : "indicator";
+      kinds[k].add("signal", f.signal, f.signal, 0, "", sub(k, f.signal, ""));
+    }
     drawFilterBar(bar, [
       { key: "identity", name: "What this is", opts: ids.opts },
       { key: "net", name: "Network", opts: nets.opts },
-      { key: "signals", name: "Signals", opts: sig.opts },
+      { key: "framework", name: "Frameworks", opts: fws.opts },
+      { key: "technique", name: "Techniques", opts: techs.opts },
+      { key: "behaviour", name: "Behaviours", opts: kinds.behaviour.opts },
+      { key: "indicator", name: "Indicators", opts: kinds.indicator.opts },
+      { key: "feed", name: "Feeds", opts: kinds.feed.opts },
+      { key: "rule", name: "Rules", opts: kinds.rule.opts },
     ], f, ui);
   }
 
@@ -2173,7 +2210,7 @@
       return b;
     });
     if (selected.length) {
-      chips.push(button("Clear all", () => go({ identity: "", net: "", framework: "", technique: "", signal: "" },
+      chips.push(button("Clear all", () => go(Object.fromEntries(BAR_PARAMS.map((p) => [p, ""])),
         { focus: "group:" + shown[0].key }), "btn-small btn-link"));
     }
     setKids(bar, shown.map((g) => filterGroup(g, ui, go)), chips);
@@ -2190,7 +2227,8 @@
   }
 
   // One group of the filter bar: its button, with the number selected, and its panel. The
-  // panel lists the options most records first (under their kind for Signals); past
+  // panel lists the options most records first (under a sub-heading each when the group
+  // holds two kinds, such as behaviours and trap signals); past
   // FILTER_NARROW_AT options it starts with a box that narrows the list as you type.
   function filterGroup(g, ui, go) {
     const count = g.opts.filter((o) => o.on).length;
@@ -2214,7 +2252,9 @@
     const sections = kinds.map((k) => {
       const items = k.opts.slice().sort((a, b) => b.count - a.count).map((o) => {
         const ref = "opt:" + o.param + ":" + o.value;
-        const b = button("", () => go({ [o.param]: o.on ? "" : o.value }, { open: g.key, focus: ref,
+        // Choosing an option replaces an older link's `signal` filter shown in the same group.
+        const replaces = o.param !== "signal" && g.opts.some((x) => x.param === "signal" && x.on) ? { signal: "" } : {};
+        const b = button("", () => go(Object.assign({ [o.param]: o.on ? "" : o.value }, replaces), { open: g.key, focus: ref,
           narrow: entry.box ? entry.box.value : "" }), ("filterbar-option " + o.cls).trim());
         b.append(el("span", { cls: "filterbar-check", attrs: { "aria-hidden": "true" } }),
           el("span", { cls: "filterbar-label", text: o.label }),
@@ -2224,7 +2264,7 @@
         rows.push({ node: b, text: o.label.toLowerCase() });
         return b;
       });
-      if (!k.name) return el("div", "filterbar-section", items);
+      if (!k.name || kinds.length < 2) return el("div", "filterbar-section", items);
       return el("div", { cls: "filterbar-section", attrs: { role: "group", "aria-label": k.name } },
         el("div", { cls: "filterbar-kind", attrs: { "aria-hidden": "true" }, text: k.name }), items);
     });
@@ -2291,7 +2331,7 @@
     const f = recordFilters(route.params);
     const page = pageParam(route.params, "page");
     const active = Boolean(f.kind || f.protocol || f.judgement || f.honeytoken || f.src || f.country || f.q ||
-      f.framework || f.technique || f.signal || f.identity || f.net);
+      BAR_PARAMS.some((p) => f[p]));
 
     const select = (name, label, options) => {
       const s = el("select", { attrs: { name: name } },
@@ -2336,8 +2376,7 @@
       }
       next.protocol = next.protocol.toLowerCase();
       next.country = next.country.toUpperCase();
-      Object.assign(next, { framework: f.framework, technique: f.technique, signal: f.signal,
-        identity: f.identity, net: f.net });
+      for (const p of BAR_PARAMS) next[p] = f[p];
       if (next.country && !COUNTRY_RE.test(next.country)) {
         countryInput.setCustomValidity("Two letters, the country's ISO code (DE, US, ...).");
         form.reportValidity();
@@ -5927,7 +5966,7 @@
     const add = section("Add a custom feed");
     main.append(pageHead("Threat feeds"),
       intro("Lists of known-bad addresses and file hashes this sensor fetches on a schedule and checks " +
-        "sources and captured files against. A match shows on the record and in the Signals filter; it " +
+        "sources and captured files against. A match shows on the record and in the Records Feeds filter; it " +
         "changes no judgement and no blocklist. Rule sources (Sigma, YARA, STIX) bring rule files " +
         "instead of a list; they are stored on the sensor and only their counts are shown here."), noticeBox);
     if (!actions) {

@@ -252,6 +252,25 @@ Service-specific keys:
   are served only when they can hold the scenario's honeytokens or the source's planted
   pair; everything else is the server's own 404 (or 403 for `/server-status` and
   `/cgi-bin/` behind an Apache `server_header`).
+- **Environment files**: the HTTP trap serves `.env` and its variants `.env.production`,
+  `.env.prod`, `.env.local`, `.env.development`, `.env.dev`, `.env.staging`, `.env.backup`,
+  `.env.bak`, `.env.old`, `.env.save` and `.env.example` at the root and under `/admin/`,
+  `/api/`, `/app/`, `/backend/`, `/config/` and `/laravel/`, also inside `api_prefix`. A
+  request path is compared exactly with this list; a page, route or asset the scenario
+  defines at the same path answers first. Each file holds
+  the scenario's honeytokens of the kinds `db_password`, `generic_password`,
+  `sip_trunk_password`, `api_key` and `bearer_token` as `NAME=value` lines, then the
+  source's planted key pair or the first `aws_access_key` token, after a head built from
+  the scenario's host and domain: `APP_ENV` and `APP_URL`, plus `APP_DEBUG` for the named
+  environments (`production` and `prod`: production, debug off, the scenario's own host;
+  `staging`: `https://staging.<domain>`; `development` and `dev`: debug on,
+  `https://dev.<domain>`; `local`: debug on, `http://localhost:8000`). `.env`, `.env.backup`,
+  `.env.bak`, `.env.old` and `.env.save` are the same file. `.env.example` has the same keys
+  with the value `change-me` and no honeytoken. Every file except `.env.example` ends with
+  the operator's lines from `[listeners] http_env_lines`, when set. A file is served only
+  when the scenario or the source has a token to plant; otherwise the path is the server's
+  404. A fetch logs `canned = "file"`, `lure` (the path) and `lure_tokens` (the token names
+  planted), and the variants count as the `env file` kind of the `secret_files` rule.
 - **`http` web deception** (all optional): `[[...assets]]`, `openapi_aliases`,
   `openapi_advertises`, `openapi_lure`, and on a route `lure`, `hidden` and `flow`.
   - An asset has `path`, `kind` (`bundle`, `source_map`, `runtime_config`, `static`),

@@ -59,7 +59,9 @@ def test_shipped_rule():
         "kubeconfig", "git credentials", "postgresql password file", "mysql client config",
         "wordpress config", "iis web.config", "asp.net appsettings"]
     files = [f for k in r.kinds for f in k.files]
-    assert files == ["/etc/shadow", ".env", "id_rsa", "id_ecdsa", "id_ed25519",
+    assert files == ["/etc/shadow", ".env", ".env.production", ".env.prod", ".env.local",
+                     ".env.development", ".env.dev", ".env.staging", ".env.backup", ".env.bak",
+                     ".env.old", ".env.save", ".env.example", "id_rsa", "id_ecdsa", "id_ed25519",
                      ".aws/credentials", ".azure/", ".kube/config", ".git-credentials",
                      ".pgpass", ".my.cnf", "wp-config.php", "web.config", "appsettings.json"]
     assert r.sources == ["https://www.microsoft.com/en-us/security/blog/2026/11/25/"
@@ -180,6 +182,20 @@ def test_five_kinds_over_http_match_and_three_do_not():
     assert (b.kind, b.count, b.first_seq, b.last_seq) == ("secret_files", 5, 0, 4)
     assert [b for b in SHIPPED.evaluate([req(i, p) for i, p in enumerate(FIVE[:4])])
             if b.id == RULE_ID] == []
+
+
+def test_every_env_lure_path_of_the_http_trap_is_the_env_file_kind():
+    from listeners.http import ENV_PATHS
+
+    assert {shipped_rule().kind_of(p) for p in ENV_PATHS} == {"env file"}
+    assert shipped_rule().kind_of("/.env.production.zip") is None
+    # Variants are one kind: five of them and nothing else never reach five kinds.
+    variants = ["/.env", "/.env.production", "/app/.env.local", "/.env.bak", "/.env.example"]
+    assert [b for b in SHIPPED.evaluate([req(i, p) for i, p in enumerate(variants)])
+            if b.id == RULE_ID] == []
+    swapped = ["/.env.production"] + FIVE[1:]
+    assert [b.count for b in SHIPPED.evaluate([req(i, p) for i, p in enumerate(swapped)])
+            if b.id == RULE_ID] == [5]
 
 
 def test_a_path_in_a_query_value_and_an_encoded_path_count():

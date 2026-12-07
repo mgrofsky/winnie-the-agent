@@ -38,6 +38,7 @@ from agents.llm import LLMOutputError
 from agents.source_state import MAX_TARPIT_MS, SourceEntry, SourceStateView, \
     legacy_source_token, source_token, source_token_name
 from scenarios.tokens import TokenIndex
+from listeners.envfile import read_env_lines
 from listeners.events import MAX_DATA_KEYS, MAX_VALUE_CHARS, EventWriter, clean, new_task_name
 from scenarios.schema import LoginPolicy
 
@@ -363,6 +364,8 @@ class ServiceSettings:
     accounts: list[tuple[str, str]] = field(default_factory=list)
     auth_method: Optional[str] = None   # e.g. postgres: "md5" | "cleartext" ([listeners] <svc>_auth)
     flavor: Optional[str] = None        # llm: "ollama" | "vllm" | "litellm" ([listeners] llm_flavor)
+    # http: operator KEY=value lines ([listeners] http_env_lines), never shown in a repr
+    env_lines: tuple[str, ...] = field(default=(), repr=False)
 
 
 class ListenerContext:
@@ -976,8 +979,10 @@ def parse_port_range(value: str) -> Optional[tuple[int, int]]:
     return lo, hi
 
 
-def resolve_settings(config: ConfigParser, scenario=None) -> dict[str, ServiceSettings]:
-    """Scenario defaults, overridden per service by [listeners] <svc>_enabled/_port/_accept."""
+def resolve_settings(config: ConfigParser, scenario=None,
+                     read_files: bool = True) -> dict[str, ServiceSettings]:
+    """Scenario defaults, overridden per service by [listeners] <svc>_enabled/_port/_accept.
+    ``read_files`` false leaves out the files settings name (``http_env_lines``)."""
     section = config["listeners"] if "listeners" in config else {}
     out: dict[str, ServiceSettings] = {}
     for name in SERVICES:
@@ -1003,6 +1008,10 @@ def resolve_settings(config: ConfigParser, scenario=None) -> dict[str, ServiceSe
                                    after_n_min=s.policy.after_n_min, after_n_max=s.policy.after_n_max)
         if name == "llm":
             _llm_settings(s, svc, section)
+        if name == "http" and read_files:
+            path = str(section.get("http_env_lines", "") or "").strip()
+            if path:
+                s.env_lines = read_env_lines(path)
         out[name] = s
     return out
 
