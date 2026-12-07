@@ -108,7 +108,8 @@ def all_requests(tree):
         (f"/api/activity/session/{sa}", {}), ("/api/activity/session/redis-0001", {}),
         ("/api/activity/session/../x", {}),
         (f"/api/records/{sa}/replies", {}), (f"/api/records/{tree.ids['ftp']}/replies", {}),
-        ("/api/feeds", {}),
+        ("/api/feeds", {}), ("/api/settings", {}), ("/api/settings", {"x": "<b>"}),
+        ("/api/settings/x", {}),
         ("/api/nothing", {}), ("/api/", {}), ("/elsewhere", {}),
     ]
 

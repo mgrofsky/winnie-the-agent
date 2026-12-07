@@ -18,6 +18,7 @@ never printed.
 from __future__ import annotations
 
 import argparse
+import configparser
 import datetime
 import io
 import json
@@ -42,6 +43,7 @@ from agents.addresses import public_for_tests  # noqa: E402
 from agents.behaviours import load_rules  # noqa: E402
 from agents.feeds import FeedsSettings  # noqa: E402
 from agents.indicators import load_indicators  # noqa: E402
+from agents.ui import settingsscreen  # noqa: E402
 from agents.ui.api import Api  # noqa: E402
 from agents.ui.server import UiServer, UiSettings, build_server  # noqa: E402
 
@@ -143,6 +145,44 @@ def lab_feed_settings(tree: Tree, enabled: bool = True) -> FeedsSettings:
                          operator_file=tree.state / "feeds.toml", enabled=enabled)
 
 
+# The lab's config.ini for the Settings screen: synthetic values, one of each kind of key.
+LAB_SECRET = "lab-secret-value-never-shown"
+LAB_CONFIG = f"""\
+[DEFAULT]
+note = lab default
+
+[honeypot]
+sensor_name = lab-sensor
+log_file = /data/lab.log
+
+[ui]
+port = 8480
+actions = true
+
+[user_accounts]
+root = {LAB_SECRET}
+
+[feeds]
+enabled = true
+catalog = /app/detections/feeds/catalog.toml
+
+[connector.webhook]
+enabled = false
+url = https://hooks.example.com/{LAB_SECRET}
+
+[known_sources]
+scanner = 192.0.2.10, 198.51.100.0/28
+"""
+
+
+def lab_configuration(text: str = LAB_CONFIG) -> dict:
+    """The Settings screen's Configuration part for ``text``, as the console builds it."""
+    cp = configparser.ConfigParser()
+    cp.read_string(text)
+    state, problem = settingsscreen.file_state(cp, None)
+    return settingsscreen.configuration(settingsscreen.from_running(cp), state, problem)
+
+
 def lab_shipped_rules() -> tuple:
     """The rules that ship in the package, for the Rules screen (the tree has none)."""
     return load_indicators(), load_rules(), {"indicators": True, "behaviours": True}
@@ -188,6 +228,7 @@ def start(root: Path | str, port: int = 0, token: str = "",
                   sensor="fixture", map_home=(40.7, -74.0), map_label="Lab sensor",
                   feed_settings=feeds, feed_transport=transport, feed_resolver=lab_resolver,
                   rules_on=True, shipped_rules=lab_shipped_rules,
+                  actions=actions, configuration=lab_configuration(),
                   **({"known_sources": known_sources} if known_sources is not None else {}))
         server = build_server(UiSettings(bind="127.0.0.1", port=port, token=token,
                                          actions=actions, operator=OPERATOR), api)

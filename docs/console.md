@@ -39,7 +39,47 @@ On a remote host, reach it with `ssh -L 8480:127.0.0.1:8480 <host>`. Sign-in, ac
 | `8` | Map | [operations.md](operations.md#map) |
 | `9` | Feeds: threat feeds and rule sources, with the "Show rule titles" switch | [operations.md](operations.md#the-feeds-screen) |
 | `0` | Rules: the shipped rules, a switch for each, "Also covered by", and turning off what a rule source covers | [operations.md](operations.md#rules) |
+| none | Settings: `config.ini` as the console read it | [Settings](#settings) |
 
 The routes behind the Queue screen's bulk decision (`POST /api/queue/bulk`) and the Rules
 screen, and their audit records, are in [operations.md](operations.md#turning-actions-on)
 and [operations.md](operations.md#rules).
+
+## Settings
+
+Settings sits in the System group of the navigation. Its Configuration part lists every
+section and key of `config.ini` as the console read it when it started, grouped by section,
+with the documentation page for each section that has one.
+
+- A value is shown for keys that hold no secret, path or address, such as ports, limits and
+  switches. Every other key shows "set" or "not set". What is never shown is in
+  [security-model.md](security-model.md#settings-screen).
+- A key written under `[DEFAULT]` is listed once, under `[DEFAULT]`. Values are shown as
+  written, with no `%(name)s` interpolation.
+- `[known_sources]` is listed by entry name with the number of addresses and ranges in each,
+  as `python -m agents known` prints them. A malformed section is named with its reason.
+- A file that cannot be read, or a section the console could not use, is named with the
+  reason; the console then runs on the defaults for it.
+
+Settings are changed in `config.ini`. The SSH trap, the listeners, the match loop and the
+console read it when they start, so a change to their sections takes effect after a restart
+of that process. The scheduled agents run reads it again at each run. GET `/api/settings`
+serves the part to a signed-in session; the console has no route that writes `config.ini`.
+
+## Feeds: adding a feed
+
+The Feeds screen's "Add a custom feed" form adds address and hash lists, and Sigma, YARA and
+STIX rules as rule sources (kind `sigma`, `yara` or `stix`). When the form cannot be used, a
+notice above it names every reason and what turns it on:
+
+| Reason | What turns it on |
+|---|---|
+| The console runs read-only | Restart it with actions on: `--actions`, or `docker-compose.ui-actions.yml` under compose. |
+| Threat feeds are off | `enabled = true` under `[feeds]` in `config.ini`, then a console restart. |
+| `[feeds]` cannot be read | Fix the key the notice names, then restart the console. |
+| The catalog file is missing | Remove `[feeds] catalog` to use the catalog that ships with Winnie, or point it at that file, then restart the console. |
+| The catalog or `feeds.toml` is refused | Fix the file the notice names by hand. |
+
+The default catalog is `feeds/catalog.toml` under `--detections-dir` when that file exists,
+and otherwise the one that ships with Winnie (`/app/detections/feeds/catalog.toml` in the
+image).

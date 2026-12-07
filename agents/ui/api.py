@@ -46,6 +46,9 @@ Everything returned here was typed by attackers or derived from it. The rules:
   operator file through ``agents.feeds``' own checks, with an audit record in
   ``reports/response``; ``POST /api/feeds/test`` downloads and parses one feed without
   saving, one at a time and a few a minute. Keys are named, never sent or shown.
+  ``add_form`` says whether the add form can be used and every reason it cannot.
+- Settings (``agents.ui.settingsscreen``): ``GET /api/settings`` lists ``config.ini`` as the
+  console read it at start, with a value only for the pairs on its allowlist.
 - Sightings (``agents.sightings``) are display only. The file is parsed strictly, the last
   good copy stays on show when a new one is refused, and only sightings of listed
   addresses are served.
@@ -126,6 +129,7 @@ from agents.triage import (
 from agents.tuner import history as tuner_history
 from agents.ui import activity, logindex, rollup
 from agents.ui.activity import EventIndex
+from agents.ui import settingsscreen
 from agents.ui.feedscreen import FeedsScreen
 from agents.ui.rulescreen import RulesScreen
 from agents.ui.logindex import DEFAULT_MAX_SESSIONS, RangeTooLarge, SessionIndex
@@ -1148,6 +1152,13 @@ class Api:
     # events and sources are left out of every list and total unless a request asks for
     # them (``known=1``), and then carry the entry name.
     known_sources: Optional[object] = None
+    # Whether the console runs with actions on (``[ui] actions`` or ``--actions``): the Feeds
+    # screen names it when the add form cannot be used.
+    actions: bool = False
+    # The Settings screen's Configuration part (``agents.ui.settingsscreen.configuration``),
+    # built once at start from ``config.ini`` as the console read it; None when the console
+    # was given none.
+    configuration: Optional[dict] = None
 
     def __post_init__(self) -> None:
         self._sightings = SightingsReader(self.sightings.file(self.paths.state), self.sightings)
@@ -1179,7 +1190,8 @@ class Api:
         self._feeds = FeedsScreen(self.feed_settings, reports=p.reports, by=self._by,
                                   now=self.now, clock=self.clock,
                                   transport=self.feed_transport, resolver=self.feed_resolver,
-                                  settings_error=self.feed_settings_error)
+                                  settings_error=self.feed_settings_error,
+                                  actions=self.actions)
         self._rules = RulesScreen(state=p.state, reports=p.reports, records=self._dated_records,
                                   shipped=self.shipped_rules or self._shipped_rules,
                                   by=self._by, now=self.now, clock=self.clock,
@@ -1211,6 +1223,7 @@ class Api:
             (re.compile(r"feeds"), self.feeds_view),
             (re.compile(r"rules"), self.rules_view),
             (re.compile(r"rules/covered"), self.rules_covered),
+            (re.compile(r"settings"), self.settings_view),
         ]
 
     # -- Routes protocol --
@@ -2782,6 +2795,13 @@ class Api:
             t["value"] = _mask(t["value"])
         return 200, self._known_info({"scenario": registry.get("scenario"),
                                       "tokens": paginate(tokens, query)}, query)
+
+    def settings_view(self, query: dict[str, str]) -> tuple[int, object]:
+        """``GET /api/settings``: the Settings screen (``agents.ui.settingsscreen``). Reads
+        only, from what the console read at start."""
+        return 200, {"configuration": self.configuration
+                     if self.configuration is not None
+                     else settingsscreen.configuration(None, "none")}
 
     def feeds_view(self, query: dict[str, str]) -> tuple[int, object]:
         """The Feeds screen: every catalog and custom feed, its setting and its state
