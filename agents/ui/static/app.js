@@ -131,6 +131,7 @@
     knownSave: "/api/settings/known/save",
     knownRemove: "/api/settings/known/remove",
     indicatorsSave: "/api/settings/indicators/save",
+    behavioursSave: "/api/settings/behaviours/save",
   };
 
   const JUDGEMENTS = ["BENIGN", "SUSPICIOUS", "MALICIOUS"];
@@ -2166,7 +2167,13 @@
     const make = () => {
       const opts = [];
       const add = (param, value, label, count, cls, kind) => {
-        if (opts.some((c) => c.param === param && c.value === value)) return;
+        // One id can be listed twice (a shipped rule and an operator rule of that id on
+        // different records); its one option filters on both, so it shows both counts.
+        const seen = opts.find((c) => c.param === param && c.value === value);
+        if (seen) {
+          seen.count += Number(count) || 0;
+          return;
+        }
         opts.push({ param, value, label: str(label).slice(0, 160), count: Number(count) || 0, cls, kind,
           on: f[param] === value });
       };
@@ -5861,8 +5868,8 @@
     // Outside the polled part, so a refresh never clears an open preview.
     const bulkBox = section("Turn off shipped rules a rule source covers");
     main.append(pageHead("Shipped rules"),
-      intro("The indicator and behaviour rules that ship with the sensor, and the indicators added in " +
-        "Settings (marked operator), with how many records matched each recently and which fetched rules " +
+      intro("The indicator and behaviour rules that ship with the sensor, and the indicators and behaviour " +
+        "rules added in Settings (marked operator), with how many records matched each recently and which fetched rules " +
         "fired on the same records. A switch turns a rule on or off for triage and the behaviours command; " +
         "the rule file stays in place."),
       noticeBox);
@@ -5943,7 +5950,8 @@
       { label: "On" }, { label: "Recent records", num: true }, { label: "Also covered by" }];
     const rows = items.map((r) => {
       const nameNode = el("strong", { text: str(r.name) || r.id, attrs: { id: ruleDomId(r, "name") } });
-      // An indicator from the operator's file (Settings, Indicators) is marked as such.
+      // A rule from one of the operator's files (Settings, Indicators or Behaviour rules) is
+      // marked as such.
       const cell = el("div", "stack", el("div", null, nameNode, " ", el("span", { cls: "muted mono", text: r.id }),
         r.origin === "operator" ? el("span", { cls: "tag tag-operator", text: "operator" }) : null),
         str(r.inactive) ? el("span", { cls: "faint", text: "Waiting for its data file: " + str(r.inactive) }) : null);
@@ -6624,16 +6632,23 @@
     const knownStatus = el("div", { attrs: { "aria-live": "polite" } });
     const knownForm = el("div", "known-form-slot");
     known.body.append(knownList, knownStatus, knownForm);
-    const inds = section("Indicators");
-    const indInfo = el("div", "indicator-info");
-    const indForm = el("div", "indicator-form-slot");
-    inds.body.append(indInfo, indForm);
+    // The operator's indicator and behaviour rule files, one part each.
+    const files = Object.values(OPERATOR_FILES).map((spec) => {
+      const part = section(spec.section);
+      const info = el("div", spec.css + "-info");
+      const formSlot = el("div", spec.css + "-form-slot");
+      part.body.append(info, formSlot);
+      const fctx = { area: null, loaded: null };
+      const draw = (data) => drawOperatorFile(spec, obj(obj(data)[spec.key]), fctx, formSlot);
+      fctx.reload = () => fill(info, () => apiGet(API.settings), draw, true);
+      return { part, info, draw };
+    });
     const config = section("Configuration");
-    parts.append(known.node, inds.node, config.node);
+    parts.append(known.node, ...files.map((f) => f.part.node), config.node);
     main.append(pageHead("Settings"),
       intro("How this sensor is set up. Known sources lists the addresses Winnie leaves out of judging, " +
-        "responding and sharing; entries added here can be edited here. Indicators holds the operator's own " +
-        "indicators beside the shipped ones. Configuration lists config.ini as " +
+        "responding and sharing; entries added here can be edited here. Indicators and Behaviour rules hold " +
+        "the operator's own indicators and behaviour rules beside the shipped ones. Configuration lists config.ini as " +
         "this console read it when it started; a value is shown only for keys that hold no secret, path or address."),
       el("p", { cls: "readonly-line", text: "Configuration is changed in config.ini, not here. The SSH " +
         "trap, the listeners, the match loop and this console read it when they start, so a change to " +
@@ -6643,77 +6658,105 @@
     ctx.say = (level, ...kids) => knownStatus.replaceChildren(notice(level, ...kids));
     ctx.reload = () => fill(knownList, () => apiGet(API.settings),
       (data) => drawKnownSources(obj(obj(data).known_sources), ctx, knownForm), true);
-    const ictx = { area: null, loaded: null };
-    ictx.reload = () => fill(indInfo, () => apiGet(API.settings),
-      (data) => drawIndicators(obj(obj(data).indicators), ictx, indForm), true);
     return {
       refresh: (kind) => {
         // Configuration is what the console read at start and changes only with a restart;
-        // the known sources and the indicators follow their files, except while an entry is
-        // being edited or a confirmation is open. Text typed in the indicator file is kept.
+        // the known sources and the operator files follow their files, except while an entry
+        // is being edited or a confirmation is open. Text typed in an operator file is kept.
         if (kind === "poll") {
           if (knownList.querySelector("form") || state.confirm) return Promise.resolve(true);
           const load = apiGet(API.settings);
           return Promise.all([
             fill(knownList, () => load, (data) => drawKnownSources(obj(obj(data).known_sources), ctx, knownForm), true),
-            fill(indInfo, () => load, (data) => drawIndicators(obj(obj(data).indicators), ictx, indForm), true),
+            ...files.map((f) => fill(f.info, () => load, f.draw, true)),
           ]).then((done) => done.every(Boolean));
         }
         const load = apiGet(API.settings);
         return Promise.all([
           fill(knownList, () => load, (data) => drawKnownSources(obj(obj(data).known_sources), ctx, knownForm),
             kind !== "initial"),
-          fill(indInfo, () => load, (data) => drawIndicators(obj(obj(data).indicators), ictx, indForm),
-            kind !== "initial"),
+          ...files.map((f) => fill(f.info, () => load, f.draw, kind !== "initial")),
           fill(config.body, () => load, (data) => drawConfiguration(obj(obj(data).configuration)),
             kind !== "initial")]).then((done) => done.every(Boolean));
       },
     };
   }
 
-  // ---- settings: indicators -----------------------------------------------------------------
+  // ---- settings: the operator's indicator and behaviour rule files ---------------------------
 
-  const INDICATOR_CONFIRM_TEXT = "New records are labelled by these indicators from the next triage run; " +
-    "existing records keep their matches. A research class indicator can label a quiet source " +
-    "\"Research scanner\" in the actor assessment. A playbook that uses indicator_confidence_at_least " +
-    "can be triggered by them. An entry's framework or tool name joins it to the family of that name in " +
-    "the chain and client-mix rules.";
-  const INDICATOR_EFFECT = "A change takes effect at the next pipeline run, for the records it writes; " +
+  const OPERATOR_FILE_EFFECT = "A change takes effect at the next pipeline run, for the records it writes; " +
     "existing records keep their matches.";
-  const INDICATOR_FILE_NOTE = {
-    refused: "The operator indicator file is refused as it is on disk, so none of its indicators are used; " +
-      "the shipped ones are. Saving replaces it.",
-    unreadable: "The operator indicator file cannot be read (a link, not a regular file, or a read error), " +
-      "so none of its indicators are used; the shipped ones are. Saving is refused until it is fixed by hand.",
+  // Each operator file the Settings screen edits: its part of GET /api/settings, its save
+  // route, and its words.
+  const OPERATOR_FILES = {
+    indicators: {
+      key: "indicators", save: API.indicatorsSave, section: "Indicators", css: "indicator",
+      fileName: "indicators.toml", table: "[[indicators]] entries", entries: "entries", maxEntries: 200,
+      readme: "Operator indicators", shipped: ["shipped indicator", "shipped indicators"],
+      operator: ["operator indicator", "operator indicators"], label: "Operator indicators",
+      what: "indicator file", them: "indicators", leftOut: "Entries left out of the file:",
+      confirm: "New records are labelled by these indicators from the next triage run; " +
+        "existing records keep their matches. A research class indicator can label a quiet source " +
+        "\"Research scanner\" in the actor assessment. A playbook that uses indicator_confidence_at_least " +
+        "can be triggered by them. An entry's framework or tool name joins it to the family of that name in " +
+        "the chain and client-mix rules.",
+    },
+    behaviours: {
+      key: "behaviours", save: API.behavioursSave, section: "Behaviour rules", css: "behaviour",
+      fileName: "behaviours.toml", table: "[[rules]] rules", entries: "rules", maxEntries: 50,
+      readme: "Operator behaviour rules", shipped: ["shipped rule", "shipped rules"],
+      operator: ["operator rule", "operator rules"], label: "Operator behaviour rules",
+      what: "behaviour rule file", them: "behaviour rules", leftOut: "Rules left out of the file:",
+      confirm: "New records are matched by these rules from the next pipeline run; existing records keep " +
+        "their matches. A rule of a narrative kind (discovery_then_use, adaptive_retries, object_enumeration, " +
+        "recovery_probing, marker_reuse) can ask the analyst model about a campaign it matches, within the " +
+        "existing call caps. A playbook that names the rule in behaviours_any is triggered by it.",
+    },
   };
 
+  function operatorFileNote(spec, status) {
+    if (status === "refused") {
+      return "The operator " + spec.what + " is refused as it is on disk, so none of its " + spec.them +
+        " are used; the shipped ones are. Saving replaces it.";
+    }
+    if (status === "unreadable") {
+      return "The operator " + spec.what + " cannot be read (a link, not a regular file, or a read error), " +
+        "so none of its " + spec.them + " are used; the shipped ones are. Saving is refused until it is fixed by hand.";
+    }
+    return null;
+  }
+
   // A list of problems, each drawn as text.
-  function problemList(problems) {
+  function problemList(problems, css) {
     const items = arr(problems).map(str).filter(Boolean).slice(0, 60);
     if (!items.length) return null;
-    return el("ul", "indicator-problems", ...items.map((p) => el("li", { cls: "wrap", text: p })));
+    return el("ul", "opfile-problems " + (css || "indicator") + "-problems",
+      ...items.map((p) => el("li", { cls: "wrap", text: p })));
   }
 
   // The counts, the file's state and its problems, redrawn on each refresh; the text area is
   // drawn once, beside them, so typing survives a refresh.
-  function drawIndicators(p, ctx, formSlot) {
+  function drawOperatorFile(spec, p, ctx, formSlot) {
     const out = [];
     const shipped = Number.isSafeInteger(p.shipped) ? p.shipped : 0;
     const operator = Number.isSafeInteger(p.operator) ? p.operator : 0;
-    out.push(el("p", { cls: "indicator-counts", text: p.enabled === false
-      ? "[indicators] is off in config.ini: neither the " + plural(shipped, "shipped indicator", "shipped indicators") +
+    out.push(el("p", { cls: spec.css + "-counts", text: p.enabled === false
+      ? "[" + spec.key + "] is off in config.ini: neither the " + plural(shipped, ...spec.shipped) +
         " nor the operator's are used."
-      : "Loaded: " + plural(shipped, "shipped indicator", "shipped indicators") + " and " +
-        plural(operator, "operator indicator", "operator indicators") + "." }));
-    out.push(el("p", { cls: "muted known-effect", text: INDICATOR_EFFECT }));
+      : "Loaded: " + plural(shipped, ...spec.shipped) + " and " + plural(operator, ...spec.operator) + "." }));
+    out.push(el("p", { cls: "muted known-effect", text: OPERATOR_FILE_EFFECT }));
     out.push(el("p", { cls: "muted" }, "Entries use the format of the shipped files, described in ",
-      el("span", { cls: "mono", text: "detections/README.md" }), " (Operator indicators). Shipped files are never changed here."));
-    const note = lookup(INDICATOR_FILE_NOTE, p.file, null);
+      el("span", { cls: "mono", text: "detections/README.md" }), " (" + spec.readme + "). Shipped files are never changed here."));
+    const note = operatorFileNote(spec, p.file);
     if (note) {
       out.push(notice("bad", note, p.file === "unreadable" && str(p.reason) ? " (" + str(p.reason) + ")" : null,
-        problemList(p.problems)));
+        problemList(p.problems, spec.css)));
     } else if (arr(p.problems).length) {
-      out.push(notice("warn", "Entries left out of the file:", problemList(p.problems)));
+      out.push(notice("warn", spec.leftOut, problemList(p.problems, spec.css)));
+    }
+    if (str(p.over_cap)) {
+      out.push(notice("warn", "More than " + num(p.max_rules || 100) + " rules in all: ",
+        el("span", { cls: "wrap", text: str(p.over_cap) })));
     }
     if (p.cut === true) {
       out.push(notice("warn", "The file is larger than the console takes; only its start is shown."));
@@ -6721,11 +6764,11 @@
     const writable = p.writable === true;
     if (!writable) {
       out.push(el("p", { cls: "readonly-line", text: state.session.actions === true
-        ? "The operator indicator file cannot be changed from here until it can be read."
-        : "This console is read-only ([ui] actions is off): edit indicators.toml in the state folder by hand." }));
+        ? "The operator " + spec.what + " cannot be changed from here until it can be read."
+        : "This console is read-only ([ui] actions is off): edit " + spec.fileName + " in the state folder by hand." }));
     }
     if (!ctx.area) {
-      formSlot.replaceChildren(indicatorForm(ctx, p));
+      formSlot.replaceChildren(operatorFileForm(spec, ctx, p));
     }
     // The text area follows the file unless the operator has typed in it.
     const text = str(p.text);
@@ -6738,21 +6781,22 @@
     return out;
   }
 
-  function indicatorForm(ctx, p) {
+  function operatorFileForm(spec, ctx, p) {
     const limits = obj(p.limits);
-    const area = el("textarea", { attrs: { id: "indicator-text", name: "text", rows: "16", spellcheck: "false",
+    const areaId = spec.css + "-text";
+    const area = el("textarea", { attrs: { id: areaId, name: "text", rows: "16", spellcheck: "false",
       autocomplete: "off", wrap: "off" } });
     const status = el("div", { attrs: { "aria-live": "polite" } });
     const save = el("button", { cls: "btn btn-primary", attrs: { type: "submit" }, text: "Save" });
     const buttons = el("div", "confirm-buttons", save);
-    const example = el("details", "indicator-example",
+    const example = el("details", "opfile-example " + spec.css + "-example",
       el("summary", { text: "Example to start from" }),
       el("pre", { cls: "mono", text: str(p.example) }));
-    const form = el("form", { cls: "indicator-form", attrs: { "aria-label": "Operator indicators" } },
-      el("label", { attrs: { for: "indicator-text" }, text: "indicators.toml in the state folder" }),
-      el("span", { cls: "faint field-hint", text: "TOML [[indicators]] entries; up to " +
-        num(limits.entries || 200) + " entries and " + num(Math.round((limits.bytes || 262144) / 1024)) +
-        " KiB. An empty text removes the file." }),
+    const form = el("form", { cls: "opfile-form " + spec.css + "-form", attrs: { "aria-label": spec.label } },
+      el("label", { attrs: { for: areaId }, text: spec.fileName + " in the state folder" }),
+      el("span", { cls: "faint field-hint", text: "TOML " + spec.table + "; up to " +
+        num(limits.entries || spec.maxEntries) + " " + spec.entries + " and " +
+        num(Math.round((limits.bytes || 262144) / 1024)) + " KiB. An empty text removes the file." }),
       area, buttons, status, example);
     ctx.area = area;
     ctx.save = save;
@@ -6767,9 +6811,9 @@
           body.confirm_hash = confirmed.hash;
           body.file_sha256 = confirmed.file;
         }
-        const res = obj(await apiPost(API.indicatorsSave, body));
+        const res = obj(await apiPost(spec.save, body));
         status.replaceChildren(notice("ok", res.changed === false ? "No change: the file already holds this text."
-          : res.removed === true ? "Removed the operator indicator file." : "Saved the operator indicators."));
+          : res.removed === true ? "Removed the operator " + spec.what + "." : "Saved the operator " + spec.them + "."));
         ctx.loaded = null;
         await ctx.reload();
       } catch (err) {
@@ -6777,17 +6821,17 @@
         if (err.fileConfirmation) {
           const c = err.fileConfirmation;
           openConfirm(buttons, {
-            title: c.replaces ? "Replace the refused indicator file?" : "Save the operator indicators?",
-            rows: indicatorConfirmRows(c),
+            title: c.replaces ? "Replace the refused " + spec.what + "?" : "Save the operator " + spec.them + "?",
+            rows: operatorFileConfirmRows(c, spec.css),
             note: (confirmed !== null ? "The file changed since the last confirmation; these are the changes now. " : "") +
-              (c.replaces ? "The file on disk is refused; this text replaces it. " : "") + INDICATOR_CONFIRM_TEXT,
+              (c.replaces ? "The file on disk is refused; this text replaces it. " : "") + spec.confirm,
             confirmLabel: "Save",
             onConfirm: () => send(text, { hash: c.hash, file: c.file }),
           });
           return;
         }
-        status.replaceChildren(notice("bad", "The indicators were not saved: ",
-          el("span", { cls: "wrap", text: err.message }), problemList(err.problems)));
+        status.replaceChildren(notice("bad", "The " + spec.them + " were not saved: ",
+          el("span", { cls: "wrap", text: err.message }), problemList(err.problems, spec.css)));
       }
     };
     form.addEventListener("submit", (ev) => {
@@ -6799,13 +6843,13 @@
   }
 
   // The ids a save adds, changes and removes, each list bounded, as text.
-  function indicatorConfirmRows(c) {
+  function operatorFileConfirmRows(c, css) {
     const rows = [];
     for (const [key, label] of [["added", "Added"], ["changed", "Changed"], ["removed", "Removed"]]) {
       const ids = arr(c[key]).map(str);
       const more = obj(c.more)[key] || 0;
       if (!ids.length && !more) continue;
-      rows.push([label, el("span", { cls: "mono indicator-ids",
+      rows.push([label, el("span", { cls: "mono opfile-ids " + css + "-ids",
         text: ids.join(", ") + (more ? ", and " + num(more) + " more" : "") })]);
     }
     return rows;

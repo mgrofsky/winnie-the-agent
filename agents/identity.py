@@ -19,6 +19,9 @@ The first class that applies wins, in this order:
 Within a class the strongest match decides: highest confidence, then highest count, then
 id. A ``tool`` indicator without a tool name (a reconnaissance path) stays in the findings
 and gives no identity.
+
+A behaviour match of an operator rule counts only when the shipped rules and the
+indicators give ``unidentified``; then the same order applies to the operator matches.
 """
 
 from __future__ import annotations
@@ -67,9 +70,24 @@ def identity(behaviours: Iterable, indicator_matches: Iterable,
     """``{"class": ..., "label": ...}`` for a record's ``behaviours`` and
     ``indicator_matches``, and its source's network class (``netclass``, a
     ``triage.NetClass`` or None). ``kinds`` maps rule ids to kinds for matches written
-    before matches carried their kind. Never raises on well-formed matches."""
-    behaviours = list(behaviours)
+    before matches carried their kind. Never raises on well-formed matches.
+
+    The shipped behaviour matches decide first, exactly as with no operator rule; the
+    operator's behaviour matches (``origin`` "operator") decide, by the same order of
+    classes, only when the shipped ones give no identity."""
+    shipped: list = []
+    operator: list = []
+    for b in behaviours:
+        (operator if getattr(b, "origin", None) == "operator" else shipped).append(b)
     matches = list(indicator_matches)
+    found = _identity(shipped, matches, kinds, netclass)
+    if found["class"] == "unidentified" and operator:
+        return _identity(operator, matches, kinds, netclass)
+    return found
+
+
+def _identity(behaviours: list, matches: list, kinds: Optional[Mapping[str, str]],
+              netclass) -> dict:
     frameworks = [m for m in matches if _cls(m) == "framework" and m.framework]
     by_kind: dict[str, list] = {}
     for b in behaviours:

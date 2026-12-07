@@ -73,13 +73,14 @@ class Shipped:
     techniques: tuple
     default_on: bool
     inactive: str = ""         # a behaviour rule waiting for its data file: why
-    origin: str = "shipped"    # "operator" for an indicator from the operator's file
+    origin: str = "shipped"    # "operator" for a rule from one of the operator's files
 
 
 def shipped_rules(indicators=None, behaviours=None) -> list[Shipped]:
     """The rules of ``indicators`` (``IndicatorSet``, the operator's indicators after the
-    shipped ones) and ``behaviours`` (``RuleSet``, with the rules inactive until their data
-    file is in place) as listed, in file order."""
+    shipped ones) and ``behaviours`` (``RuleSet``, the operator's rules after the shipped
+    ones, with the rules inactive until their data file is in place) as listed, in file
+    order."""
     out: list[Shipped] = []
     for e in (indicators.entries if indicators is not None else []):
         out.append(Shipped("indicator", e.id, e.label, e.type, e.cls, e.confidence,
@@ -87,7 +88,8 @@ def shipped_rules(indicators=None, behaviours=None) -> list[Shipped]:
                            origin=getattr(e, "origin", "shipped")))
     for r in (behaviours.rules if behaviours is not None else []):
         out.append(Shipped("behaviour", r.id, r.label, r.kind, "", r.confidence,
-                           tuple(r.techniques), bool(r.enabled)))
+                           tuple(r.techniques), bool(r.enabled),
+                           origin=getattr(r, "origin", "shipped")))
     for item in (behaviours.inactive if behaviours is not None else []):
         if isinstance(item, dict) and isinstance(item.get("id"), str):
             out.append(Shipped("behaviour", item["id"], str(item.get("label", item["id"])),

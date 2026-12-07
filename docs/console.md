@@ -39,7 +39,7 @@ On a remote host, reach it with `ssh -L 8480:127.0.0.1:8480 <host>`. Sign-in, ac
 | `8` | Map | [operations.md](operations.md#map) |
 | `9` | Feeds: threat feeds and rule sources, with the "Show rule titles" switch | [operations.md](operations.md#the-feeds-screen) |
 | `0` | Rules: the shipped rules, a switch for each, "Also covered by", and turning off what a rule source covers | [operations.md](operations.md#rules) |
-| none | Settings: known sources, and `config.ini` as the console read it | [Settings](#settings) |
+| none | Settings: known sources, operator indicators and behaviour rules, and `config.ini` as the console read it | [Settings](#settings) |
 
 A record page shows the **Actor assessment** of the record's source, and the Records screen
 shows each source's label and an **Actor** filter group; see
@@ -51,8 +51,8 @@ and [operations.md](operations.md#rules).
 
 ## Settings
 
-Settings sits in the System group of the navigation. It has three parts: Known sources,
-Indicators and Configuration.
+Settings sits in the System group of the navigation. It has four parts: Known sources,
+Indicators, Behaviour rules and Configuration.
 
 ### Known sources
 
@@ -148,6 +148,46 @@ before the file, synced to disk with its folder (and, when the write creates the
 with that folder's parent). A write that fails after its record leaves
 a second record with the same change id, marked `"result": "failed"`.
 
+### Behaviour rules
+
+The Behaviour rules part, below Indicators, holds the operator's own behaviour rules,
+beside the shipped ones in `detections/behaviours/`, which are never changed here. They are
+stored in `behaviours.toml` in the state folder, as TOML text in the format of the shipped
+files (`detections/README.md`, "Operator behaviour rules"; see also
+[configuration.md](configuration.md#operator-behaviour-rules)).
+
+- **Counts.** How many shipped and how many operator rules are loaded, or that
+  `[behaviours] enabled` is off, which turns both off. Operator rules left out because there
+  are more than 100 rules in all are named.
+- **The text.** The file's whole text in a text area, with Save. An empty text removes the
+  file. An example to start from is shown below it, with synthetic values.
+- **Problems.** A save that is refused lists each problem, naming the rule by position and
+  id and the field. A rule with `paths_file`, a shipped rule's id or a repeated id is
+  refused. A file on disk that is refused is shown as it is, with its problems, and Save
+  replaces it after a confirmation that says so. A file that cannot be read is named, and
+  Save is refused until it is fixed by hand.
+- **Confirmation.** A save that adds a rule, or changes any field of a rule other than
+  `label`, `description`, `notes` and `sources`, asks first. It lists the ids added,
+  changed and removed and says: new records are matched by these rules from the next
+  pipeline run; a rule of a narrative kind (`discovery_then_use`, `adaptive_retries`,
+  `object_enumeration`, `recovery_probing`, `marker_reuse`) can ask the analyst model about
+  a campaign it matches, within the existing call caps; a playbook that names the rule in
+  `behaviours_any` is triggered by it. A comment, wording change or removal needs no
+  confirmation.
+- **Model calls.** Operator rules of a narrative kind share the run's analyst-model call
+  budget (`max_llm_calls`) with the shipped rules, in log order, so a broad one can use
+  calls other campaigns would have had.
+- **When it takes effect.** At the next pipeline run, for the records it writes; existing
+  records keep their matches. The console's Rules screen and counts follow the file at
+  once.
+- **The Rules screen.** Operator rules are listed with the shipped ones, marked
+  "operator", with the same on/off switch.
+
+`POST /api/settings/behaviours/save` takes and answers the same fields as the indicator
+save, with the same 400, 409 and 503 answers. Each save writes an audit record to
+`reports/response/` (`*-behaviours-*.json`, with the same fields) before the file, synced to
+disk with its folder.
+
 ### Configuration
 
 The Configuration part lists every section and key of `config.ini` as the console read it
@@ -167,7 +207,7 @@ one.
 Configuration is changed in `config.ini`. The SSH trap, the listeners, the match loop and
 the console read it when they start, so a change to their sections takes effect after a
 restart of that process. The scheduled agents run reads it again at each run. GET
-`/api/settings` serves both parts to a signed-in session; the console has no route that
+`/api/settings` serves every part to a signed-in session; the console has no route that
 writes `config.ini`.
 
 ## Feeds: adding a feed

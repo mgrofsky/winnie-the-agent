@@ -30,7 +30,9 @@ from pydantic import (BaseModel, ConfigDict, Field, ValidationError, field_valid
 
 from agents import analyses, chain, feedparse, feedstore, identity, sigmamatch
 from agents.analyses import AnalysisStore, Keyed
+from agents.behaviours import MAX_RECORD_MATCHES as MAX_RECORD_BEHAVIOURS
 from agents.behaviours import BehaviourMatch, RuleSet
+from agents.behaviours import kept as kept_behaviours
 from agents.indicators import MAX_RECORD_MATCHES, IndicatorMatch, IndicatorSet
 from agents.rdns import PtrLookup
 from agents.llm import (
@@ -745,7 +747,10 @@ class TriageRecord(Strict):
     # At most MAX_MATCHES shipped matches, then at most MAX_OPERATOR_MATCHES operator ones.
     indicator_matches: list[IndicatorMatch] = Field(default_factory=list,
                                                     max_length=MAX_RECORD_MATCHES)
-    behaviours: list[BehaviourMatch] = Field(default_factory=list, max_length=100)
+    # At most MAX_MATCHES shipped behaviour matches, then at most MAX_OPERATOR_MATCHES
+    # operator ones (``agents.behaviours.kept``).
+    behaviours: list[BehaviourMatch] = Field(default_factory=list,
+                                             max_length=MAX_RECORD_BEHAVIOURS)
     # Campaigns: the first FILES_KEPT file writes and deletes (``FileEntry``), each captured
     # upload with its hash feed matches; empty on records written before they existed.
     files: list[FileEntry] = Field(default_factory=list, max_length=FILES_KEPT)
@@ -2132,7 +2137,7 @@ def with_findings(record: TriageRecord, indicators: list[IndicatorMatch],
     if not indicators and not behaviours:
         return record
     return record.model_copy(update={"indicator_matches": list(indicators)[:MAX_RECORD_MATCHES],
-                                     "behaviours": list(behaviours)[:100]})
+                                     "behaviours": kept_behaviours(behaviours)})
 
 
 def with_rdns(record: TriageRecord, name: Optional[str]) -> TriageRecord:
@@ -2454,7 +2459,10 @@ def run_triage(log_path: os.PathLike | str, reports_dir: os.PathLike | str, llm:
         ledger = chain.load(ledger_path)
     if ledger is not None and indicators is not None and rules.mix_rules():
         ledger.families = chain.ClientFamilies(indicators)
-    grace = max([CAMPAIGN_GRACE_MINUTES] + [-(-r.window_seconds // 60) for r in ledger_rules])
+    # The wait follows the shipped ledger rules only; an operator rule's window is capped at
+    # the default wait when its file is read.
+    grace = max([CAMPAIGN_GRACE_MINUTES] + [-(-r.window_seconds // 60) for r in ledger_rules
+                                            if r.origin != "operator"])
     before = Cursor.sample(log_path)              # the file this run is about to read
     parsed = parse_log(log_path, window_minutes=window_minutes,
                        start_offset=cursor.start_offset(log_path), ledger=ledger,

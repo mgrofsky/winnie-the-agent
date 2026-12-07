@@ -948,6 +948,39 @@ shipped indicator files are never written.
   never as HTML; a refused file is shown with its control and invisible characters
   replaced.
 
+### Operator behaviour rules from the console
+
+The Settings screen's Behaviour rules part (`agents/ui/behaviourscreen.py` over the same
+`agents/ui/textfilescreen.py`) writes one file, `behaviours.toml` in the state folder, with
+the same session checks, write, confirmation binding, audit record
+(`reports/response/*-behaviours-*.json`) and drawing as text as the indicator file. The
+shipped rule files are never written.
+
+- **Caps.** The request body is at most 513 KiB, refused before it is read; the text at
+  most 256 KiB and 50 rules, and the shipped and operator rules together at most 100. The
+  character test runs over the raw text and every parsed string, as for indicators.
+- **No files named.** An operator rule lists its paths inline. A rule with `paths_file` is
+  refused at save and left out at load, and the name is never resolved or opened, so the
+  file cannot reach outside the pinned data folder or read one of its files.
+- **The confirmation.** Any change other than a rule's `label`, `description`, `notes` or
+  `sources`, and any save over a refused file, is saved only with `confirm_hash` and
+  `file_sha256`.
+- **Cost.** Every rule kind is bounded by the request, file and time limits of the shipped
+  rules, so 50 operator rules cost at most what 50 more shipped rules would. The
+  `secret_files` rules share one lookup of each token, and the chain ledger keeps its
+  global limits whichever rules turn it on.
+- **What a match can change.** A behaviour match is stored on the records triage writes
+  after the change and shown in the console. A rule of a narrative kind can ask the model
+  about a campaign within the existing `max_llm_calls` cap, and a playbook that names the
+  rule in `behaviours_any` is triggered by it. Operator matches are kept after the
+  shipped ones on a record (100 shipped, then 50 operator), in the Records filter (30, then
+  10, each record counted by its own match's mark) and in the actor assessment (only in
+  the room left), so they never push a shipped match out. They give a record's "What
+  this is" only when the shipped rules and indicators leave it unidentified. An operator
+  `service_chain` or `client_mix` window is at most 600 seconds, and the campaign wait
+  follows the shipped rules only, so an operator rule never holds records back. A match never changes a judgement, a blocklist reason or an export, and never
+  changes a record already written.
+
 ## Fingerprinting
 
 The source is public, so assume the attacker has read it. What they can and cannot use:

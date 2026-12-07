@@ -133,8 +133,9 @@ from agents.ui import activity, logindex, rollup
 from agents.ui.activity import EventIndex
 from agents.ui import settingsscreen
 from agents.ui.feedscreen import FeedsScreen
+from agents import behaviours as behaviours_mod
 from agents import indicators as indicators_mod
-from agents.ui import indicatorscreen
+from agents.ui import behaviourscreen, indicatorscreen
 from agents.ui.knownscreen import KnownScreen
 from agents.ui.rulescreen import RulesScreen
 from agents.ui.textfilescreen import TextFileScreen
@@ -215,6 +216,7 @@ SUMMARY_TECHNIQUES = 6
 FACET_FRAMEWORKS = 10
 FACET_TECHNIQUES = 20
 FACET_SIGNALS = 30                           # per kind: behaviours, indicators, feeds, rules
+FACET_OPERATOR_SIGNALS = 10                  # operator behaviour rules, after the shipped ones
 # The Records filter of each signal kind: its query value and the ``_Signals`` id set it
 # matches, and the kind each facet entry type belongs to.
 SIGNAL_KINDS = {"behaviour": "behaviour_ids", "indicator": "indicator_ids",
@@ -628,6 +630,9 @@ class _Signals:
     indicator_ids: frozenset[str] = frozenset()
     feed_ids: frozenset[str] = frozenset()        # feed matches and malware families
     rule_ids: frozenset[str] = frozenset()        # rule matches and their ATT&CK techniques
+    # The behaviour ids matched by the operator's rules (``agents.behaviours``): counted in
+    # the facets in their own allowance, after the shipped ones.
+    operator_ids: frozenset[str] = frozenset()
     identity: tuple[str, str] = ("unidentified", "Unidentified")   # (class, label)
     net: str = ""                            # network class of the source, or empty
     actor: str = ""                          # the source's actor assessment key, or empty
@@ -753,6 +758,8 @@ def _signals_of(r: TriageRecord, kinds: Optional[dict] = None) -> _Signals:
                     behaviours=len(r.behaviours), indicators=len(r.indicator_matches),
                     behaviour_ids=frozenset(behaviours), indicator_ids=frozenset(indicators),
                     feed_ids=frozenset(feeds), rule_ids=frozenset(rules),
+                    operator_ids=frozenset(b.id for b in r.behaviours
+                                           if b.origin == "operator"),
                     identity=_identity_of(r, kinds), net=_net_of(r))
 
 
@@ -805,16 +812,26 @@ def _facets(groups: dict[str, list[_Signals]]) -> dict:
     # on its own, so many entries of one kind never push another out.
     signals: list[dict] = []
     for kind, attr in SIGNAL_KINDS.items():
-        counts: Counter = Counter()
+        # The operator's behaviour rules have their own allowance after the shipped ones, so
+        # they never push a shipped entry out. A match counts as the operator's only on a
+        # record that marks it so: one id can be counted in both lists (a rule the operator
+        # added before a rule of that id shipped).
+        shipped: Counter = Counter()
+        mine: Counter = Counter()
         info: dict[str, tuple[str, str]] = {}
         for sig in groups[kind]:
             held = getattr(sig, attr)
             for sid, label, typ in sig.signals:
                 if sid in held and SIGNAL_TYPE_KIND.get(typ) == kind:
                     info.setdefault(sid, (label, typ))
-            counts.update(held)
-        signals += [{"id": k, "label": info[k][0], "type": info[k][1], "records": counts[k]}
-                    for k in top(counts, info, FACET_SIGNALS)]
+            ops = sig.operator_ids if kind == "behaviour" else frozenset()
+            shipped.update(held - ops)
+            mine.update(held & ops)
+        signals += [{"id": k, "label": info[k][0], "type": info[k][1], "records": shipped[k]}
+                    for k in top(shipped, info, FACET_SIGNALS)]
+        signals += [{"id": k, "label": info[k][0], "type": info[k][1],
+                     "records": mine[k], "origin": "operator"}
+                    for k in top(mine, info, FACET_OPERATOR_SIGNALS)]
 
     out = {"frameworks": [{"name": framework_names[k], "records": frameworks[k]}
                           for k in top(frameworks, framework_names, FACET_FRAMEWORKS)],
@@ -1151,6 +1168,10 @@ class Api:
     # console's live view (``indicators.for_console``). A set is wrapped in a live view
     # that adds the operator's file in ``<state>/indicators.toml``.
     indicators: Optional[object] = None
+    # The console's live view of the behaviour rules (``behaviours.for_console``): the
+    # configured shipped rules and the operator's file in ``<state>/behaviours.toml``. None
+    # or a ``RuleSet`` is wrapped in a live view over the rules the Rules screen lists.
+    behaviours: Optional[object] = None
     # ``[ui] map_home`` (latitude, longitude) and ``map_label``: where and how the map draws
     # the sensor. Without a position it is drawn at ``MAP_HOME_DEFAULT``.
     map_home: Optional[tuple[float, float]] = None
@@ -1212,6 +1233,11 @@ class Api:
             self.indicators = indicators_mod.console_view(
                 self.indicators, p.state,
                 listing=lambda: (self.shipped_rules or self._shipped_rules)()[0])
+        # The behaviour rules likewise (the Rules screen, the Settings screen's counts).
+        if not getattr(self.behaviours, "live", False):
+            self.behaviours = behaviours_mod.console_view(
+                self.behaviours, p.state,
+                listing=lambda: (self.shipped_rules or self._shipped_rules)()[1])
         if not getattr(self.known_sources, "live", False):
             self.known_sources = knownsources.console_view(
                 self.known_sources or knownsources.NONE, p.state)
@@ -1258,9 +1284,13 @@ class Api:
         self._indicator_screen = TextFileScreen(
             indicatorscreen.spec(self.indicators), state=p.state, reports=p.reports,
             by=self._by, now=self.now, actions=self.actions)
+        self._behaviour_screen = TextFileScreen(
+            behaviourscreen.spec(self.behaviours), state=p.state, reports=p.reports,
+            by=self._by, now=self.now, actions=self.actions)
         self._post_routes: dict[str, Callable[[dict], tuple[int, object]]] = {
             "settings/known/save": self._known_screen.save,
             "settings/indicators/save": self._indicator_screen.save,
+            "settings/behaviours/save": self._behaviour_screen.save,
             "settings/known/remove": self._known_screen.remove,
             "rules/switch": self._rules.switch, "rules/bulk_off": self._rules.bulk_off,
             "feeds/switch": self._feeds.switch, "feeds/add": self._feeds.add,
@@ -1305,12 +1335,14 @@ class Api:
         return status, _bounded(value)
 
     def _indicators_fresh(self) -> None:
-        """Take the operator's indicator file again when it changed (a save here, by a
-        second console or by hand): provenance, the Rules screen and the counts follow."""
-        try:
-            self.indicators.refresh()
-        except Exception:  # noqa: BLE001 - a check never takes the console down
-            log.exception("indicators check failed")
+        """Take the operator's indicator and behaviour rule files again when they changed (a
+        save here, by a second console or by hand): provenance, the Rules screen and the
+        counts follow."""
+        for name, view in (("indicators", self.indicators), ("behaviours", self.behaviours)):
+            try:
+                view.refresh()
+            except Exception:  # noqa: BLE001 - a check never takes the console down
+                log.exception("%s check failed", name)
 
     def _known_fresh(self) -> None:
         """Take the console's known sources file again when it changed (a write here, by a
@@ -1401,10 +1433,12 @@ class Api:
                 {"indicators": True, "behaviours": True})
 
     def _listed_rules(self) -> tuple:
-        """The Rules screen's rules: the shipped ones, then the operator's indicators."""
+        """The Rules screen's rules: the shipped ones, then the operator's indicators and
+        behaviour rules."""
         found, behaviours, sections = (self.shipped_rules or self._shipped_rules)()
         self.indicators.refresh()
-        return self.indicators.listed(found), behaviours, sections
+        self.behaviours.refresh()
+        return self.indicators.listed(found), self.behaviours.listed(behaviours), sections
 
     def rules_view(self, query: dict[str, str]) -> tuple[int, object]:
         return self._rules.view(query)
@@ -2959,11 +2993,15 @@ class Api:
     def settings_view(self, query: dict[str, str]) -> tuple[int, object]:
         """``GET /api/settings``: the Settings screen (``agents.ui.settingsscreen``). Reads
         only, from what the console read at start."""
-        part = self._indicator_screen.view()
-        part["text"] = FileText(part["text"])
-        part["example"] = LongText(part["example"])
+        parts = {}
+        for name, screen in (("indicators", self._indicator_screen),
+                             ("behaviours", self._behaviour_screen)):
+            part = screen.view()
+            part["text"] = FileText(part["text"])
+            part["example"] = LongText(part["example"])
+            parts[name] = part
         return 200, {"known_sources": self._known_screen.view(),
-                     "indicators": part,
+                     **parts,
                      "configuration": self.configuration
                      if self.configuration is not None
                      else settingsscreen.configuration(None, "none")}

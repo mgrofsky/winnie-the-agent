@@ -457,7 +457,9 @@ def _read_toml(path: Path, cap: int, error, what: str) -> dict:
         raise error(f"{what} is larger than {cap} bytes")
     try:
         return tomllib.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, tomllib.TOMLDecodeError, RecursionError) as exc:
+    # ValueError covers UnicodeDecodeError, TOMLDecodeError and the parser's own limits,
+    # such as a number of thousands of digits.
+    except (ValueError, RecursionError) as exc:
         raise error(f"{what} is not valid TOML ({type(exc).__name__})") from None
 
 
@@ -554,7 +556,8 @@ def parse_operator(text: str) -> OperatorFeeds:
         raise OperatorError(f"the feed file is larger than {MAX_OPERATOR_BYTES} bytes")
     try:
         doc = tomllib.loads(text)
-    except (tomllib.TOMLDecodeError, RecursionError) as exc:
+    # ValueError covers TOMLDecodeError and the parser's own limits.
+    except (ValueError, RecursionError) as exc:
         raise OperatorError(f"the feed file is not valid TOML ({type(exc).__name__})") from None
     return _operator_from_doc(doc)
 

@@ -393,7 +393,8 @@ def parse_console(raw: bytes) -> Entries:
         doc = tomllib.loads(raw.decode("utf-8"))
     except UnicodeDecodeError:
         raise ConfigError("the file is not UTF-8") from None
-    except (tomllib.TOMLDecodeError, RecursionError) as exc:
+    # ValueError covers TOMLDecodeError and the parser's own limits.
+    except (ValueError, RecursionError) as exc:
         raise ConfigError(f"the file is not valid TOML ({type(exc).__name__})") from None
     return _console_entries(doc)
 

@@ -122,7 +122,8 @@ def parse(text: str) -> Choices:
         raise ChoicesError(f"the rule choices file is larger than {MAX_BYTES} bytes")
     try:
         doc = tomllib.loads(text)
-    except (tomllib.TOMLDecodeError, RecursionError) as exc:
+    # ValueError covers TOMLDecodeError and the parser's own limits.
+    except (ValueError, RecursionError) as exc:
         raise ChoicesError(f"the rule choices file is not valid TOML ({type(exc).__name__})") \
             from None
     return _checked(doc)

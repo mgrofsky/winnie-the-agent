@@ -97,6 +97,14 @@ def test_every_seeded_request_is_answered_200(seeded):
     known = [(path.rsplit("/", 1)[1], status) for path, _, status, _ in
              zap.posts("/api/settings/known/")]
     assert known == [("save", 200), ("remove", 200), ("save", 200), ("save", 200)]
-    saves = zap.posts("/api/settings/indicators/save")
-    assert [status for *_, status, _ in saves] == [200, 200]
-    assert [json.loads(text)["changed"] for *_, text in saves] == [True, False]
+    for route in ("indicators", "behaviours"):
+        saves = zap.posts(f"/api/settings/{route}/save")
+        assert [status for *_, status, _ in saves] == [200, 200], route
+        assert [json.loads(text)["changed"] for *_, text in saves] == [True, False], route
+
+
+def test_the_seeded_behaviour_rule_is_in_force_in_the_lab(seeded):
+    lab, _ = seeded
+    view = lab.server.routes.behaviours
+    assert view.configured is not None
+    assert view.current.kinds()["dast-lab-paths"] == "path_set"

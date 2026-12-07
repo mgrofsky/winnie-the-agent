@@ -179,6 +179,55 @@ How the two sets combine:
   then up to 10 operator matches, strongest first. An operator entry never takes the place
   of a shipped match.
 
+## Operator behaviour rules
+
+The operator's own behaviour rules live in `behaviours.toml` in the state folder, in the
+format of the shipped files in `detections/behaviours/` (`detections/README.md`). The
+console's Settings screen edits the file as text; it may also be edited by hand.
+
+| Rule | Value |
+|---|---|
+| Size | Up to 256 KiB. |
+| Rules | Up to 50 in the file, and 100 with the shipped rules. |
+| Characters | No control character other than newline and tab, and no invisible format character, in the text or in any string of a rule after TOML escapes are read. At load a rule with one is left out and reported. |
+| Ids | Not an id a shipped rule uses (on or off), and each once in the file. |
+| Paths | Listed in `paths`. A rule with `paths_file` is refused at save and left out at load; the name is never opened. |
+| Ledger windows | A `service_chain` or `client_mix` rule's `window_seconds` is at most 600, the campaign wait. Longer is refused at save and left out at load. |
+| Rules | Each passes the model of its kind in the shipped files. |
+
+How the two sets combine:
+
+- Every reader that has a state folder (each pipeline run, the console, `python -m agents
+  behaviours` without `--rules`) loads the shipped rules of `[behaviours]` first, then the
+  operator's. Each pipeline run reads the file afresh.
+- An operator rule whose id a shipped rule uses, or that repeats an id earlier in the file,
+  is left out and reported; it never replaces or hides a shipped rule.
+- With more than 100 rules in all, operator rules are left out, the last in the file first,
+  and named in one log line.
+- A missing file is silent. A file that cannot be read (a link, not a regular file, a read
+  error), or whose content is refused, is left out whole and reported with one log line
+  that quotes no value; the shipped rules still apply and the Settings screen shows the
+  problem.
+- `[behaviours] enabled = false` turns the operator's rules off with the shipped ones.
+- The on/off choices in `rule_choices.toml` (the Rules screen) apply to operator rules as
+  to shipped ones.
+- A match is stored on the record at triage, so a rule matches the records written after
+  it is added; existing records keep their matches.
+- A record keeps up to 100 shipped matches, as with no operator file, then up to 50
+  operator matches. The Records filter lists up to 30 shipped rule ids, then up to 10
+  operator ones. The actor assessment shows operator rules only in the room its other
+  behaviour rows leave.
+- A record's "What this is" is worked out from the shipped rules and the indicators as with
+  no operator file; the operator's matches give it only when that leaves the record
+  `unidentified`.
+- An operator rule of a narrative kind can ask the model about a campaign, within
+  `max_llm_calls`, and waits for the model when it is down, as a shipped rule does. The
+  run's calls are shared with the shipped rules in log order, so a broad operator rule can
+  use calls other campaigns would have had.
+- An operator `service_chain` or `client_mix` rule turns the chain ledger on, within its
+  shared limits. The wait before a campaign record is written follows the shipped rules
+  only, so an operator rule never lengthens it.
+
 ## Operator lines in environment files
 
 The HTTP trap serves `/.env` and its variants (`.env.production`, `.env.local`,

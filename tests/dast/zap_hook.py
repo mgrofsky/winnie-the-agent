@@ -36,6 +36,17 @@ confidence = "low"
 sources = ["https://example.com/dast-lab"]
 reported = "2026-01-15"
 """
+# One operator behaviour rule (synthetic values), so the scan reaches the behaviour rule save
+# route.
+DAST_BEHAVIOURS = """\
+[[rules]]
+id = "dast-lab-paths"
+kind = "path_set"
+label = "DAST lab paths"
+confidence = "low"
+paths = ["/dast-lab-admin", "/dast-lab-console"]
+min_paths = 2
+"""
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -141,17 +152,19 @@ def zap_started(zap, target):
             request=("POST %s/api/settings/known/%s HTTP/1.1\r\nHost: %s\r\n"
                      "Content-Type: application/json\r\nContent-Length: %d\r\n\r\n%s"
                      % (base, route, host, len(body), body)), followredirects="false")
-    # The operator indicator file: a save of one text with the hash of that text, confirmed
-    # over no file, which is answered 200 each time it is sent again (the file then already
-    # holds the text).
-    body = json.dumps({"text": DAST_INDICATORS, "confirmed": True,
-                       "confirm_hash": hashlib.sha256(DAST_INDICATORS.encode()).hexdigest(),
-                       "file_sha256": "none"})
-    for _ in range(2):
-        zap.core.send_request(
-            request=("POST %s/api/settings/indicators/save HTTP/1.1\r\nHost: %s\r\n"
-                     "Content-Type: application/json\r\nContent-Length: %d\r\n\r\n%s"
-                     % (base, host, len(body.encode()), body)), followredirects="false")
+    # The operator indicator and behaviour rule files: a save of one text with the hash of
+    # that text, confirmed over no file, which is answered 200 each time it is sent again
+    # (the file then already holds the text).
+    for route, text in (("indicators", DAST_INDICATORS), ("behaviours", DAST_BEHAVIOURS)):
+        body = json.dumps({"text": text, "confirmed": True,
+                           "confirm_hash": hashlib.sha256(text.encode()).hexdigest(),
+                           "file_sha256": "none"})
+        for _ in range(2):
+            zap.core.send_request(
+                request=("POST %s/api/settings/%s/save HTTP/1.1\r\nHost: %s\r\n"
+                         "Content-Type: application/json\r\nContent-Length: %d\r\n\r\n%s"
+                         % (base, route, host, len(body.encode()), body)),
+                followredirects="false")
 
 
 def _view_hash(zap, base, approval):

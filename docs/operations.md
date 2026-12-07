@@ -2995,7 +2995,7 @@ off. The rule files stay as shipped. The console's Rules screen writes it
 - A file that is refused (too large, not TOML, the wrong shape, a link or not a regular
   file) is logged and the shipped defaults apply. The Rules screen shows the reason and
   keeps its switches read-only until the file is fixed or removed.
-- The choices apply to operator indicators as to shipped ones.
+- The choices apply to operator indicators and operator behaviour rules as to shipped ones.
 
 ### Adding an indicator from the console
 
@@ -3017,6 +3017,25 @@ part adds the operator's own indicators, kept in `indicators.toml` in the state 
 The next pipeline run labels the records it writes; existing records keep their matches.
 An empty text removes the file. A file edited by hand is read the same way, and the
 console follows it at once (see [configuration.md](configuration.md#operator-indicators)).
+
+### Adding a behaviour rule from the console
+
+The Settings screen's Behaviour rules part adds the operator's own behaviour rules, kept in
+`behaviours.toml` in the state folder, in the same steps:
+
+1. Open Settings. The Behaviour rules part shows the file's text, or nothing when there is
+   no file; the example below the text area is a starting point.
+2. Add a `[[rules]]` entry of one of the kinds in `detections/README.md`, with an id no
+   shipped rule uses and its paths listed in `paths`, and choose Save.
+3. A refused text lists each problem by rule and field; fix them and save again.
+4. Read the confirmation (the ids added, changed and removed, and what a match can do)
+   and choose Save. An audit record is written to `reports/response/` first.
+5. Check it on the Rules screen, where the rule is listed marked "operator", or with
+   `python -m agents behaviours --log <file>`, which reads the file too.
+
+The next pipeline run matches the records it writes; existing records keep their matches.
+An empty text removes the file (see
+[configuration.md](configuration.md#operator-behaviour-rules)).
 
 ## Operator console
 
@@ -3341,7 +3360,10 @@ indicator matches. The first class that applies wins:
 | `research` | an indicator of an internet-measurement scanner matched, or else the source is in a research scanner's published network ([network class](#what-kind-of-network) `scanner`) | `Censys research scanner` |
 | `unidentified` | none of these | `Unidentified` |
 
-Within a class the strongest match decides (confidence, then count). The record page puts
+Within a class the strongest match decides (confidence, then count). The shipped behaviour
+rules and the indicators decide first, exactly as with no operator file; the operator's own
+behaviour rules ([configuration.md](configuration.md#operator-behaviour-rules)) give the
+identity, in the same order, only when the record would otherwise be `unidentified`. The record page puts
 a **What this is** line at the top of its behaviours and indicators, the Records list shows
 the label in each row, and the digest adds the same line under a record with findings.
 Like the matches it comes from, the identity is shown for context and never changes the
