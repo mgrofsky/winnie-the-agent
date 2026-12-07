@@ -155,6 +155,21 @@ def test_bad_rule_conditions_are_refused(when, why):
     assert why in str(exc.value)
 
 
+def test_rule_ids_take_a_stix_indicator_id():
+    sid = f"indicator--{uuid.UUID(int=7)}"
+    stix = RuleMatchInfo(source_id="ops-stix", rule_id=sid, format="stix", kind="event",
+                         title="Example indicator", level="high")
+    assert met({"rule_ids": [sid]}, stix)
+    assert not met({"rule_ids": [sid]}, info())
+    for bad in ("indicator--not-a-uuid", f"indicator--{uuid.UUID(int=7)}".upper(),
+                f"malware--{uuid.UUID(int=7)}", sid + "x"):
+        with pytest.raises(ValidationError, match="lower-case UUID"):
+            Conditions.model_validate({"rule_ids": [bad]})
+    with pytest.raises(ValidationError, match="rule_ids"):
+        Conditions.model_validate({"rule_ids": [f"indicator--{uuid.uuid4()}"
+                                                for _ in range(51)]})
+
+
 def test_an_enforce_step_needs_more_than_a_rule_match():
     with pytest.raises(ValidationError, match="add another condition"):
         Playbook.model_validate({"name": "bad_pb",
@@ -227,6 +242,26 @@ def test_a_rule_match_selects_the_playbook_and_its_enforce_step_waits_for_approv
     # Nothing outside the honeypot changed: no connector call, no blocklist file.
     assert conn.calls == []
     assert not (tmp_path / "reports" / "blocklist").exists()
+
+
+def test_a_stix_indicator_match_selects_the_playbook(tmp_path):
+    iid = f"indicator--{uuid.UUID(int=7)}"
+    stix = RuleMatchInfo(source_id="intel-stix", rule_id=iid, format="stix", kind="correlation",
+                         title="Download then run", level="high", techniques=["T1105"],
+                         phases=["mitre-attack:execution"])
+    write(tmp_path / "reports", with_matches(stix))
+    playbook = pb("stix_tarpit", when={"rule_sources": ["intel-stix"],
+                                       "rule_kinds": ["correlation"]},
+                  steps=[{"action": "tarpit", "delay_ms": 1000}])
+    out = run(tmp_path, [playbook], FakeConnectors())
+    (r,) = out["runs"]
+    assert [s["status"] for s in r["steps"]] == ["applied"]
+    assert r["trigger"]["rule_matches"] == [
+        {"source_id": "intel-stix", "rule_id": iid, "level": "high", "kind": "correlation"}]
+    # A playbook names Sigma rules by id; a STIX indicator is selected by its source,
+    # level, technique or kind.
+    assert not met({"rule_sources": ["other-stix"]}, stix)
+    assert met({"rule_techniques": ["T1105"], "rule_level_at_least": "high"}, stix)
 
 
 def test_without_a_queue_the_enforce_step_stays_inert(tmp_path):

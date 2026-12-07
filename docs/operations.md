@@ -1776,13 +1776,15 @@ rules, `.yml` and `.yaml`), `yara` (`.yar` and `.yara`) or `stix` (STIX 2.1 bund
 `.json`). The rules are data the operator fetches from a provider of their choice with their
 own key, or keeps in a local folder; they are stored on the sensor and never shown or sent
 anywhere. Sigma rules are matched against the sensor's own events, and YARA rules scan the
-files its traps captured, when [rule matching](#rule-matching) is on. A rule source is added, switched, keyed and tested like any other feed, in
-`feeds.toml` or on the Feeds screen, and takes one of three formats:
+files its traps captured, and STIX indicators are matched against its events, when [rule matching](#rule-matching) is on. A rule source is added, switched, keyed and tested like any other feed, in
+`feeds.toml` or on the Feeds screen, and takes one of these formats:
 
 - `file`: the download is one rule file.
 - `archive`: the download is a `.zip` or `.tar.gz` of rule files, recognised by its content.
 - `folder`: a local folder of the operator's own rules, named by `path` (absolute) in place
   of `url`. Nothing is downloaded; the folder is read at the source's interval.
+- `taxii` (kind `stix` only): a TAXII 2.1 collection, see
+  [TAXII collections](#taxii-collections).
 
 ```toml
 [catalog.sigmahq-core]
@@ -1813,7 +1815,8 @@ needs_key = false
 expires_hours = 24
 ```
 
-A rule kind takes only `file`, `archive` or `folder`, and a list kind only a list format.
+A rule kind takes only `file`, `archive`, `folder` or (for `stix`) `taxii`, and a list kind
+only a list format.
 Every entry of an archive or folder is checked. An entry is left out, and counted by reason,
 when its name is absolute or holds `..` or control characters, repeats an earlier name or a
 kept file's content, is a link, device or other special entry, is an archive itself, has an
@@ -1837,6 +1840,46 @@ fetch.
   redirect (release downloads on code hosts do). The fetch then follows one redirect to an
   `https` URL on port 443 of one of those hosts, checks and pins that host's address the
   same way, and sends the key header only to the first host. Custom feeds cannot set it.
+
+### TAXII collections
+
+A `stix` rule source with `format = "taxii"` reads a TAXII 2.1 collection. Its `url` is the
+collection's objects endpoint, `{api-root}/collections/{id}/objects/`, with no query string.
+No public collection ships in the catalog; add the one a provider gives you as a custom
+source:
+
+```toml
+[[custom]]
+id = "vendor-taxii"
+name = "Vendor STIX indicators"
+url = "https://taxii.example.com/api1/collections/91a7b528-80eb-42ed-a74d-c6fbd5a26116/objects/"
+format = "taxii"
+kind = "stix"
+interval_minutes = 60
+needs_key = true
+key_header = "Authorization"
+key_prefix = "Basic "
+expires_hours = 24
+secret_env = "WINNIE_FEED_VENDOR_TAXII"
+```
+
+- Each request asks for `application/taxii+json;version=2.1` with `limit=1000`, and the
+  fetch sends the envelope's `next` back while `more` is true. Every request goes to the
+  host's checked, pinned address with the source's key header; a redirect is refused, and
+  an answer that is not `application/taxii+json` is an error.
+- One fetch reads at most `[feeds] taxii_max_pages` (100) pages, `taxii_max_objects`
+  (50,000) objects and `rule_max_bytes` over all its pages, both as sent and once
+  decompressed, within one `timeout_seconds`; one object is at most 1 MiB. A collection
+  with more left than that is an error, and so is a larger object or a page that is cut
+  short or not a TAXII envelope; in each case the last good copy stays.
+- After a full read, later fetches send `added_after` (the `X-TAXII-Date-Added-Last` of the
+  last read) and merge what was added into the stored copy, the newest `modified` of each
+  object winning. The collection is read in full again when the stored copy is stale or
+  missing, or `expires_hours` after the last full read, so objects the server dropped leave
+  the copy.
+- The objects are stored as bundle files of at most 4 MiB under `rules/<id>/`, like any
+  other rule source; `feeds fetch` reports the pages read, the objects kept and whether the
+  read was full. `feeds test <id>` reads the collection in full and stores nothing.
 
 ### The Feeds screen
 
@@ -2217,6 +2260,104 @@ Those lines are not held: they count as matched, the number is in the result
 scanned as text later. `yara_scan_events = false` turns event text off and leaves files on.
 Event text is scanned even when there is no quarantine.
 
+### STIX indicators
+
+The indicators of the rule sources of kind `stix` that are on (STIX 2.1 bundles from a file,
+an archive, a folder or a [TAXII collection](#taxii-collections)) are matched against this
+sensor's events. Turn on `[feeds] enabled`, a `stix` rule source and `[rules] enabled`.
+
+How indicators load:
+
+- Each bundle file is read within `stix_max_file_bytes` (8 MiB), `stix_max_json_depth` (32)
+  and `stix_max_objects` (50,000); a file past one is left out and counted. At most
+  `stix_max_indicators_per_source` (20,000) and `stix_max_indicators` (50,000) load; every
+  pattern parsed, kept or refused, counts toward the per-source cap. Compiling one source
+  takes at most `stix_compile_time_s` (30 seconds); past it the indicators compiled so far
+  are used and `rules status` shows the source as loaded only in part. A source is
+  compiled again only when its files or these settings change.
+- `indicator` objects with `pattern_type` `stix` are taken (a STIX 2.0 indicator, which has
+  no `pattern_type`, too). Of several versions of one id, the newest `modified` is used. A
+  revoked indicator, or one whose `valid_until` has passed, is counted and not matched;
+  `valid_from` and `valid_until` are checked against each event's time (`valid_until`
+  excluded).
+- A match carries the indicator's `name` (its id when it has none), the author (the name of
+  the `identity` its `created_by_ref` names, when the source holds it), its kill chain
+  phases, and ATT&CK technique ids from its `external_references` (`mitre-attack`) and from
+  `indicates` relationships to `attack-pattern` objects in the same source. The level is a
+  label naming a Sigma level (`high`, ...), else `confidence`: 0 informational, 1 to 29 low,
+  30 to 69 medium, 70 to 100 high; else empty.
+- Each pattern is checked before it is parsed (`stix_max_pattern_length` 4,096 characters,
+  `stix_max_pattern_depth` 16 brackets) and after (`stix_max_pattern_nodes` 200
+  observations and comparisons, `stix_max_set_size` 256 values in one `IN`,
+  `stix_max_repeats` 32, at most the 32 ways each part of a pattern keeps, a `WITHIN` of at most `stix_max_window_s`). `LIKE` and `MATCHES`
+  run on RE2, in linear time, at most `stix_max_regex_length` (1,024) characters each and
+  `stix_max_regex_size_per_source` (2,000,000) compiled instructions per source; a pattern
+  RE2 refuses (a backreference, say) leaves its indicator out. Timestamp, binary and hex
+  literals are not supported. Each reason is counted.
+
+What an indicator is matched against, from each event:
+
+| Object | Properties |
+|---|---|
+| `ipv4-addr`, `ipv6-addr` | `value`: the source address |
+| `network-traffic` | `src_ref.value`, `src_port`, `dst_port`, `protocols` (transport and protocol) |
+| `network-traffic` `http-request-ext` | `request_method`, `request_value` (path and query), `request_header` (`User-Agent`, `Host`, `Referer`, `Content-Type`, `Origin`, `X-Forwarded-For`; names in any case) |
+| `user-account` | `account_login`, `credential` |
+| `file` | `name`, `size`, `hashes.'SHA-256'` |
+| `process` | `command_line` |
+| `url` | `value`: scheme, `Host` and request path |
+| `domain-name` | `value`: the `Host` name |
+
+An indicator naming any other path (`file:hashes.MD5`, `process:pid`, `email-addr`, ...)
+is not applicable: counted, never matched. A text field over `stix_max_field_chars` (2,048)
+characters is matched as its first and last halves.
+
+How patterns are matched:
+
+- Comparisons `=`, `!=`, `<`, `<=`, `>`, `>=`, `IN`, `LIKE`, `MATCHES` (found anywhere in
+  the value), `ISSUBSET` and `ISSUPERSET` (address ranges) and `EXISTS`, each with `NOT`;
+  `AND` and `OR` inside an observation. A comparison on a property the event lacks, or on a
+  value of another type, is false, `NOT` included. `[*]` takes any element of a list.
+  Hashes compare without regard to case (`=`, `!=`, `IN`). On an address, `=` is equality
+  on the value: `[ipv4-addr:value = '198.51.100.0/24']` matches only the value
+  `198.51.100.0/24`, never an address in it (a single address written as `/32` or `/128`
+  is that address); `ISSUBSET` and `ISSUPERSET` test containment.
+- **Simple indicators** (one `=` on a single address, a SHA-256, a domain name or a URL,
+  without a qualifier) are written to the feed store under the source's id, so triage lists the
+  addresses and hashes in `feed_matches` beside the other feeds. A row expires at the
+  sooner of the source's expiry and the earliest `valid_until` it holds, and is written
+  again before then; an indicator with less than `stix_feed_horizon_s` (2 hours) of
+  validity left, an address the store does not keep (not public), and every domain name
+  and URL are matched here instead. `stix_feed_store = false` matches every indicator here.
+  The match stage writes these rows itself, so it needs write access to `feeds.sqlite`
+  (with agents that have no egress, too); when it cannot write, the indicators are matched
+  here. A source left with no simple indicators (all revoked, say), or no longer loaded,
+  has its row removed at the next call, and with `stix_feed_store = false` every row the
+  stage wrote is removed. A rewrite that only an indicator's `valid_from` calls for waits
+  at least `stix_feed_min_rewrite_s` (10 minutes) after the last; until then that indicator
+  is matched here. As for every feed, the store keeps an IPv6 address as its /64, so a
+  simple IPv6 indicator matches in `feed_matches` any address of that /64, while one
+  matched here takes the exact address.
+- **Patterns over several events** (`AND`, `OR` and `FOLLOWEDBY` between observations,
+  `REPEATS`, `WITHIN`, `START`/`STOP`) are matched per source address, over the events that
+  met one of their observations, in state kept in `stixcorr_state.json` (mode 0600) between
+  runs. `FOLLOWEDBY` goes by event time; `AND`, `FOLLOWEDBY` and `REPEATS` take distinct
+  events, and a match takes the events it was made of and no others; a line read again
+  after a stop adds nothing and makes no second match. At most `stix_max_sources` (1,000)
+  addresses and `stix_max_events` (100) events per address are kept, none older than
+  `stix_max_window_s` (one day). A match over one event is of kind `event`, over several of
+  kind `correlation`.
+- One call spends at most `stix_budget_s` (5 seconds) matching patterns; past it the call's
+  remaining events are not matched. They are counted in the result and on the "STIX
+  indicators loaded" line of `rules status`, and are not matched later.
+
+A match is stored like a Sigma match with format `stix`: the source id, the indicator id as
+the rule id, its name, author, level, techniques and kill chain phases. It shows on the
+record's `rule_matches`, as the console signal `rule.<source id>.<indicator id>`, in the
+digest, and can select a playbook. No pattern, compared value or matched value is printed,
+logged or stored outside `rules/`, except the simple indicators' values in the feed store,
+which `feed_matches` shows as for any feed.
+
 ### Suricata alerts
 
 Suricata can run beside the sensor and watch the traffic to it with a ruleset you choose.
@@ -2326,7 +2467,10 @@ events whose matching did not finish in the last day, the events waiting to be t
 again, the YARA rules loaded and the captured files scanned in the last day by how each scan
 ended, and what the last call's YARA scanning left undone: events not scanned as text,
 text scans that timed out, files left for the next call, lines waiting for their file, and
-the sources set aside after repeated timeouts; and the match loop's heartbeat. No rule text, pattern or matched value is printed, logged or stored.
+the sources set aside after repeated timeouts; and the match loop's heartbeat. For a STIX
+source it lists the indicators loaded, written to the feed store, matched here, not
+applicable, left out by reason, expired and revoked, and its matches of the last day, and
+for the last call the events not matched within the STIX time budget. No rule text, pattern or matched value is printed, logged or stored.
 
 The stage keeps its place in `<state-dir>/rulematch_cursor.json`, the same kind of cursor the
 triage and export readers use, so a rotated, truncated or rewritten log is read again from
@@ -2386,7 +2530,9 @@ critical selects the playbook for every visitor. The shipped `rule_match_high` p
 asks for a match of level high or above and ships off (`enabled = false`); turn it on after
 uncommenting its `rule_sources` line with your trusted sources. See
 [Playbooks: rule match triggers](playbooks.md#rule-match-triggers) for the fields and an
-example.
+example. `rule_ids` names Sigma rules by their UUID and STIX indicators by their id
+(`indicator--<uuid>`); a STIX indicator match can also be selected by its source, level,
+technique or kind.
 
 The safety model is the same as for every playbook: local steps (tarpit, budget mode,
 planted token, tag, fuller capture) apply inside the honeypot; an enforce step (a block, a

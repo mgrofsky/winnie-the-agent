@@ -217,9 +217,11 @@ VIEW_HASH_RE = re.compile(r"[0-9a-f]{64}")
 FRAMEWORK_RE = re.compile(FRAMEWORK_PATTERN)
 TECHNIQUE_ID_RE = re.compile(TECHNIQUE_RE)
 # A behaviour, indicator, feed or technique id, or a rule's ``rule.<source id>.<rule id>``
-# (a Sigma rule's UUID, a YARA rule's name or a Suricata alert's <gid>:<sid>).
+# (a Sigma rule's UUID, a YARA rule's name, a STIX indicator's id or a Suricata alert's
+# <gid>:<sid>).
 RULE_SIGNAL_PATTERN = (r"^(?:rule\.[a-z0-9][a-z0-9_-]{0,47}\."
-                       r"(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+                       r"(?:(?:indicator--)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-"
+                       r"[0-9a-f]{12}"
                        r"|[A-Za-z_][A-Za-z0-9_]{0,127}|[1-9][0-9]{0,9}:[1-9][0-9]{0,9})"
                        r"|rule\.incomplete)$")
 SIGNAL_RE = re.compile(f"(?:{SIGNAL_ID_PATTERN})|(?:{RULE_SIGNAL_PATTERN})")

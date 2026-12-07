@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Annotated, Callable, Iterable, Literal, Mapping, Optional
 
 from pydantic import (BaseModel, ConfigDict, Field, ValidationError, field_validator,
-                      model_validator)
+                      model_serializer, model_validator)
 
 from agents import analyses, chain, feedparse, feedstore, identity, sigmamatch
 from agents.analyses import AnalysisStore, Keyed
@@ -411,13 +411,18 @@ RULE_TITLE_MAX = sigmamatch.TITLE_MAX
 class RuleMatchInfo(Strict):
     # Kind "incomplete" stands for events (or a captured file) whose matching did not
     # finish: no source or rule. Kind "file": a YARA rule that matched a captured file. A
-    # Sigma rule's id is a UUID, a YARA rule's its name, a Suricata alert's <gid>:<sid>
-    # (source id suricata, kind event; count is the alerts it stands for).
+    # Sigma rule's id is a UUID, a YARA rule's its name, a STIX indicator's its id
+    # (``indicator--<UUID>``), a Suricata alert's <gid>:<sid> (source id suricata, kind event;
+    # count is the alerts it stands for). Kind "correlation": a Sigma correlation rule, or a
+    # STIX pattern met over more than one event. ``phases`` are a STIX indicator's kill chain
+    # phases; left out when empty.
     source_id: str = Field(max_length=48, pattern=r"^([a-z0-9][a-z0-9_-]{0,47})?$")
-    format: Literal["sigma", "yara", "suricata"]
+    format: Literal["sigma", "yara", "stix", "suricata"]
     kind: Literal["event", "correlation", "incomplete", "file"]
     rule_id: str = Field(pattern=r"^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-"
                                  r"[0-9a-f]{12}|[A-Za-z_][A-Za-z0-9_]{0,127}"
+                                 r"|indicator--[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-"
+                                 r"[0-9a-f]{4}-[0-9a-f]{12}"
                                  r"|[1-9][0-9]{0,9}:[1-9][0-9]{0,9})?$")
     title: str = Field(min_length=1, max_length=RULE_TITLE_MAX)
     author: str = Field(default="", max_length=sigmamatch.AUTHOR_MAX)
@@ -427,6 +432,8 @@ class RuleMatchInfo(Strict):
     time: str = Field(default="", max_length=40)
     session: str = Field(default="", max_length=sigmamatch.SESSION_MAX)
     count: int = Field(default=1, ge=1, le=sigmamatch.COUNT_MAX)
+    phases: list[Annotated[str, Field(pattern="^" + sigmamatch.PHASE_RE.pattern + "$")]] = \
+        Field(default_factory=list, max_length=sigmamatch.PHASES_MAX)
 
     @field_validator("title", "author", "session")
     @classmethod
@@ -434,6 +441,14 @@ class RuleMatchInfo(Strict):
         if any(not c.isprintable() for c in v):
             raise ValueError("a control or format character")
         return v
+
+    @model_serializer(mode="wrap")
+    def _leave_out_empty_phases(self, handler):
+        """A match with no kill chain phases is written as it was before they existed."""
+        out = handler(self)
+        if isinstance(out, dict) and not out.get("phases"):
+            out.pop("phases", None)
+        return out
 
     @field_validator("time")
     @classmethod
@@ -448,13 +463,13 @@ class RuleMatchInfo(Strict):
         if incomplete != (not self.source_id and not self.rule_id) or \
                 (incomplete and self.title != sigmamatch.INCOMPLETE_TITLE):
             raise ValueError("source and rule ids go with the kind")
-        rule_re = sigmamatch.YARA_RULE_ID_RE if self.format == "yara" else \
-            sigmamatch.SURICATA_RULE_ID_RE if self.format == "suricata" else sigmamatch.RULE_ID_RE
+        rule_re = sigmamatch.rule_id_re(self.format)
         if (self.rule_id and not rule_re.fullmatch(self.rule_id)) or \
                 (self.kind == "file" and self.format != "yara") or \
-                (self.kind == "correlation" and self.format != "sigma") or \
+                (self.kind == "correlation" and self.format not in ("sigma", "stix")) or \
                 (self.format == "suricata" and (self.kind != "event"
-                                                or self.source_id != "suricata")):
+                                                or self.source_id != "suricata")) or \
+                (self.phases and self.format != "stix"):
             raise ValueError("the rule id and kind go with the format")
         return self
 
@@ -483,6 +498,7 @@ def rule_match_infos(matches: Iterable[dict]) -> list[RuleMatchInfo]:
                 rule_id=m.get("rule_id"), title=m.get("title"), author=m.get("author", ""),
                 level=m.get("level", ""), techniques=list(m.get("techniques") or []),
                 time=m.get("time", ""), session=m.get("session", ""),
+                phases=list(m.get("phases") or []),
                 count=min(n, sigmamatch.COUNT_MAX))
         except (ValidationError, ValueError, TypeError):
             continue

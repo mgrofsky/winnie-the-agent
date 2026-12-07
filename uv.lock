@@ -3113,6 +3113,7 @@ dependencies = [
     { name = "langchain-openai" },
     { name = "pysigma" },
     { name = "pyyaml" },
+    { name = "stix2-patterns" },
     { name = "yara-x" },
 ]
 
@@ -3152,6 +3153,7 @@ requires-dist = [
     { name = "maxminddb", marker = "extra == 'geoip'", specifier = ">=2.6" },
     { name = "pysigma", specifier = "==2.4.*" },
     { name = "pyyaml", specifier = ">=6.0.3" },
+    { name = "stix2-patterns", specifier = "==2.1.2" },
     { name = "yara-x", specifier = "==1.25.0" },
 ]
 provides-extras = ["geoip"]

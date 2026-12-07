@@ -442,7 +442,8 @@ authentication only and are never rendered into a prompt.
     are not looked up. Each answer field is checked against a strict pattern, and the
     family is display only.
 - **Rule matching.** Sigma rules from the rule sources that are on, matched against the
-  sensor's own normalized events, and YARA rules over its captured files, off by default
+  sensor's own normalized events, YARA rules over its captured files, and STIX indicators
+  over its events, off by default
   (`[rules]`, see
   [operations.md](operations.md#rule-matching)). It runs in the agents process, never in a
   honeypot container, and makes no network request.
@@ -567,6 +568,38 @@ authentication only and are never rendered into a prompt.
       (validated and clipped), and the file's SHA-256. No rule text, matched string or file
       content is stored, printed or logged; yara-x's error messages quote rule text, so
       only a reason is counted.
+  - *STIX indicators.* Indicators from `stix` rule sources (bundle files or a TAXII 2.1
+    collection) are matched against the sensor's normalized events in the agents process.
+    Bundles and the events are untrusted.
+    - Bundles are data: a file is refused past a size, a JSON nesting depth (walked without
+      recursion) or an object count, and indicators are read up to a count per source and
+      in all. Only `indicator` objects with `pattern_type` `stix` are used. `stix2-patterns`
+      parses a pattern only after its length, bracket depth and operator count are checked;
+      Winnie walks the parse tree itself and runs nothing from it. `stix2-matcher` is not
+      used.
+    - Bounds per pattern: observations and comparisons, values in one `IN` set, the
+      `REPEATS` count and the `WITHIN` window. `LIKE` and `MATCHES` run on RE2 (linear time,
+      a length cap, a memory cap, program size budgeted per source and in all, its error
+      logging off); a pattern RE2 refuses leaves its indicator out, counted. A long event
+      field is matched as its first and last parts only.
+    - Bounds per call: a wall-clock budget for pattern evaluation, checked between
+      indicators and events; what it cuts off is counted in `rules status`, not held for
+      later, so a flood of events or costly indicators delays nothing beyond the call. An
+      event is compared only with indicators whose object paths it fills.
+    - Patterns over several events keep per-address state in `stixcorr_state.json` (mode
+      0600, atomic replace, a link refused, a size cap on read), bounded by addresses,
+      events per address and the longest window. It holds addresses, times, indicator keys
+      (digests) and line digests, never a value an attacker sent or a pattern.
+    - Simple indicators (one equality on an address, a SHA-256, a domain or a URL) are
+      written to the feed store under the source's id, so their values are kept in
+      `feeds.sqlite` like any feed's entries and shown in `feed_matches`. A row expires at
+      the earliest `valid_until` it holds, so no entry outlives its indicator. Every other
+      pattern, compared value and matched value stays under `rules/`: it is never stored,
+      printed or logged elsewhere, and parse errors are counted by reason only.
+    - A TAXII fetch goes through the feed fetcher's own GET: the host's checked, pinned
+      address, no redirect, the key header on each page (never logged), one byte cap over
+      all pages and one deadline, and a cap on pages and objects; a broken or cut page keeps
+      the last good copy. The `next` value and the URL's query never reach a message.
   - *Suricata alerts.* With `[suricata]` on, the match stage reads the alert lines of the
     EVE file an optional Suricata container writes (the `suricata` compose profile, the
     upstream image; Winnie adds no Suricata code, rules or dependency). Suricata captures on

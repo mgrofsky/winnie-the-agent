@@ -48,8 +48,10 @@
   const COUNTRY_RE = /^[A-Z]{2}$/;
   const FRAMEWORK_RE = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}$/;
   const TECHNIQUE_RE = /^T\d{4}(\.\d{3})?$/;
-  // A behaviour, indicator, feed or technique id, or a Sigma rule's rule.<source>.<rule id>.
-  const SIGNAL_RE = /^(?:[a-z0-9][a-z0-9_.-]{1,63}|rule\.[a-z0-9][a-z0-9_-]{0,47}\.(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[1-9][0-9]{0,9}:[1-9][0-9]{0,9}))$/;
+  // A behaviour, indicator, feed or technique id, or a rule's rule.<source>.<rule id> (a
+  // Sigma rule's UUID, a YARA rule's name, a STIX indicator's id or a Suricata alert's
+  // gid:sid), as agents/ui/api.py's RULE_SIGNAL_PATTERN.
+  const SIGNAL_RE = /^(?:[a-z0-9][a-z0-9_.-]{1,63}|rule\.[a-z0-9][a-z0-9_-]{0,47}\.(?:(?:indicator--)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[A-Za-z_][A-Za-z0-9_]{0,127}|[1-9][0-9]{0,9}:[1-9][0-9]{0,9}))$/;
   // What a record is (agents/identity.py), strongest first, with the words the console uses.
   const IDENTITIES = [["chain", "Multi-stage chain"], ["probe", "Single-GET prober"],
     ["behaviour", "Behaviour"], ["framework", "Framework-like"], ["tool", "Tool"],
@@ -5635,9 +5637,10 @@
   const FEED_KIND_LABEL = { address: "Addresses", hash: "File hashes", domain: "Domains", url: "URLs",
     sigma: "Sigma rules", yara: "YARA rules", stix: "STIX indicators" };
   const FEED_FORMAT_LABEL = { lines: "One per line", csv: "CSV", json: "JSON", jsonl: "JSON lines",
-    file: "One rule file", archive: "Archive of rule files (zip or tar.gz)", folder: "Local folder of rule files" };
+    file: "One rule file", archive: "Archive of rule files (zip or tar.gz)", folder: "Local folder of rule files",
+    taxii: "TAXII 2.1 collection (STIX)" };
   const FEED_RULE_KINDS = ["sigma", "yara", "stix"];
-  const FEED_RULE_FORMATS = ["file", "archive", "folder"];
+  const FEED_RULE_FORMATS = ["file", "archive", "folder", "taxii"];
   const FEED_TEXT_FIELDS = ["name", "id", "url", "path", "column", "list_path", "value_path", "key_header",
     "key_prefix", "secret_env", "secret_file"];
 
@@ -6018,7 +6021,8 @@
       errors.url.parentElement.hidden = fmt === "folder";
       errors.path.parentElement.hidden = fmt !== "folder";
       for (const opt of inputs.kind.options) {
-        const fits = FEED_RULE_KINDS.includes(opt.value) === rule;
+        const fits = FEED_RULE_KINDS.includes(opt.value) === rule &&
+          (fmt !== "taxii" || opt.value === "stix");
         opt.hidden = !fits;
         opt.disabled = !fits;
       }

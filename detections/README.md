@@ -179,7 +179,8 @@ Each `[[feed]]` table has:
 - `format`: `lines`, `csv` (with `column`, a number from 0 or a header name with
   `has_header = true`), `json` (with `list_path` and `value_path`, dotted keys) or `jsonl`
   (with `value_path`); for a rule source, `file`, `archive` or `folder` (with `path` in
-  place of `url`).
+  place of `url`), and for a `stix` source also `taxii` (a TAXII 2.1 collection's
+  `/collections/<id>/objects/` URL).
 - `kind`: `address`, `hash` (SHA-256), `domain` or `url`; for a rule source, `sigma`,
   `yara` or `stix`.
 - `interval_minutes`: from 5 to 10080. Use the provider's stated download interval.

@@ -104,7 +104,7 @@ record's `rule_matches`, see [operations.md](operations.md#rule-matching)):
 
 | Condition | Type | Met by a match whose |
 |---|---|---|
-| `rule_ids` | rule ids (lower-case UUIDs, or `gid:sid` for Suricata alerts) | rule id is listed |
+| `rule_ids` | rule ids (lower-case UUIDs, STIX indicator ids `indicator--<uuid>`, or `gid:sid` for Suricata alerts) | rule id is listed |
 | `rule_sources` | rule source ids | rule source is listed |
 | `rule_level_at_least` | `informational`, `low`, `medium`, `high`, `critical` | level is at least this (a rule with no level meets none) |
 | `rule_techniques` | ATT&CK technique ids | techniques include one listed; `T1059` is met by `T1059` and its sub-techniques such as `T1059.004`, `T1059.004` only by itself |

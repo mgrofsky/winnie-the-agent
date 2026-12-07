@@ -102,6 +102,86 @@ def test_a_marker_in_a_rule_never_leaves_the_matcher(tmp_path, caplog, capfd):
     assert MARKER not in out + err
 
 
+def _stix_rules():
+    """STIX indicators naming the marker in their patterns: one matching one event, one
+    over two events (its state carried between runs), one RE2 refuses, one not applicable."""
+    from agents import stixmatch
+
+    def ind(n, pattern):
+        return {"type": "indicator", "spec_version": "2.1", "id": f"indicator--{uuid.UUID(int=n)}",
+                "created": "2026-01-01T00:00:00Z", "modified": "2026-01-01T00:00:00Z",
+                "name": f"Redis indicator {n}", "pattern_type": "stix", "pattern": pattern,
+                "valid_from": "2026-01-01T00:00:00Z", "confidence": 90}
+
+    objects = [
+        ind(1, f"[process:command_line LIKE 'CONFIG SET dir %' AND "
+               f"process:command_line NOT LIKE '%{MARKER}%']"),
+        ind(2, f"([process:command_line LIKE 'CONFIG SET dir /root%'] FOLLOWEDBY "
+               f"[process:command_line MATCHES 'spool' AND process:command_line != '{MARKER}'])"
+               f" WITHIN 600 SECONDS"),
+        ind(3, f"[process:command_line MATCHES '({MARKER})\\\\1']"),
+        ind(4, f"[email-addr:value = '{MARKER}']"),
+    ]
+    data = json.dumps({"type": "bundle", "id": "bundle--" + str(uuid.UUID(int=9)),
+                       "objects": objects}).encode()
+    limits = stixmatch.Limits()
+    src = stixmatch.compile_source("marker-stix", [("m.json", data)], limits, LATER)
+    assert (src.loaded, src.not_applicable, sum(src.left_out.values())) == (2, 1, 1)
+    rules = stixmatch.StixRules([src], limits)
+    rules.status = [{"source_id": "marker-stix", "stale": False, "fetched_at": None,
+                     "expires_at": None, "last_error": False}]
+    return rules
+
+
+def test_a_marker_in_a_stix_pattern_never_leaves_the_matcher(tmp_path, caplog, capfd):
+    from agents import stixmatch
+
+    caplog.set_level(logging.DEBUG)
+    tree = ui_fixture.build_tree(tmp_path / "tree")
+    events = [trap_event("redis", "auth_attempt", "198.51.100.34", "r1", minutes=0,
+                         username="default", password="redis", success=True),
+              trap_event("redis", "command", "198.51.100.34", "r1", minutes=0.1,
+                         data={"input": "CONFIG SET dir /root/.ssh", "high_signal": True,
+                               "signal": "redis_takeover"})]
+    log = write_log(tmp_path / "events.jsonl", events)
+    state = tmp_path / "state"
+    settings = RulesSettings(enabled=True)
+    none = sigmamatch.SigmaRules([])
+    outputs = [rulematch.run(settings, state, log, rules=none, stix_rules=_stix_rules(),
+                             now=LATER)]
+    assert outputs[0]["stored"] == 1
+    with open(log, "a", encoding="utf-8") as f:
+        f.write(json.dumps(trap_event("redis", "command", "198.51.100.34", "r1", minutes=0.2,
+                                      data={"input": "CONFIG SET dir /var/spool/cron"})) + "\n")
+    outputs.append(rulematch.run(settings, state, log, rules=none, stix_rules=_stix_rules(),
+                                 now=LATER))
+    assert outputs[-1]["stored"] == 2                      # the event and the two-event match
+    assert (state / rulematch.STIX_STATE_FILE).is_file()
+    status = rulematch.status(settings, state, log, rules=none, stix_rules=_stix_rules(),
+                              now=LATER)
+    outputs += [status, rulematch.status_text(status)]
+    reader = MatchReader(rulematch.store_path(state))
+    run_triage(log, tree.reports, None, now=LATER, state_dir=state, rule_matches=reader)
+    (record,) = [r for r in load_records(tree.reports) if r.rule_matches]
+    assert {m.format for m in record.rule_matches} == {stixmatch.FORMAT}
+    assert {m.kind for m in record.rule_matches} == {"event", "correlation"}
+    outputs.append(digest(tree.reports, day=LATER.date().isoformat(), dry_run=True))
+    api = Api(tree.api_paths(), cache_seconds=0)
+    for path, query in (("/api/records", {"per": "200"}), (f"/api/records/{record.id}", {}),
+                        ("/api/overview", {}), ("/api/digests", {})):
+        code, body = api.get(path, query)
+        assert code == 200, path
+        outputs.append(body)
+    text = json.dumps(outputs, default=str)
+    assert "Redis indicator 1" in text and "Redis indicator 2" in text     # not vacuous
+    assert MARKER not in text
+    for p in _every_file(state, tree.root):
+        assert MARKER.encode() not in p.read_bytes(), p
+    assert MARKER not in caplog.text
+    out, err = capfd.readouterr()
+    assert MARKER not in out + err
+
+
 def _keys_holding(obj, text: str, key: str = "") -> set:
     """The keys of every string in ``obj`` (JSON-like) that contains ``text``; "" for a top
     level or list string."""

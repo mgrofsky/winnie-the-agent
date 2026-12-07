@@ -62,7 +62,7 @@ from typing import Callable, Iterator, Optional
 UTC = datetime.timezone.utc
 
 RULE_KINDS = ("sigma", "yara", "stix")
-RULE_FORMATS = ("file", "archive", "folder")
+RULE_FORMATS = ("file", "archive", "folder", "taxii")
 EXTENSIONS = {"sigma": (".yml", ".yaml"), "yara": (".yar", ".yara"), "stix": (".json",)}
 RULES_DIR = "rules"
 MANIFEST = "manifest.json"
@@ -514,9 +514,11 @@ def _walk(dir_fd: int, prefix: str, depth: int, tally: Tally, sink: Sink) -> Non
 # ---- reading a download or folder ----------------------------------------------------------
 
 def collect(kind: str, fmt: str, *, body: Optional[bytes] = None,
-            folder: Optional[str] = None, sink: Optional[Sink] = None) -> Tally:
-    """Every entry of a download (``file`` or ``archive``) or a folder through the checks;
-    each kept file goes to ``sink`` (nothing when None). Raises ``RuleSourceError``."""
+            folder: Optional[str] = None, sink: Optional[Sink] = None,
+            parts: Optional[list] = None) -> Tally:
+    """Every entry of a download (``file`` or ``archive``), a folder, or the bundle files a
+    TAXII fetch made (``taxii``, ``parts``) through the checks; each kept file goes to
+    ``sink`` (nothing when None). Raises ``RuleSourceError``."""
     if kind not in RULE_KINDS:
         raise RuleSourceError("not a rule kind")
     tally = Tally(kind)
@@ -525,16 +527,18 @@ def collect(kind: str, fmt: str, *, body: Optional[bytes] = None,
         if folder is None:
             raise RuleSourceError("a folder source needs a path")
         _read_folder(folder, tally, sink)
-    elif fmt == "file":
-        data = body or b""
-        tally.count_entry()
+    elif fmt in ("file", "taxii"):
+        if fmt == "taxii" and kind != "stix":
+            raise RuleSourceError("a TAXII source is of kind stix")
         ext = default_extension(kind)
-        reason, stored = tally.content_check(data, ext, None)
-        if reason is not None:
-            tally.drop(reason)
-        else:
-            sink(stored, data)
-            tally.keep(stored, len(data))
+        for data in (parts or []) if fmt == "taxii" else [body or b""]:
+            tally.count_entry()
+            reason, stored = tally.content_check(data, ext, None)
+            if reason is not None:
+                tally.drop(reason)
+            else:
+                sink(stored, data)
+                tally.keep(stored, len(data))
     elif fmt == "archive":
         data = body or b""
         found = archive_type(data)
@@ -716,9 +720,10 @@ def _prune(root: Path, source_id: str, keep: set) -> None:
 
 def build(root, source_id: str, kind: str, fmt: str, *, fetched_at: datetime.datetime,
           expires_at: datetime.datetime, body: Optional[bytes] = None,
-          folder: Optional[str] = None, allow_empty: bool = False) -> Tally:
-    """Read a download or folder into a new copy of the source and swap it in. Raises
-    ``RuleSourceError``; the last good copy stays as it was."""
+          folder: Optional[str] = None, allow_empty: bool = False,
+          parts: Optional[list] = None) -> Tally:
+    """Read a download, folder or TAXII fetch into a new copy of the source and swap it
+    in. Raises ``RuleSourceError``; the last good copy stays as it was."""
     if not _ID.fullmatch(source_id):
         raise RuleSourceError("the source id is not valid")
     root = Path(root)
@@ -727,7 +732,7 @@ def build(root, source_id: str, kind: str, fmt: str, *, fetched_at: datetime.dat
     try:
         dir_fd = os.open(new, _O_DIR)
         try:
-            tally = collect(kind, fmt, body=body, folder=folder,
+            tally = collect(kind, fmt, body=body, folder=folder, parts=parts,
                             sink=lambda name, data: _write_file(dir_fd, name, data))
             if not tally.kept and not allow_empty:
                 raise RuleSourceError("no rule file was kept (left out: "
