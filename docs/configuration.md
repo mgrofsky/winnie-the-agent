@@ -123,6 +123,7 @@ When a console change takes effect:
 | The match loop | At its next rules reload, within a minute. |
 | The pipeline (`run-all` and the stage commands) | At the next run: each run reads the file at its start. |
 | The SSH trap and the listeners | After the next pipeline run (below). |
+| A process that reads the published file (`WINNIE_KNOWN_PUBLISHED`) | At its first run after the next pipeline run. |
 
 The traps cannot read the state folder. Each pipeline run writes the console entries (not
 the `config.ini` ones) beside the overlay as `known_sources.json`, and the traps read it
@@ -131,8 +132,18 @@ entry writes an empty list. The file is written only when an overlay is configur
 (`--overlay`, `WINNIE_OVERLAY` or `[scenario] overlay`, as the template and the compose file
 set it); without one, the traps honor the `config.ini` entries only. Until a run publishes
 the file, the traps honor the `config.ini` entries and log nothing about it; a malformed
-published file leaves them with their `config.ini` entries and one logged error. A process
-with its own state folder honors only `[known_sources]` in its own config file (see
+published file leaves them with their `config.ini` entries and one logged error.
+
+An agents process with its own state folder, such as an exporter that runs
+`python -m agents ship` apart from the agents, takes the console entries from the published
+file when the environment variable `WINNIE_KNOWN_PUBLISHED` holds its path (for example
+`/overlay/known_sources.json` on a read-only mount of the overlay folder). That process
+honors `[known_sources]` in its own config file and the entries of that file, read with the
+same checks as the traps read it, and never writes or removes it. A list the pipeline
+withdrew because the console file was refused (`"withdrawn": true`) stops that process's
+run, where the traps take it as an empty list. The process does not run the console
+(`ui` is refused). Without the variable, it
+honors its own `[known_sources]` only (see
 [operations.md](operations.md#a-process-with-its-own-state-folder)).
 
 ### Known sources and never_act_on

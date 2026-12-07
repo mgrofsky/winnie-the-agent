@@ -192,6 +192,20 @@ def _exporter_writes_blocklist(d):
     _service_edit(d, "exporter", "blocklist:/blocklist:ro", "blocklist:/blocklist")
 
 
+def _exporter_writes_overlay(d):
+    _service_edit(d, "exporter", "- overlay:/overlay:ro\n", "- overlay:/overlay\n")
+
+
+def _exporter_without_known(d):
+    _service_edit(d, "exporter", "WINNIE_KNOWN_PUBLISHED: /overlay/known_sources.json",
+                  "WINNIE_KNOWN_PUBLISHED_X: /overlay/known_sources.json")
+
+
+def _exporter_publishes_known(d):
+    _service_edit(d, "exporter", "WINNIE_DATA_DIR: /data,",
+                  "WINNIE_DATA_DIR: /data, WINNIE_OVERLAY: /overlay/overlay.json,")
+
+
 def _ui_writes_blocklist(d):
     _ui_edit(d, "blocklist:/agents/reports/blocklist:ro", "blocklist:/agents/reports/blocklist")
 
@@ -737,6 +751,9 @@ SENSOR_BREAKS = {
     "EndpointSecurityGroup ingress reaches the console port 8480": _ui_inline_ingress_all_ports,
     "the exporter mounts agentdata": _exporter_mounts_agentdata,
     "the exporter mounts blocklist read-write": _exporter_writes_blocklist,
+    "the exporter mounts overlay read-write": _exporter_writes_overlay,
+    "the exporter does not read the published known sources": _exporter_without_known,
+    "the exporter sets WINNIE_OVERLAY": _exporter_publishes_known,
     "blocklist volume is writable by the ui service": _ui_writes_blocklist,
     "agents service does not write the blocklist volume": _agents_blocklist_read_only,
     "the blocklist volume is not declared": _blocklist_undeclared,
@@ -914,7 +931,13 @@ def test_blocklist_volume_is_written_by_the_agents_and_read_by_the_rest(sensor):
     assert "blocklist:/agents/reports/blocklist:ro" in services["ui"]["volumes"]
     assert sorted(services["exporter"]["volumes"]) == sorted([
         "./config-ship.ini:/config/config.ini:ro", "frontend:/data:ro",
-        "exportstate:/agents", "blocklist:/blocklist:ro"])
+        "exportstate:/agents", "overlay:/overlay:ro", "blocklist:/blocklist:ro"])
+    # The console's known sources: read from the file the agents publish beside the
+    # overlay; the exporter configures no overlay, so it never publishes.
+    env = services["exporter"]["environment"]
+    assert env["WINNIE_KNOWN_PUBLISHED"] == "/overlay/known_sources.json"
+    assert "WINNIE_OVERLAY" not in env
+    assert services["agents"]["environment"]["WINNIE_OVERLAY"] == "/overlay/overlay.json"
     for name in ("ssh", "listeners"):
         assert not any(str(v).startswith("blocklist:") for v in services[name]["volumes"])
     assert check.check_exporter(compose) == check.check_blocklist(compose) == []

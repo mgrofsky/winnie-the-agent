@@ -701,8 +701,12 @@ def _publishes_known(args) -> bool:
     """Whether this run publishes (or withdraws) the console's known sources: a pipeline
     stage that writes. A dry run, ``rules status``, ``actors --source`` or ``--json`` (a
     stored assessment) and ``tune --history`` only read, and write nothing beside the
-    overlay."""
-    if args.dry_run or args.command not in _PUBLISHES_KNOWN:
+    overlay. A process that reads the published file (``WINNIE_KNOWN_PUBLISHED``) never
+    publishes."""
+    from agents import knownsources
+
+    if args.dry_run or args.command not in _PUBLISHES_KNOWN \
+            or knownsources.published_reader() is not None:
         return False
     if args.command == "rules":
         return args.target == "match"
@@ -957,10 +961,20 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
     data_dir = runtime.data_dir(cp, base, args.data_dir)
     detections = Path(args.detections_dir) if args.detections_dir else REPO_ROOT / "detections"
     overlay = runtime.overlay_path(cp, base, args.overlay)
+    from agents import knownsources
+
+    # A process either keeps the console's known sources file or reads the published one;
+    # a reader never runs the console, the one writer of that file.
+    conflict = knownsources.reader_conflict(state) or (
+        knownsources.READER_NO_CONSOLE if args.command == "ui"
+        and knownsources.published_reader() is not None else None)
+    if conflict:
+        results[args.command] = {"error": conflict}
+        log.error("%s", conflict)
+        return results
     if args.command == "known":
         results["known"] = _known(cp, state, args.target, args.item)
         return results
-    from agents import knownsources
 
     # Every known source, [known_sources] and the console's entries, read fresh by each
     # run. A malformed section stops every command that reads sources; a malformed

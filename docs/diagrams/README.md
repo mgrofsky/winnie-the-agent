@@ -167,8 +167,8 @@ Each dashed rectangle is a trust zone:
     steps wait for the hourly run and the approval queue.
 31. With actions on, the console adds, edits and removes known sources in known_sources.toml.
     Each pipeline run reads them and publishes the console entries as known_sources.json,
-    which the front-ends re-read; the match loop reads the toml. Known sources are left out of
-    every stage.
+    which the front-ends re-read, and the exporter on AWS reads at each ship pass; the match
+    loop reads the toml. Known sources are left out of every stage.
 32. With actions on, the Rules screen turns indicator and behaviour rules on or off in
     rule_choices.toml, and the Settings screen writes the operator's own in indicators.toml and
     behaviours.toml. Triage reads all three each run, the operator's after the shipped.

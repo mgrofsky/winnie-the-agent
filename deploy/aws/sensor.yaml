@@ -992,8 +992,10 @@ Resources:
         #      (IMDS hop limit 1 and the DOCKER-USER rules stop every bridged one). It reads
         #      the log and the sensor seed (--data-dir, for passwords = hash) and keeps its
         #      cursor and run lock on its own volume (--state-dir). Of the agents' data it
-        #      sees only the blocklist volume, the directory holding tracked.json, read-only,
-        #      never agentdata (approvals, state, reports).
+        #      sees only the blocklist volume, the directory holding tracked.json, and the
+        #      overlay volume, for the console's known sources the agents publish there
+        #      (WINNIE_KNOWN_PUBLISHED), both read-only, never agentdata (approvals, state,
+        #      reports).
         #    - Operator console, read-only (no actions; UiActions below changes that), only
         #      with UiEnabled=true (the ui profile, switched in .env). On the backend network,
         #      which may only send replies; published on the host's loopback only, for SSM
@@ -1103,10 +1105,7 @@ Resources:
                     awslogs-group: ${HostLogGroup}
                     awslogs-create-group: "false"
                     tag: "{{.Name}}"
-              x-frontend-env: &frontend-env
-                WINNIE_DATA_DIR: /data
-                WINNIE_OVERLAY: /overlay/overlay.json
-                WINNIE_SOURCE_STATE: /overlay/source_state.json
+              x-frontend-env: &frontend-env {WINNIE_DATA_DIR: /data, WINNIE_OVERLAY: /overlay/overlay.json, WINNIE_SOURCE_STATE: /overlay/source_state.json}
               x-frontend-volumes: &frontend-volumes
                 - ./config.ini:/app/SSH/config.ini:ro
                 - ./ssh_host_key:/app/SSH/ssh_host_key:ro
@@ -1142,14 +1141,13 @@ Resources:
                   <<: *hardening
                   depends_on: [listeners]
                   network_mode: host
-                  environment:
-                    AWS_REGION: ${AWS::Region}
-                    WINNIE_DATA_DIR: /data
+                  environment: {AWS_REGION: "${AWS::Region}", WINNIE_DATA_DIR: /data, WINNIE_KNOWN_PUBLISHED: /overlay/known_sources.json}
                   command: ["/bin/sh", "-c", "while true; do python -m agents ship --config /config/config.ini --log /data/ssh_log.log --data-dir /data --state-dir /agents/state; sleep 300; done"]
                   volumes:
                     - ./config-ship.ini:/config/config.ini:ro
                     - frontend:/data:ro
                     - exportstate:/agents
+                    - overlay:/overlay:ro
                     - blocklist:/blocklist:ro${IdbWrite}${OtxMount}
                 ui:
                   <<: *hardening

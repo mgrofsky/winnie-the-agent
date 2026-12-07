@@ -7,6 +7,9 @@
 - Sensor seed: drives fake data and honeytokens. Random on first use, stored in the data
   directory with mode 0600, never derived from anything public. ``[scenario] seed`` may
   set it explicitly.
+- Published known sources: ``WINNIE_KNOWN_PUBLISHED`` names the console entries a pipeline
+  run published, for an agents process that does not share the console's state folder
+  (``agents.knownsources``). That process reads the file and never writes it.
 """
 
 from __future__ import annotations
@@ -24,6 +27,7 @@ from agents import REPO_ROOT
 
 DATA_DIR_ENV = "WINNIE_DATA_DIR"
 OVERLAY_ENV = "WINNIE_OVERLAY"
+KNOWN_PUBLISHED_ENV = "WINNIE_KNOWN_PUBLISHED"
 SEED_FILE = "sensor_seed"
 
 log = logging.getLogger(__name__)
@@ -74,6 +78,13 @@ def overlay_configured(config: Optional[ConfigParser] = None,
     if override or os.environ.get(OVERLAY_ENV):
         return True
     return bool(str(_section(config, "scenario").get("overlay", "") or "").strip())
+
+
+def known_published() -> Optional[Path]:
+    """The published known sources this process reads in place of a console file
+    (``WINNIE_KNOWN_PUBLISHED``), or None when the variable is unset or empty."""
+    value = os.environ.get(KNOWN_PUBLISHED_ENV, "").strip()
+    return Path(value) if value else None
 
 
 def load_or_create_seed(directory: os.PathLike | str, create: bool = True) -> Optional[str]:

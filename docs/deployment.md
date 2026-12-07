@@ -32,8 +32,10 @@ seen and what is still unproven. In short:
 - **Known sources and separate processes.** Entries added in the console's Settings screen
   reach the processes that share the console's state folder, and the traps through the file
   each agents run publishes beside the overlay. A process with its own state folder and its
-  own config file, such as the AWS example's exporter (`config-ship.ini`), honors
-  `[known_sources]` in its own config file only; list an address it must leave out there too
+  own config file, such as the AWS example's exporter (`config-ship.ini`), reads that
+  published file when `WINNIE_KNOWN_PUBLISHED` names it, as the AWS template sets it, so a
+  console entry reaches it after the next pipeline run; without the variable it honors
+  `[known_sources]` in its own config file only
   (see [operations.md](operations.md#a-process-with-its-own-state-folder)).
 - **Captured credentials are sensitive data.** The event log, `reports/`, the quarantine
   and the approval queue hold attacker-supplied text and plain-text passwords, some of

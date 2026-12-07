@@ -245,7 +245,20 @@ answers with indices only. A session's login name also appears in its triage tra
   (a read error that passes) removes, hides and withdraws no entry: the agents refuse to
   run and leave the published file as it is, the traps and the console keep the entries
   they last read and read again at their next check, and the console refuses every change
-  until the file reads.
+  until the file reads. In the AWS deployment the exporter, the one container with outbound
+  access and the instance role, reads one more file written by the agents container: the
+  published `known_sources.json`, through a read-only mount of the overlay folder
+  (`WINNIE_KNOWN_PUBLISHED`). It is read without following a link, in the strict published
+  form, and held to the console's limits: up to 64 entries with `[known_sources]`, 256
+  addresses and ranges per entry, ranges no wider than `/16` (IPv4) or `/48` (IPv6), at
+  most 2 MiB. A party that can write the file can suppress the export of the sources it
+  lists, within those limits, stop the export with a malformed or withdrawn file, or lift
+  the console's exclusions by publishing fewer entries or removing the file (a missing
+  file reads as no console entries); `[known_sources]` in the exporter's own `config.ini`
+  is out of its reach. A malformed, refused, withdrawn (`"withdrawn": true`, written when
+  the agents' `[known_sources]` or console file is refused) or unreadable list stops the
+  export pass and keeps the cursor. The exporter never writes or removes the file and does not run
+  the console.
 - **Output used elsewhere.** Addresses reach enforcement only through an approved enforce
   action. Everything the sensor writes (blocklist candidates, the approved blocklist, Sigma
   drafts, exported events) is evidence from a host that talks to attackers, and a system
