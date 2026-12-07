@@ -49,6 +49,8 @@ REPLACES_FILE = ("The existing file could not be parsed. Saving replaces it; ent
                  "held are not kept.")
 EXISTS = (409, {"error": "an entry of that name exists; edit it instead", "field": "name"})
 FROM_CONFIG = "the name is used in [known_sources] in config.ini, where that entry is changed"
+AT_START = ("the name was used in [known_sources] in config.ini when this console started; "
+            "restart the console to use it for a console entry")
 CONFIRM = ("this change adds addresses: Winnie stops judging, responding to and sharing "
            "them, and what they send while the entry exists is never triaged, also after "
            "the entry is removed")
@@ -235,6 +237,11 @@ class KnownScreen:
                 raise Refused("replace_file must be true or false", "replace_file")
             base = self._base()
             name = self._name(fields.get("name"), base)
+            # The console's own view still holds config.ini as read at start; an entry of
+            # a name that copy uses would be refused there and take every console entry
+            # out of that view.
+            if name in self.known.base.names():
+                raise Refused(AT_START, "name", status=409)
             try:
                 _, nets = knownsources.console_entry(
                     name, knownsources.split_items(fields.get("networks")))

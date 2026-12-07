@@ -72,7 +72,8 @@ there. Entries added here are stored in `known_sources.toml` in the state folder
   not in force; Remove takes it out and leaves the `config.ini` entry as it is. The part
   reads `[known_sources]` from `config.ini` each time it is shown and at each change, so a
   name added there after the console started is marked at once. The console's own views and
-  decisions use the section as it read it at start until it is restarted.
+  decisions use the section as it read it at start until it is restarted, so a name removed
+  from `config.ini` since then is refused for a console entry until the console restarts.
 - **When it takes effect.** The part says it: at once for the console's decisions and
   views, within a minute for the match loop, at the next scheduled run for the pipeline,
   and after that run for the traps. Without a configured overlay the traps honor the

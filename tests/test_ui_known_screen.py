@@ -410,6 +410,20 @@ def test_a_name_added_to_config_ini_after_start_is_seen_without_a_restart(tree, 
     assert settings(api)["entries"] == start
 
 
+def test_a_name_removed_from_config_ini_after_start_is_refused_until_a_restart(tree, tmp_path):
+    cfg = tmp_path / "config.ini"
+    cfg.write_text("[known_sources]\nlab = 192.0.2.0/28\n")
+    api = make_api(tree, known_config=knownsources.config_reader(cfg))      # starts with lab
+    assert save(api, name="probe", networks="203.0.113.5")[0] == 200
+    cfg.write_text("[known_sources]\n")
+    status, refused = save(api, name="lab", networks="198.51.100.7")
+    assert status == 409 and "restart the console" in refused["error"]
+    # Nothing was written, and the console's view keeps its entries.
+    assert [n for n, _ in knownsources.read_console(tree.state)] == ["probe"]
+    assert api.known_sources.holds("203.0.113.5") and api.known_sources.holds("192.0.2.3")
+    assert settings(api)["problem"] is None
+
+
 def test_the_config_reader_answers_none_when_it_cannot_read(tmp_path):
     cfg = tmp_path / "config.ini"
     read = knownsources.config_reader(cfg)
