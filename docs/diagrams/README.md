@@ -67,6 +67,11 @@ below.
   source from its triage records and the stored OTX answers and writes it to
   `reports/actors/`, which the console shows. Nothing acts on it. With `[actor] model` on, it
   may ask the analyst model (flow 5) for the sources that went furthest.
+- **Feature switches** (flow 34): with actions on, the console's Settings screen turns a fixed
+  list of local matching and labelling features on or off in `settings.toml` in the state
+  directory, each save with an audit record under `reports/response/`. Every
+  `python -m agents` command applies the file over `config.ini` at its start: each pipeline
+  stage, the match loop and the console. The SSH honeypot and the protocol traps never read it.
 - **Settings screen** (flow 14): the console shows `config.ini` there, read-only.
 
 ## Colors
@@ -97,13 +102,14 @@ Each dashed rectangle is a trust zone:
   answers come from third parties and are treated as untrusted data.
 - **Agents container**: the agent steps, from match to ship.
 - **Match loop container**: a separate, optional container with no network. It reads the
-  event log, the quarantine, the rule files, Suricata's `eve.json` and `known_sources.toml`, and writes rule matches,
+  event log, the quarantine, the rule files, Suricata's `eve.json`, `known_sources.toml` and `settings.toml`, and writes rule matches,
   per-source state and its own state files. It has no path to the approval queue, the connectors or a model.
 - **Agent outputs (local)**: reports (actor assessments among them), state, overlay, detection
   drafts, tracked and sightings copies, InternetDB files, OTX candidates and pulse answers
   (`otx_lookup.json`), `feeds.toml`, `rule_choices.toml`, the operator's `indicators.toml` and
   `behaviours.toml`, `known_sources.toml` and the
-  published `known_sources.json`, and `rulematches.sqlite`.
+  published `known_sources.json`, the feature switches in `settings.toml`, and
+  `rulematches.sqlite`.
 - **Operator approval**: the approval queue, the operator, the console and enforce.
 - **Model providers (internet)**: the persona and analyst model APIs.
 - **Third-party services (internet)**: Shodan InternetDB, notify connectors, the S3 bucket, the
@@ -168,6 +174,9 @@ Each dashed rectangle is a trust zone:
 33. Actors build one assessment per source from its triage records and the stored OTX answers
     into reports/actors/, shown on the console; nothing acts on it. With [actor] model on, the
     analyst model may be asked (flow 5).
+34. With actions on, the Settings screen sets feature switches in settings.toml. Every
+    python -m agents command applies it over config.ini at its start: each pipeline stage, the
+    match loop and the console. The front-ends never read it.
 
 ## Where the labels are shorter than the behavior
 
@@ -188,6 +197,10 @@ Each dashed rectangle is a trust zone:
   directory: `rule_choices.toml`, `indicators.toml` and `behaviours.toml`. The console also
   reads them, and each save writes an audit record under `reports/response/`, which the
   diagram does not draw.
+- **Feature switches**: the read arrow ends on the agents container's edge because every
+  stage reads `settings.toml` at its start. The console reads it at its start too, to apply
+  it and show each switch, and each save writes an audit record under `reports/response/`;
+  neither is drawn. A switch takes effect when a command next starts.
 - **The Suricata sidecar** reads the host's network traffic, which the diagram does not draw;
   only its `eve.json` is shown.
 - **"(internet)" on the provider zones** means outside the sensor. A provider can also be a

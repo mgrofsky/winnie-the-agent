@@ -29,7 +29,9 @@ tune, detect and the actor assessment.
    records and, when the OTX lookup is on, from the stored OTX pulse answers: pulse names,
    authors and adversaries are third-party text. The rows carry the labels of the indicators
    and behaviour rules a record matched, the operator's own from the console's Settings
-   screen among them. Bundled data: the persona prompt (`[llm] system_prompt` and the prompt file), the
+   screen among them, and the network class of the source. The feature switches on the same
+   screen decide whether the indicator, behaviour rule and network class labels are in the
+   rows. Bundled data: the persona prompt (`[llm] system_prompt` and the prompt file), the
    scenario's host profile, the fixed prompts and output schemas in the code, and the
    settings that pick each provider and model.
 2. **Changes made before the model.** Each change sits on the row of the data it screens:
