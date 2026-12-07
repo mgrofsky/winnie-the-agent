@@ -252,10 +252,12 @@ answers with indices only. A session's login name also appears in its triage tra
   form, and held to the console's limits: up to 64 entries with `[known_sources]`, 256
   addresses and ranges per entry, ranges no wider than `/16` (IPv4) or `/48` (IPv6), at
   most 2 MiB. A party that can write the file can suppress the export of the sources it
-  lists, within those limits, or stop the export with a malformed or withdrawn file. A
-  malformed, refused, withdrawn (`"withdrawn": true`, written when the agents' console file
-  is refused) or unreadable list stops the export pass and keeps the cursor; it never
-  widens what is exported. The exporter never writes or removes the file and does not run
+  lists, within those limits, stop the export with a malformed or withdrawn file, or lift
+  the console's exclusions by publishing fewer entries or removing the file (a missing
+  file reads as no console entries); `[known_sources]` in the exporter's own `config.ini`
+  is out of its reach. A malformed, refused, withdrawn (`"withdrawn": true`, written when
+  the agents' `[known_sources]` or console file is refused) or unreadable list stops the
+  export pass and keeps the cursor. The exporter never writes or removes the file and does not run
   the console.
 - **Output used elsewhere.** Addresses reach enforcement only through an approved enforce
   action. Everything the sensor writes (blocklist candidates, the approved blocklist, Sigma

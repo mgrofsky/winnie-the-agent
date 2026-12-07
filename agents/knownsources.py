@@ -675,10 +675,10 @@ def published_text(console: Entries, withdrawn: bool = False) -> str:
     return json.dumps(doc, indent=1) + "\n"
 
 
-WITHDRAWN = (f"the console's known sources were withdrawn by the pipeline because "
-             f"{CONSOLE_FILE} in the agents' state folder is refused (malformed, or an entry "
-             "reuses a config.ini name); fix or remove it there, and the next pipeline run "
-             "publishes the entries again")
+WITHDRAWN = (f"the console's known sources were withdrawn by the pipeline because its "
+             f"[{SECTION}] in config.ini or {CONSOLE_FILE} in its state folder is refused "
+             "(malformed, or an entry reuses a config.ini name); fix it there, and the next "
+             "pipeline run publishes the entries again")
 
 
 def parse_published(raw: bytes) -> Entries:
