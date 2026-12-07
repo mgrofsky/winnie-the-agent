@@ -28,6 +28,11 @@ def _behaviours(tmp_path, line):
     return len(rs.rules), [e.split(":")[0] for e in rs.errors]
 
 
+def _behaviours_text(tmp_path, line):
+    check = behaviours.check_operator_text(f"[[rules]]\n{line}")
+    return [p.startswith("not valid TOML") for p in check.problems]
+
+
 def _indicators(tmp_path, line):
     (tmp_path / "ind.toml").write_text(f'[[indicators]]\nid = "i"\n{line}')
     ind = indicators.load_indicators(tmp_path)
@@ -91,6 +96,7 @@ def _scenario(tmp_path, line):
 
 READERS = {
     "behaviours": (_behaviours, (0, ["rules.toml"])),
+    "behaviours_operator_text": (_behaviours_text, [True]),
     "indicators": (_indicators, (0, ["ind.toml"])),
     "indicators_operator_text": (_indicators_text, [True]),
     "feeds_catalog": (_feeds_catalog, ("CatalogError", True)),
