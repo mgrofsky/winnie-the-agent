@@ -380,8 +380,14 @@ def test_settings_defaults_and_values(tmp_path):
     assert not s.enabled
     assert s.store == tmp_path / "feeds.sqlite"
     assert s.operator_file == tmp_path / "feeds.toml"
-    assert s.catalog == tmp_path / "d" / "feeds" / "catalog.toml"
+    # No catalog under the detections folder (compose's drafts folder): the shipped one.
+    assert s.catalog == feeds.SHIPPED_CATALOG == ROOT / "detections" / "feeds" / "catalog.toml"
     assert s.state_file == tmp_path / "feeds_fetch_state.json"
+    local = tmp_path / "d" / "feeds" / "catalog.toml"
+    local.parent.mkdir(parents=True)
+    local.write_text("", encoding="utf-8")
+    s = feeds.FeedsSettings.from_config(configparser.ConfigParser(), tmp_path, tmp_path / "d")
+    assert s.catalog == local
     assert (s.max_entries, s.max_feeds) == (500_000, 50)
     raised = feeds.FeedsSettings.from_config(_cp(max_entries="5000000"), tmp_path, tmp_path)
     assert raised.max_entries == 5_000_000

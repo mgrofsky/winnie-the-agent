@@ -5,6 +5,7 @@ boundary's caps."""
 
 from __future__ import annotations
 
+import configparser
 import json
 from pathlib import Path
 
@@ -17,7 +18,7 @@ from agents import respond, sessions, triage
 from agents.llm import DailyCallCounter
 from agents.tuner import history as tuner_history
 from agents.ui import api as api_mod
-from agents.ui import logindex
+from agents.ui import logindex, settingsscreen
 from agents.ui.api import Api
 
 DEEP = "[" * 100_000 + "]" * 100_000
@@ -256,6 +257,35 @@ def test_iter_lines_matches_iter_records_on_normal_lines_and_waits_on_a_partial_
     big = tmp_path / "big"
     big.write_text("y" * 50 + "\n" + "z" * 50)   # an oversize line still being written
     assert list(logindex.iter_lines(big, max_line=10)) == [(0, 51, None)]
+
+
+def _hostile_configuration(text: str) -> dict:
+    cp = configparser.ConfigParser()
+    cp.read_string(text)
+    state, problem = settingsscreen.file_state(cp, None)
+    return settingsscreen.configuration(settingsscreen.from_running(cp), state, problem,
+                                        {"feeds": "bad\x1b[31m‮ <script>"})
+
+
+def test_hostile_names_and_values_in_config_ini_come_back_as_clean_text(tree):
+    controls = "\x07\x1b[31m‮⁦"
+    text = (f"[ui]\nmap_label = <script>alert(1)</script>{controls}\n"
+            f"operator = {'o' * 100_000}\n"
+            f"key<img src=x onerror=1>{controls} = v\n\n"
+            f"[sec<b>{controls}]\nenabled = 1\n\n[feeds]\nenabled = no\n\n"
+            "[known_sources]\nscanner = 192.0.2.10\n")
+    api = Api(tree.api_paths(), cache_seconds=0, configuration=_hostile_configuration(text))
+    status, body = api.get("/api/settings", {})
+    assert status == 200
+    blob = json.dumps(body, ensure_ascii=False)
+    for ch in "\x07\x1b‮⁦":
+        assert ch not in blob
+    ui = {k["key"]: k for s in body["configuration"]["sections"] if s["name"] == "ui"
+          for k in s["keys"]}
+    assert ui["map_label"]["value"].startswith("<script>alert(1)</script>")
+    assert len(ui["operator"]["value"]) == settingsscreen.VALUE_CAP
+    assert all(len(k) <= settingsscreen.NAME_CAP for k in ui)
+    assert "192.0.2.10" not in blob
 
 
 def test_oversize_line_in_a_session_range_still_replays(tree, monkeypatch):

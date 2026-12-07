@@ -84,6 +84,17 @@ _SLUG = re.compile(r"[^a-z0-9]+")
 # feedparse names a missing csv column with a preview of the request's column name.
 _COLUMN_PREVIEW = re.compile(r"csv header has no column .*", re.S)
 
+# Why the add form cannot be used, as ``GET /api/feeds`` names it in ``add_form.reasons``;
+# the screen says what turns each one on.
+ACTIONS_OFF = "actions_off"                # the console runs read-only ([ui] actions)
+FEEDS_UNREADABLE = "feeds_unreadable"      # [feeds] in config.ini is refused
+FEEDS_DISABLED = "feeds_off"               # [feeds] enabled is false
+CATALOG_MISSING = "catalog_missing"        # no file at the catalog path
+CATALOG_REFUSED = "catalog_refused"        # the catalog file is refused
+FEED_FILE_REFUSED = "feed_file_refused"    # the operator's feeds.toml is refused
+ADD_FORM_REASONS = (ACTIONS_OFF, FEEDS_UNREADABLE, FEEDS_DISABLED, CATALOG_MISSING,
+                    CATALOG_REFUSED, FEED_FILE_REFUSED)
+
 NOT_FOUND = (404, {"error": "not found"})
 UNKNOWN_FIELD = (400, {"error": "the request has a field this action does not take"})
 NO_SETTINGS = (409, {"error": "[feeds] settings are invalid; nothing was changed (see the "
@@ -251,9 +262,10 @@ class FeedsScreen:
     def __init__(self, settings: Optional[feeds.FeedsSettings], *, reports: Path,
                  by: Callable[[], str], now: Callable[[], datetime.datetime],
                  clock: Callable[[], float], transport=None, resolver=None,
-                 settings_error: str = "") -> None:
+                 settings_error: str = "", actions: bool = False) -> None:
         self.settings = settings
         self.settings_error = settings_error
+        self.actions = actions
         self.reports = Path(reports)
         self.by = by
         self.now = now
@@ -268,7 +280,20 @@ class FeedsScreen:
     # ---- the view ------------------------------------------------------------------------
 
     def view(self) -> dict:
+        """The screen's data, with ``add_form``: whether the add form can be used and, when
+        it cannot, every reason (``ADD_FORM_REASONS``) in the order the screen shows them."""
+        reasons: list[str] = [] if self.actions else [ACTIONS_OFF]
+        out = self._view(reasons)
+        out["add_form"] = {"usable": not reasons, "reasons": reasons}
+        return out
+
+    def _view(self, reasons: list[str]) -> dict:
+        """The screen's data; appends to ``reasons`` why the feed file cannot be changed."""
         s = self.settings
+        if s is None:
+            reasons.append(FEEDS_UNREADABLE)
+        elif not s.enabled:
+            reasons.append(FEEDS_DISABLED)
         out: dict = {"enabled": bool(s and s.enabled), "available": s is not None,
                      "writable": False, "feeds": [], "formats": list(feeds.FORMATS),
                      "kinds": list(feeds.KINDS),
@@ -290,6 +315,8 @@ class FeedsScreen:
         try:
             catalog = feeds.load_catalog(s.catalog)
         except feeds.CatalogError as exc:
+            reasons.append(CATALOG_MISSING if isinstance(exc, feeds.CatalogMissing)
+                           else CATALOG_REFUSED)
             out["error"] = "the catalog is refused: " + str(exc)[:ERROR_CAP]
             return out
         try:
@@ -297,6 +324,7 @@ class FeedsScreen:
             active, unknown = feeds.resolve(catalog, op)
             out["writable"] = s.enabled
         except feeds.OperatorError as exc:
+            reasons.append(FEED_FILE_REFUSED)
             # Nothing in the file is fetched while it is refused, so every feed shows off.
             out["error"] = "the feed file is refused, so no feed is fetched: " + \
                 str(exc)[:ERROR_CAP]

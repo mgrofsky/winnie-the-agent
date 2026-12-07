@@ -94,6 +94,8 @@ UTC = datetime.timezone.utc
 
 SECTION = "feeds"
 CATALOG_IN_DETECTIONS = Path("feeds") / "catalog.toml"
+# The catalog that ships with the code (``/app/detections/feeds/catalog.toml`` in the image).
+SHIPPED_CATALOG = Path(__file__).resolve().parents[1] / "detections" / CATALOG_IN_DETECTIONS
 DEFAULT_STORE = "feeds.sqlite"
 DEFAULT_OPERATOR_FILE = "feeds.toml"
 USER_AGENT = "winnie-feeds/1"
@@ -160,6 +162,10 @@ class ConfigError(ValueError):
 
 class CatalogError(ValueError):
     """The catalog is refused as a whole. Messages name the entry and field, not values."""
+
+
+class CatalogMissing(CatalogError):
+    """The catalog file does not exist."""
 
 
 class OperatorError(ValueError):
@@ -461,7 +467,7 @@ def load_catalog(path) -> tuple[FeedDef, ...]:
     try:
         doc = _read_toml(Path(path), MAX_CATALOG_BYTES, CatalogError, "the catalog")
     except FileNotFoundError:
-        raise CatalogError("the catalog file is missing") from None
+        raise CatalogMissing("the catalog file is missing") from None
     if set(doc) - {"feed"}:
         raise CatalogError("the catalog holds only [[feed]] tables")
     items = doc.get("feed", [])
@@ -803,8 +809,14 @@ class FeedsSettings:
 
     @classmethod
     def from_config(cls, config, state_dir, detections_dir) -> "FeedsSettings":
-        """Read ``[feeds]``; missing keys keep their defaults. Raises ConfigError."""
+        """Read ``[feeds]``; missing keys keep their defaults. Raises ConfigError.
+
+        The default catalog is ``feeds/catalog.toml`` under ``detections_dir`` when that
+        file exists, and otherwise the catalog that ships with the code: under compose
+        ``detections_dir`` is the agents' writable drafts folder, which holds no catalog."""
         state_dir = Path(state_dir)
+        local_catalog = Path(detections_dir) / CATALOG_IN_DETECTIONS
+        default_catalog = local_catalog if local_catalog.is_file() else SHIPPED_CATALOG
         local: Any = {}
         if config is not None and config.has_section(SECTION):
             local = config[SECTION]
@@ -851,7 +863,7 @@ class FeedsSettings:
                    rules=state_dir / rulestore.RULES_DIR,
                    rule_max_bytes=num("rule_max_bytes", DEFAULT_RULE_MAX_BYTES, MIN_MAX_BYTES,
                                       MAX_MAX_BYTES),
-                   catalog=path("catalog", Path(detections_dir) / CATALOG_IN_DETECTIONS),
+                   catalog=path("catalog", default_catalog),
                    store=path("store", state_dir / DEFAULT_STORE),
                    operator_file=path("operator_file", state_dir / DEFAULT_OPERATOR_FILE),
                    max_bytes=num("max_bytes", DEFAULT_MAX_BYTES, MIN_MAX_BYTES, MAX_MAX_BYTES),
