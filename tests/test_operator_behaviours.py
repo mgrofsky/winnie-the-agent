@@ -362,15 +362,60 @@ def test_a_record_holds_both_allowances_and_reads_back_whole(tmp_path):
     assert {b.origin for b in back.behaviours[100:]} == {"operator"}
 
 
+def _shipped_events():
+    """Twelve object ids on one route from one source and two plain requests from another:
+    the shipped object-enumeration rule matches the first."""
+    walk = [trap_event("http", "command", "198.51.100.71", "http-e1", i / 60,
+                       client="lab/1.0",
+                       data={"method": "GET", "path": f"/api/items/{i}", "status": 200,
+                             "seq": i + 1, "route": "/api/items/{id}",
+                             "object_id_count": i + 1})
+            for i in range(12)]
+    plain = [trap_event("http", "command", "198.51.100.72", "http-e2", i / 60,
+                        data={"method": "GET", "path": "/", "status": 200, "seq": i + 1})
+             for i in range(2)]
+    return walk + plain
+
+
+def _answers(tmp_path, name: str, rules, view):
+    """Every stored record's bytes and the console's records, facets and Rules screen
+    answers after one triage run with ``rules``, read through ``view``."""
+    from test_ui_api_feeds_screen import OPERATOR
+
+    from agents.ui.api import Api, ApiPaths
+
+    root = tmp_path / name
+    state = root / "state"
+    state.mkdir(parents=True)
+    log = write_log(root / "log.jsonl", _shipped_events())
+    run_triage(log, root / "reports", None, now=LATER, state_dir=state, rules=rules)
+    stored = {p.name: p.read_bytes() for p in sorted((root / "reports").rglob("*.json"))
+              if p.parent.name != "state"}
+    paths = ApiPaths(reports=root / "reports", state=state, data=root / "data",
+                     detections=root / "detections", overlay=root / "overlay",
+                     source_state=root / "source")
+    api = Api(paths, operator=OPERATOR, now=lambda: LATER, cache_seconds=0,
+              behaviours=view(state))
+    answers = {route: api.get(route, {}) for route in ("/api/records", "/api/rules")}
+    return stored, answers
+
+
 def test_with_no_operator_rule_records_are_byte_for_byte_as_before(tmp_path):
-    shipped = [_m("lab-a"), _m("lab-b")]
-    record = _record(tmp_path, shipped)
-    text = write_record(record, tmp_path / "out").read_text()
-    assert '"origin"' not in text
-    assert "origin" not in shipped[0].model_dump() and "origin" not in \
-        shipped[0].model_dump(mode="json")
-    mine = _m("op-a", "operator")
-    assert mine.model_dump(mode="json")["origin"] == "operator"
+    cp = cfg()
+    # The same run with the operator code path off: the shipped rules alone, as before.
+    before = _answers(tmp_path, "before", behaviours.from_config(cp),
+                      lambda state: behaviours.from_config(cp))
+    now = _answers(tmp_path, "now", behaviours.load_all(cp, tmp_path / "now" / "state"),
+                   lambda state: behaviours.for_console(cp, state))
+    stored, answers = now
+    assert any(b'"object-enumeration"' in text for text in stored.values())
+    assert all(b'"origin"' not in text for text in stored.values())
+    assert stored == before[0]
+    for route in answers:
+        assert answers[route][0] == 200, route
+        assert answers[route] == before[1][route], route
+    assert "origin" not in _m("lab-a").model_dump(mode="json")
+    assert _m("op-a", "operator").model_dump(mode="json")["origin"] == "operator"
 
 
 def test_with_no_file_every_answer_is_as_before(tmp_path):
@@ -381,6 +426,158 @@ def test_with_no_file_every_answer_is_as_before(tmp_path):
     assert found.errors == shipped.errors and found.inactive == shipped.inactive
     assert behaviours.merge(shipped, behaviours.read_operator(tmp_path)) is shipped
     assert sorted(p.name for p in tmp_path.iterdir()) == []
+
+
+# ---- what this is ----------------------------------------------------------------------------
+
+def _kind_m(rid: str, kind: str, origin=None) -> BehaviourMatch:
+    return BehaviourMatch(id=rid, kind=kind, label=f"{rid} label", confidence="high",
+                          count=3, origin=origin)
+
+
+def _ind(rid: str, cls: str, framework: str = "", tool: str = ""):
+    from agents.indicators import IndicatorMatch
+
+    return IndicatorMatch.model_validate({"id": rid, "framework": framework, "tool": tool,
+                                          "class": cls, "label": rid, "confidence": "low",
+                                          "count": 1})
+
+
+OP_CHAIN = _kind_m("op-chain", "service_chain", "operator")
+OP_PROBE = _kind_m("op-probe", "single_probe", "operator")
+OP_PATHS = _kind_m("op-paths", "path_set", "operator")
+IDENTITY_CASES = {
+    # name: (behaviour matches without the operator's, indicator matches, operator matches)
+    "beside a shipped behaviour": ([_kind_m("lab-walk", "object_enumeration")], [],
+                                   [OP_CHAIN, OP_PROBE, OP_PATHS]),
+    "beside a framework indicator": ([], [_ind("lab-fw", "framework", framework="ARTEX")],
+                                     [OP_CHAIN, OP_PATHS]),
+    "beside a tool indicator": ([], [_ind("lab-tool", "tool", tool="sqlmap")],
+                                [OP_PROBE, OP_PATHS]),
+    "beside a research indicator": ([], [_ind("lab-res", "research", tool="Censys")],
+                                    [OP_PATHS]),
+}
+
+
+@pytest.mark.parametrize("case", sorted(IDENTITY_CASES))
+def test_an_operator_rule_never_changes_what_shipped_data_says_this_is(tmp_path, case):
+    from agents import identity
+    from agents.ui import api
+
+    theirs, indicators_, mine = IDENTITY_CASES[case]
+    alone = identity.identity(theirs, indicators_)
+    assert alone["class"] != "unidentified"
+    assert identity.identity(mine + theirs, indicators_) == alone
+    assert identity.identity(theirs + mine, indicators_) == alone
+    # The Records "What this is" facet and the record's own answer, for the same record.
+    plain = _record(tmp_path, [])
+    with_mine = with_findings(plain, indicators_, theirs + mine)
+    without = with_findings(plain, indicators_, theirs)
+    sig, sig0 = api._signals_of(with_mine), api._signals_of(without)
+    assert sig.identity == sig0.identity == (alone["class"], alone["label"])
+    groups = {k: [sig] for k in ("framework", "technique", "identity", "net", "behaviour",
+                                 "indicator", "feed", "rule")}
+    assert api._facets(groups)["identities"] == [{"class": alone["class"], "records": 1}]
+
+
+def test_an_operator_rule_alone_says_what_this_is(tmp_path):
+    from agents import identity
+    from agents.ui import api
+
+    assert identity.identity([OP_PATHS, OP_CHAIN], []) == {"class": "chain",
+                                                           "label": "Multi-stage chain"}
+    assert identity.identity([OP_PATHS, OP_PROBE], [])["class"] == "probe"
+    assert identity.identity([OP_PATHS], []) == {"class": "behaviour",
+                                                 "label": "Op-paths label"}
+    assert identity.identity([], []) == identity.UNIDENTIFIED
+    plain = _record(tmp_path, [])
+    sig = api._signals_of(with_findings(plain, [], [OP_CHAIN]))
+    assert sig.identity == ("chain", "Multi-stage chain")
+    groups = {k: [sig] for k in ("framework", "technique", "identity", "net", "behaviour",
+                                 "indicator", "feed", "rule")}
+    assert api._facets(groups)["identities"] == [{"class": "chain", "records": 1}]
+
+
+# ---- facets by the match's own origin ---------------------------------------------------------
+
+def test_one_id_counts_as_shipped_or_operator_by_each_records_mark(tmp_path):
+    from agents.ui import api
+
+    plain = _record(tmp_path, [])
+    # Records written while the operator had "lab-x", and after a rule of that id shipped.
+    old = [with_findings(plain, [], [_m("lab-x", "operator")]) for _ in range(2)]
+    new = [with_findings(plain, [], [_m("lab-x")]) for _ in range(3)]
+    sigs = [api._signals_of(r) for r in old + new]
+    groups = {k: sigs for k in ("framework", "technique", "identity", "net", "behaviour",
+                                "indicator", "feed", "rule")}
+    entries = [f for f in api._facets(groups)["signals"] if f["id"] == "lab-x"]
+    assert [(f["records"], f.get("origin")) for f in entries] == [(3, None), (2, "operator")]
+    # Only shipped marks: one shipped entry, as before.
+    groups = {k: sigs[2:] for k in groups}
+    entries = [f for f in api._facets(groups)["signals"] if f["id"] == "lab-x"]
+    assert [(f["records"], f.get("origin")) for f in entries] == [(3, None)]
+
+
+# ---- ledger rules and the campaign wait -------------------------------------------------------
+
+def _ledger_rule(kind: str, window: int, rid: str = "op-ledger") -> str:
+    extra = 'min_stages = 2\n' if kind == "service_chain" else "min_families = 2\n"
+    return (f'\n[[rules]]\nid = "{rid}"\nkind = "{kind}"\nlabel = "our ledger rule"\n'
+            f'confidence = "low"\nwindow_seconds = {window}\n{extra}')
+
+
+@pytest.mark.parametrize("kind", ["service_chain", "client_mix"])
+def test_an_operator_ledger_window_is_at_most_the_campaign_wait(tmp_path, kind):
+    from agents.triage import CAMPAIGN_GRACE_MINUTES
+
+    limit = behaviours.OPERATOR_LEDGER_WINDOW_MAX
+    assert limit == CAMPAIGN_GRACE_MINUTES * 60
+    assert behaviours.save_problems(_ledger_rule(kind, limit)) == []
+    assert behaviours.save_problems(_ledger_rule(kind, limit + 1)) == [
+        f"rule 1 (id op-ledger): field window_seconds: an operator {kind} rule's window is "
+        f"at most {limit} seconds"]
+    # A file edited by hand: that rule is left out and reported, the others load.
+    write(tmp_path, _ledger_rule(kind, 3600) + rule())
+    found = behaviours.load_all(cfg(), tmp_path)
+    assert "op-ledger" not in found.kinds() and "op-walk" in found.kinds()
+    assert any("field window_seconds" in e for e in found.errors)
+
+
+def _grace(tmp_path, monkeypatch, rules) -> int:
+    from agents import triage
+
+    seen = []
+    real = triage.pending
+
+    def caught(*args, **kw):
+        seen.append(kw["campaign_grace_minutes"])
+        return real(*args, **kw)
+
+    monkeypatch.setattr(triage, "pending", caught)
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    log = write_log(tmp_path / "log.jsonl", _shipped_events())
+    run_triage(log, tmp_path / "reports", None, now=LATER, state_dir=tmp_path / "state",
+               rules=rules)
+    (grace,) = seen
+    return grace
+
+
+def test_an_operator_ledger_rule_never_lengthens_the_campaign_wait(tmp_path, monkeypatch):
+    shipped = behaviours.from_config(cfg())
+    without = _grace(tmp_path / "a", monkeypatch, shipped)
+    write(tmp_path / "b" / "state", _ledger_rule("service_chain", 600, "op-chain")
+          + _ledger_rule("client_mix", 600, "op-mix"))
+    at_limit = behaviours.load_all(cfg(), tmp_path / "b" / "state")
+    assert {"op-chain", "op-mix"} <= set(at_limit.kinds())
+    assert _grace(tmp_path / "b", monkeypatch, at_limit) == without
+    # Past the limit (a rule set built in code, not read from a file): the wait still
+    # follows the shipped rules only.
+    (long_rule,) = behaviours.check_operator_text(
+        _ledger_rule("service_chain", 600, "op-long")).entries
+    long_rule = long_rule.model_copy(update={"window_seconds": 3600})
+    long_rule._origin = "operator"
+    past = behaviours.RuleSet(list(shipped.rules) + [long_rule])
+    assert _grace(tmp_path / "c", monkeypatch, past) == without
 
 
 def _actor_records(tmp_path, n_shipped: int, n_operator: int) -> list:
@@ -586,9 +783,38 @@ def test_a_campaign_matched_only_by_an_operator_rule_waits_for_the_model(tmp_pat
     assert len(out["deferred"]) == 1 and out["written"] == []
 
 
+def _walks(tmp_path, rules, llm, cap: int):
+    """Three sources each walking five item ids, triaged with ``rules`` and a cap of
+    ``cap`` model calls."""
+    events = []
+    for n, ip in enumerate(("198.51.100.91", "198.51.100.92", "198.51.100.93")):
+        events += [trap_event("http", "command", ip, f"http-w{n}", n * 30 + i / 60,
+                              client="lab/1.0",
+                              data={"method": "GET", "path": f"/api/items/{i}",
+                                    "status": 200, "seq": i + 1,
+                                    "route": "/api/items/{id}", "object_id_count": i + 1})
+                   for i in range(5)]
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    log = write_log(tmp_path / "log.jsonl", events)
+    out = run_triage(log, tmp_path / "reports", llm, now=LATER, state_dir=tmp_path / "state",
+                     rules=rules, max_llm_calls=cap)
+    return out, load_records(tmp_path / "reports")
+
+
 def test_an_operator_rule_never_raises_the_call_cap(tmp_path):
+    write(tmp_path / "op" / "state", rule())
+    operator = behaviours.load_all(cfg(), tmp_path / "op" / "state")
     llm = FakeJsonLLM(GOOD_TRIAGE)
-    out, reports = _triage(tmp_path, llm, max_llm_calls=0)
-    assert llm.calls == [] and out["llm_calls"] == 0
-    (r,) = load_records(reports)
-    assert not r.llm_used and [b.id for b in r.behaviours] == ["op-walk"]
+    out, records = _walks(tmp_path / "op", operator, llm, cap=1)
+    assert len(llm.calls) == 1 and out["llm_calls"] == 1
+    assert len(records) == 3 and out["deferred"] == []
+    assert sorted(r.llm_used for r in records) == [False, False, True]
+    assert all([b.id for b in r.behaviours] == ["op-walk"] for r in records)
+    # The same three campaigns matched by the same rule shipped: the same outcome.
+    shipped = behaviours.RuleSet([behaviours.check_operator_text(rule()).entries[0]
+                                  .model_copy()])
+    shipped.rules[0]._origin = "shipped"
+    llm2 = FakeJsonLLM(GOOD_TRIAGE)
+    out2, records2 = _walks(tmp_path / "shipped", shipped, llm2, cap=1)
+    assert len(llm2.calls) == 1 and out2["deferred"] == []
+    assert sorted(r.llm_used for r in records2) == [False, False, True]
