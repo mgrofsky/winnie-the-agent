@@ -178,6 +178,19 @@ def test_the_filters_keep_their_hash_and_api_parameters(signed_in, lab):
         assert param in asked[-1], param
     expect(bar(page).locator(".filterbar-chip")).to_have_count(4)
     expect(toggle(page, "Indicators").locator(".filterbar-count")).to_have_text("1")
+    # Choosing another indicator replaces the older link's signal (`signal` narrows every
+    # group, so the other indicator is served here).
+    serve_many_signals(page, 1)
+    page.goto(f"{lab.base_url}/#/records?signal=path-env")
+    page.wait_for_load_state("networkidle")
+    expect(rows(page)).to_have_count(1)
+    toggle(page, "Indicators").click()
+    panel(page, "Indicators").get_by_role(
+        "button", name=re.compile(r"^synthetic signal 00 \d+$")).click()
+    expect(page).to_have_url(re.compile(r"indicator=synthetic-signal-00"))
+    assert "signal=path-env" not in page.url
+    expect(toggle(page, "Indicators").locator(".filterbar-count")).to_have_text("1")
+    page.unroute(re.compile(r"/api/records\?"))
     # The page's own links carry each kind's value.
     with page.expect_response(re.compile(r"/api/records\?.*behaviour=")):
         page.goto(f"{lab.base_url}/#/records?behaviour=discovered-routes-used&indicator=artex-ua-norma")

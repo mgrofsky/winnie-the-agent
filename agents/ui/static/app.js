@@ -2201,7 +2201,9 @@
     const sections = kinds.map((k) => {
       const items = k.opts.slice().sort((a, b) => b.count - a.count).map((o) => {
         const ref = "opt:" + o.param + ":" + o.value;
-        const b = button("", () => go({ [o.param]: o.on ? "" : o.value }, { open: g.key, focus: ref,
+        // Choosing an option replaces an older link's `signal` filter shown in the same group.
+        const replaces = o.param !== "signal" && g.opts.some((x) => x.param === "signal" && x.on) ? { signal: "" } : {};
+        const b = button("", () => go(Object.assign({ [o.param]: o.on ? "" : o.value }, replaces), { open: g.key, focus: ref,
           narrow: entry.box ? entry.box.value : "" }), ("filterbar-option " + o.cls).trim());
         b.append(el("span", { cls: "filterbar-check", attrs: { "aria-hidden": "true" } }),
           el("span", { cls: "filterbar-label", text: o.label }),

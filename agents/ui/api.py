@@ -645,8 +645,9 @@ FEED_SIGNAL_PREFIX = "feed."
 
 
 def feed_signal_id(feed_id: str) -> str:
-    """The Signals id of a feed's matches: the feed id after ``feed.``, which keeps it apart
-    from behaviour and indicator ids and gives every feed id the signal form."""
+    """The signal id of a feed's matches (the Feeds filter): the feed id after ``feed.``,
+    which keeps it apart from behaviour and indicator ids and gives every feed id the signal
+    form."""
     return FEED_SIGNAL_PREFIX + feed_id
 
 
@@ -658,7 +659,7 @@ RULE_INCOMPLETE_SIGNAL = "rule.incomplete"
 
 
 def rule_signal_id(source_id: str, rule_id: str) -> str:
-    """The Signals id of a Sigma or YARA rule's matches: ``rule.<source id>.<rule id>``;
+    """The signal id of a rule's matches (the Rules filter): ``rule.<source id>.<rule id>``;
     for events or files whose matching did not finish (no source or rule),
     ``rule.incomplete``."""
     if not source_id and not rule_id:
@@ -667,15 +668,15 @@ def rule_signal_id(source_id: str, rule_id: str) -> str:
 
 
 def attack_signal_id(technique: str) -> str:
-    """The Signals id of an ATT&CK technique a matched rule names: ``attack.<id>``, the id
-    in lower case (``attack.t1059.004``)."""
+    """The signal id of an ATT&CK technique a matched rule names (the Rules filter):
+    ``attack.<id>``, the id in lower case (``attack.t1059.004``)."""
     return ATTACK_SIGNAL_PREFIX + technique.lower()
 
 
 MALWARE_SIGNAL_PREFIX = "malware."
 _SLUG_RUN = re.compile(r"[^a-z0-9]+")
-# Trap signals the console lists with the Signals (type "trap"), by name prefix: the model
-# server and MCP traps'. Other traps' signals show on the record only.
+# Trap signals the console lists in the Behaviours filter (type "trap"), by name prefix: the
+# model server and MCP traps'. Other traps' signals show on the record only.
 TRAP_SIGNAL_PREFIXES = ("llm_", "mcp_")
 
 
@@ -687,9 +688,9 @@ def _trap_signals(r: TriageRecord) -> list[tuple[str, str, str]]:
 
 
 def malware_signal_id(family: str) -> Optional[str]:
-    """The Signals id of a malware family a captured upload's hash was known as: the family
-    in lower case with every other run of characters a dash, after ``malware.``; None when
-    nothing is left."""
+    """The signal id (the Feeds filter) of a malware family a captured upload's hash was
+    known as: the family in lower case with every other run of characters a dash, after
+    ``malware.``; None when nothing is left."""
     slug = _SLUG_RUN.sub("-", str(family).lower()).strip("-")[:56].strip("-")
     return MALWARE_SIGNAL_PREFIX + slug if slug else None
 

@@ -299,8 +299,8 @@ or the model gave nothing, `refused` when the answer was screened out, `canned` 
 model). The User-Agent is the event's `client`.
 
 `data.signal` names the strongest hint and `data.signals` lists all of them; triage counts
-each one on the campaign, and the console lists them under Trap signals in the Records
-screen's Behaviours filter:
+each one on the campaign, and the console lists them in the Records screen's Behaviours
+filter:
 
 | Signal | When |
 |---|---|
@@ -2521,10 +2521,9 @@ Known limits:
   `rule Redis dump directory changed (by Example Author): high, 2 events`.
 - **In the console** each rule is an option, `rule.<source id>.<rule id>`, labelled with its
   title and author, in the Records screen's Rules filter (`rule=` on `/api/records`), and
-  each technique such a rule names is an option, `attack.<id>` (lower case), under its
-  ATT&CK techniques heading. Events whose
-  matching did not finish are their own option, `rule.incomplete`, and a digest line
-  `rule matching did not finish, N events`.
+  each technique such a rule names is an option in the same filter, `attack.<id>` (lower
+  case). Events whose matching did not finish are their own option, `rule.incomplete`, and
+  a digest line `rule matching did not finish, N events`.
 - Rule authors are credited wherever a rule's title is shown, as the Detection Rule License
   that SigmaHQ's rules carry asks.
 - **Hiding titles.** A rule source whose provider asks that rule titles stay private can be
@@ -2679,8 +2678,7 @@ than twice `follow_max_idle_s` plus `max_run_seconds` plus 30 s, and failing aft
 With `[connector.malwarebazaar]` on, Winnie asks abuse.ch MalwareBazaar what it knows about
 each file a captured FTP or S3 upload left whole in the quarantine. A known file's row on
 the record page then shows its malware family, the date MalwareBazaar first saw it and its
-file type, and the Records Feeds filter lists each family under Malware families
-(`malware.<family>`). Nothing acts on an answer.
+file type, and the Records Feeds filter lists each family (`malware.<family>`). Nothing acts on an answer.
 
 What is sent: the SHA-256 of the upload, taken from the quarantine's own metadata file,
 never a hash named in attacker text, in `POST https://mb-api.abuse.ch/api/v1/` with
@@ -3149,16 +3147,17 @@ protocol, judgement, honeytoken use, source, country and text.
     [What kind of network](#what-kind-of-network)).
   - **Frameworks**: the frameworks indicators name (for example `ARTEX 4`).
   - **Techniques**: the most common ATT&CK techniques of the records.
-  - **Behaviours**: behaviour rule matches, and the model server and MCP trap signals
-    under their own heading.
+  - **Behaviours**: behaviour rule matches, and the model server and MCP trap signals.
   - **Indicators**: indicator matches.
   - **Feeds**: one option per threat feed whose entries held a record's source or the
     SHA-256 of a file it uploaded (`[feeds]`), and the malware families MalwareBazaar
-    named for uploads under their own heading. A record's page lists its address feed
-    matches with the feed's name, the matched network and the feed's date, and its Files
-    table names the hash feeds beside each matched upload's hash.
+    named for uploads. A record's page lists its address feed matches with the feed's
+    name, the matched network and the feed's date, and its Files table names the hash
+    feeds beside each matched upload's hash.
   - **Rules**: rule matches from the rule sources, and the ATT&CK techniques those rules
-    name under their own heading.
+    name.
+- A group that holds both of its kinds lists each under a heading: Behaviour matches and
+  Trap signals, Feed matches and Malware families, Rule matches and ATT&CK techniques.
 - The Behaviours, Indicators, Feeds and Rules groups list up to 30 options each, so many
   rule matches leave the behaviours and indicators in view.
 - A panel with more than ten options starts with a box that narrows the list as you type,
@@ -3188,10 +3187,14 @@ protocol, judgement, honeytoken use, source, country and text.
   the records kept (`[agents] record_retention_days`) and links its earlier records: the
   Records list filtered to that source, an IPv6 source as its /64 (`src=2001:db8:1:2::/64`).
 - The same filters are on `/api/records`: `identity` (a class), `net` (a network class),
-  `framework` (a name, any case), `technique` (an ATT&CK id) and `signal` (a behaviour or
-  indicator id). Each answer carries `facets`: the identity classes, network classes
-  (`networks`), frameworks, techniques and signals of the matching records with their
-  counts, and each item's `signals.identity` and `geo.netclass`.
+  `framework` (a name, any case), `technique` (an ATT&CK id), `behaviour` (a behaviour or
+  trap signal id), `indicator` (an indicator id), `feed` (`feed.<id>` or
+  `malware.<family>`), `rule` (`rule.<source id>.<rule id>`, `rule.incomplete` or
+  `attack.<id>`) and `signal` (an id of any of those four kinds). Each answer carries
+  `facets`: the identity classes, network classes (`networks`), frameworks, techniques and
+  signals of the matching records with their counts (each signal with its `type`:
+  `behaviour`, `trap`, `indicator`, `feed` or `rule`), and each item's `signals.identity`
+  and `geo.netclass`.
 
 ### What this is
 
