@@ -582,7 +582,7 @@ def _otx_lookup(cp: ConfigParser, args, state: Path, reports: Path, networks, kn
     if args.target == "lookup" and settings.enabled and settings.lookup == "on":
         try:
             excluded = networks() + otx.own_networks(cp)
-            blocklist_file = runtime.respond_settings(cp).blocklist_file
+            blocklist_file = runtime.respond_settings(cp, state).blocklist_file
         except ValueError as exc:
             return {"error": f"[respond]: {str(exc)[:160]}; nothing looked up"}
         candidates = otx.candidates_path(settings,

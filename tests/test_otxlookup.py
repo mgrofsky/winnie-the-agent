@@ -805,6 +805,22 @@ def test_the_cli_command(tmp_path, capsys):
     assert main(args) == 2
 
 
+def test_the_cli_lookup_with_the_lookup_on_reaches_the_command(tmp_path, capsys):
+    """``otx lookup`` with ``lookup = true`` reads ``[respond]`` for the candidates' folder
+    and runs; a dry test sends nothing and writes no answer file."""
+    from agents.__main__ import main
+
+    ini = tmp_path / "c.ini"
+    ini.write_text(f"[{otx.SECTION}]\nenabled = true\nlookup = true\n"
+                   "secret_env = WINNIE_OTX_KEY\n")
+    state = tmp_path / "st"
+    code = main(["otx", "lookup", "--test", "198.51.100.7", "--dry-run", "--config", str(ini),
+                 "--reports-dir", str(tmp_path), "--state-dir", str(state)])
+    said = capsys.readouterr()
+    assert code == 0 and "not looked up" in said.out + said.err
+    assert not otxlookup.answer_path(state, otx.OtxSettings.from_config(None)).exists()
+
+
 def test_ship_runs_the_lookup_after_the_submission_only_when_it_is_on(tmp_path, monkeypatch):
     from agents.__main__ import _run
 
