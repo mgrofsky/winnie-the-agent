@@ -1233,6 +1233,11 @@ def run(settings: RulesSettings, state_dir, log_path, *, rules=None, dry_run: bo
             waiting = pending[i:]
             summary["time_bound"] = True
             break
+        # An event queued before its source was named known is dropped: no retry and no
+        # incomplete match.
+        if known and known.holds(entry["a"]):
+            summary["known_lines"] = summary.get("known_lines", 0) + 1
+            continue
         rec = _record_at(log_path, entry["o"])
         if rec is not None and _line_digest(rec) == entry["d"] and rules.rule_count:
             found, complete = rules.match_detail(

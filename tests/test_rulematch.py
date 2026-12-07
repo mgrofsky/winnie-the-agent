@@ -259,6 +259,20 @@ def test_a_queued_event_finishes_at_the_next_run_with_the_larger_budget(stage):
     assert len(_rows(state)) == 3 and _kinds(state) == []
 
 
+def test_an_event_queued_before_its_source_was_named_known_is_dropped(stage):
+    from agents import knownsources
+    log, state = stage
+    limits = sigmamatch.Limits(event_time_ms=0, retry_time_ms=5_000)
+    write_log(log, [_line(0, "wget a"), _line(1, "wget b", ip="192.0.2.11")])
+    out = run(_settings(limits=limits), state, log, rules=_cut_rules(), now=NOW)
+    assert out["queued"] == 2 and out["pending"] == 2
+    known = knownsources.from_entries([("scanner", "192.0.2.10")])
+    out = run(_settings(limits=limits, known=known), state, log, rules=_cut_rules(), now=NOW)
+    # Only the other source's event is tried again; the known one leaves no match at all.
+    assert out["retried"] == 1 and out["pending"] == 0 and out["known_lines"] == 1
+    assert {r[2] for r in _rows(state)} == {"192.0.2.11"}
+
+
 def test_a_full_queue_and_a_lost_line_are_never_silent(stage):
     log, state = stage
     limits = sigmamatch.Limits(event_time_ms=0, retry_time_ms=0)
