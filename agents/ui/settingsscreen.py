@@ -114,6 +114,7 @@ SHOWN: dict[str, frozenset[str]] = {
                            "max_json_depth", "max_age_hours", "stale_hours", "slack_s",
                            "record_wait_s", "repeat_window_s", "max_signatures_per_source",
                            "max_pending", "max_index_sources"}),
+    "actor": frozenset({"enabled", "model", "max_calls_per_run", "max_sources"}),
     "geoip": frozenset({"attribution"}),
     "netclass": frozenset({"enabled", "names"}),
     "rdns": frozenset({"enabled", "timeout_seconds", "max_lookups_per_run", "cache_hours",
@@ -130,6 +131,7 @@ DOCS: dict[str, str] = {
     "scenario": "configuration.md", "listeners": "configuration.md",
     "agents": "configuration.md", "respond": "configuration.md",
     KNOWN: "configuration.md#known-sources", "rules": "configuration.md",
+    "actor": "actor-assessment.md",
     "suricata": "configuration.md", "connector.otx": "configuration.md",
     "connector.s3_events": "configuration.md",
 }

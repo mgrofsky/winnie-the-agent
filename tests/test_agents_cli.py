@@ -45,6 +45,22 @@ def test_run_all_without_model_and_dry_run(tmp_path, monkeypatch):
     assert list((tmp_path / "reports" / "daily").glob("*.md"))
 
 
+def test_run_all_assesses_sources_after_triage_unless_actor_is_off(tmp_path, monkeypatch):
+    args = _setup(tmp_path, monkeypatch)
+    summary = cli.run(["run-all", *args])
+    assert summary["actors"]["sources"] == 2 and summary["actors"]["model_calls"] == 0
+    assert sorted(p.name for p in (tmp_path / "reports" / "actors").iterdir()) == \
+        ["192.0.2.4.json", "203.0.113.5.json"]
+    off = tmp_path / "off"
+    off.mkdir()
+    args = _setup(off, monkeypatch)
+    with open(off / "config.ini", "a", encoding="utf-8") as f:
+        f.write("[actor]\nenabled = false\n")
+    summary = cli.run(["run-all", *args])
+    assert "actors" not in summary
+    assert not (off / "reports" / "actors").exists()
+
+
 def test_missing_log_on_a_new_sensor_is_nothing_to_do(tmp_path, caplog):
     cfg = tmp_path / "config.ini"
     cfg.write_text("[honeypot]\nlog_file = nope.jsonl\n")

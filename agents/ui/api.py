@@ -57,6 +57,7 @@ Everything returned here was typed by attackers or derived from it. The rules:
 from __future__ import annotations
 
 import bisect
+import dataclasses
 import datetime
 import getpass
 import hashlib
@@ -79,7 +80,7 @@ from typing import Callable, Optional
 
 from pydantic import ValidationError
 
-from agents import analyses, identity, ruletitles, triage
+from agents import actor, analyses, identity, ruletitles, triage
 from agents.budget import ip_key
 from agents.chain import source_key
 from agents.feeds import FeedsSettings
@@ -643,6 +644,7 @@ class _Signals:
     rule_ids: frozenset[str] = frozenset()        # rule matches and their ATT&CK techniques
     identity: tuple[str, str] = ("unidentified", "Unidentified")   # (class, label)
     net: str = ""                            # network class of the source, or empty
+    actor: str = ""                          # the source's actor assessment key, or empty
 
 
 FEED_SIGNAL_PREFIX = "feed."
@@ -807,6 +809,7 @@ def _facets(groups: dict[str, list[_Signals]]) -> dict:
         techniques.update(sig.covers)
     identities: Counter = Counter(sig.identity[0] for sig in groups["identity"])
     nets: Counter = Counter(sig.net for sig in groups["net"] if sig.net)
+    actors: Counter = Counter(sig.actor for sig in groups.get("actor", ()) if sig.actor)
 
     def top(counts: Counter, keep, cap: int) -> list:
         ranked = sorted((k for k in counts if k in keep), key=lambda k: (-counts[k], k))
@@ -827,22 +830,59 @@ def _facets(groups: dict[str, list[_Signals]]) -> dict:
         signals += [{"id": k, "label": info[k][0], "type": info[k][1], "records": counts[k]}
                     for k in top(counts, info, FACET_SIGNALS)]
 
-    return {"frameworks": [{"name": framework_names[k], "records": frameworks[k]}
-                           for k in top(frameworks, framework_names, FACET_FRAMEWORKS)],
-            "techniques": [{"id": k, "name": technique_names[k], "records": techniques[k]}
-                           for k in top(techniques, technique_names, FACET_TECHNIQUES)],
-            "signals": signals,
-            "identities": [{"class": k, "records": identities[k]}
-                           for k in identity.CLASSES if identities[k]],
-            "networks": [{"class": k, "records": nets[k]} for k in NETCLASS_CLASSES if nets[k]]}
+    out = {"frameworks": [{"name": framework_names[k], "records": frameworks[k]}
+                          for k in top(frameworks, framework_names, FACET_FRAMEWORKS)],
+           "techniques": [{"id": k, "name": technique_names[k], "records": techniques[k]}
+                          for k in top(techniques, technique_names, FACET_TECHNIQUES)],
+           "signals": signals,
+           "identities": [{"class": k, "records": identities[k]}
+                          for k in identity.CLASSES if identities[k]],
+           "networks": [{"class": k, "records": nets[k]} for k in NETCLASS_CLASSES if nets[k]]}
+    # Actor assessments (``agents.actor``): present only when a record's source has one.
+    if actors:
+        out["actors"] = [{"key": k, "label": actor.LABELS[k], "records": actors[k]}
+                         for k in actor.KEYS if actors[k]]
+    return out
 
 
 def source_group(value: object) -> Optional[str]:
     """The source a record or filter value belongs to, grouped as source state and campaigns
     group them (an IPv4 address, or an IPv6 /64 written ``2001:db8:1:2::/64``), or None for
-    anything that is not an address or a /64."""
-    key = source_key(value)
-    return ip_key(key) if key is not None else None
+    anything that is not an address or a /64. The actor stage groups by the same function."""
+    return actor.source_group(value)
+
+
+def actor_summary(a: actor.Assessment) -> dict:
+    """The short form of a source's actor assessment on a Records list item."""
+    return {"key": a.assessment, "label": a.label, "confidence": a.confidence,
+            "basis": a.basis}
+
+
+def actor_view(a: actor.Assessment, titles: ruletitles.TitlePolicy, mask) -> dict:
+    """A source's actor assessment for the record page, in the standard format: every
+    category in order with its rows (an empty list where there are none), then the rows
+    against. A rule match row whose source hides its titles shows the rule id; row text is
+    masked like other attacker text."""
+    cited = set(a.cites)
+
+    def text(r: actor.Row) -> str:
+        source, _, rule_id = r.rule.partition("/")
+        if r.rule and titles.hides(source):
+            return f"Rule match: {rule_id}"[:actor.ROW_TEXT_MAX]
+        return mask(r.text) or ""
+
+    def row(r: actor.Row, i: Optional[int] = None) -> dict:
+        out = {"text": text(r), "origin": r.origin}
+        if i is not None:
+            out["cited"] = i in cited
+        return out
+
+    return {**actor_summary(a), "source": a.source, "records": a.records,
+            "first_seen": a.first_seen, "last_seen": a.last_seen, "updated": a.updated,
+            "categories": [{"key": c, "label": actor.CATEGORY_LABELS[c],
+                            "rows": [row(r, i) for i, r in enumerate(a.evidence)
+                                     if r.category == c]} for c in actor.CATEGORIES],
+            "against": [row(r) for r in a.against]}
 
 
 def _record_groups(r: TriageRecord) -> frozenset[str]:
@@ -878,6 +918,7 @@ class _Records:
     signals: dict[str, _Signals] = field(default_factory=dict)
     groups: dict[str, frozenset[str]] = field(default_factory=dict)   # id -> source groups
     by_source: dict[str, list[tuple]] = field(default_factory=dict)   # see ``_by_source``
+    actors: dict[str, actor.Assessment] = field(default_factory=dict)  # source -> assessment
     # id -> ``[known_sources]`` entry name of each record of a known source.
     known: dict[str, str] = field(default_factory=dict)
     # The same without the records of known sources (what the console shows by default);
@@ -1144,6 +1185,9 @@ class Api:
     # ``[rules] enabled``: with rule matching off no rule source makes new matches, so none
     # counts as on.
     rules_on: bool = False
+    # ``[actor] enabled``: the per-source actor assessments under ``<reports>/actors`` are
+    # shown. Off, they are not read and every answer is as without them.
+    actor_enabled: bool = True
     # The shipped indicator and behaviour rules for the Rules screen: a callable returning
     # (IndicatorSet or None, RuleSet or None, {"indicators": on, "behaviours": on}); None
     # reads the files under ``paths.detections``.
@@ -1166,7 +1210,8 @@ class Api:
         self._connectors_built = False
         self._connectors_value: object = None
         p = self.paths
-        self._records = _DirCache((p.reports / "sessions", p.reports / "campaigns"),
+        self._records = _DirCache((p.reports / "sessions", p.reports / "campaigns",
+                                   actor.folder(p.reports)),
                                   self._load_records, self.cache_seconds, self.clock,
                                   also=lambda: (self._geo_generation(), self._titles()))
         self._queue = _DirCache((p.state / "approvals",), self._load_queue,
@@ -1341,21 +1386,36 @@ class Api:
                     log.warning("skipping invalid record %s", name[:80])
         known = {r.id: name for r in records
                  if (name := triage.known_entry(r, self.known_sources)) is not None}
-        signals = {r.id: _signals_of(self._shown(r), self._rule_kinds) for r in records}
-        full = self._built(records, signals, known)
+        # Each source's actor assessment (``agents.actor``), when the feature is on; a file
+        # that does not validate is left out. A known source's record carries none: the
+        # stage leaves known sources out, so a file left from before is not theirs.
+        actors = actor.load_all(self.paths.reports) if self.actor_enabled else {}
+        signals = {}
+        for r in records:
+            sig = _signals_of(self._shown(r), self._rule_kinds)
+            found = actors.get(source_group(r.src_ip)) if actors and r.id not in known else None
+            signals[r.id] = dataclasses.replace(sig, actor=found.assessment) if found else sig
+        full = self._built(records, signals, known, actors)
         if known:
-            full.hidden = self._built([r for r in records if r.id not in known], signals, {})
+            full.hidden = self._built([r for r in records if r.id not in known], signals, {},
+                                      actors)
         return full
 
     @staticmethod
-    def _built(records: list[TriageRecord], signals: dict, known: dict) -> _Records:
+    def _built(records: list[TriageRecord], signals: dict, known: dict,
+               actors: dict) -> _Records:
         stamps = {r.id: _stamp(r) for r in records}
         floor = datetime.datetime.min.replace(tzinfo=UTC)
         newest = sorted(records, key=lambda r: stamps[r.id] or floor, reverse=True)
         groups = {r.id: _record_groups(r) for r in records}
         return _Records(newest=newest, ranked=rank(records), by_id={r.id: r for r in records},
                         stamps=stamps, groups=groups, by_source=_by_source(records, groups),
-                        signals={r.id: signals[r.id] for r in records}, known=known)
+                        signals={r.id: signals[r.id] for r in records}, known=known,
+                        actors=actors)
+
+    def _actor_of(self, r: TriageRecord) -> Optional[actor.Assessment]:
+        """The actor assessment of ``r``'s source, or None (see ``_actor_for``)."""
+        return self._actor_for(r, self._records.get(), self._masker())
 
     @staticmethod
     def _show_known(query: Optional[dict[str, str]]) -> bool:
@@ -1727,16 +1787,52 @@ class Api:
             if len(q) > 200:
                 raise _BadQuery
             items = [r for r in items if q in _haystack(r)]
-        items, facets = self._signal_filter(items, recs.signals, query)
+        if not self.actor_enabled:
+            # With [actor] off the filter does not exist: the value is ignored, as before.
+            query = {k: v for k, v in query.items() if k != "actor"}
+        mask = self._masker()
+        items, facets = self._signal_filter(items, self._actor_signals(items, recs, mask), query)
         page = paginate(items, query)
-        page["items"] = [{**_summary(self._shown(r)), "signals": _signals_view(recs.signals[r.id]),
-                          **({"known_source": recs.known[r.id]} if r.id in recs.known else {})}
-                         for r in page["items"]]
+        page["items"] = [self._listed(r, recs, mask) for r in page["items"]]
         page["facets"] = facets
         page["sort"] = sort
         if self.geo is not None:
             page["geo"] = bool(getattr(self.geo, "enabled", True))
         return 200, self._known_info(page, query)
+
+    def _listed(self, r: TriageRecord, recs: _Records, mask) -> dict:
+        """One Records list item; ``known_source`` is added for a known source's record and
+        ``actor`` when its source's assessment is shown (``_actor_for``)."""
+        item = {**_summary(self._shown(r)), "signals": _signals_view(recs.signals[r.id]),
+                **({"known_source": recs.known[r.id]} if r.id in recs.known else {})}
+        found = self._actor_for(r, recs, mask)
+        if found is not None:
+            item["actor"] = actor_summary(found)
+        return item
+
+    @staticmethod
+    def _actor_for(r: TriageRecord, recs: _Records, mask) -> Optional[actor.Assessment]:
+        """The actor assessment shown for ``r``, or None: none stored, the feature off, the
+        aggregated unverified record, a known source's record (the stage leaves known
+        sources out), or a source that masking would change. The list item, the ``actor``
+        facet and filter, and the record page all follow this."""
+        found = recs.actors.get(source_group(r.src_ip)) if recs.actors else None
+        if found is None or r.id in recs.known or mask(r.src_ip) != r.src_ip:
+            return None
+        return found
+
+    def _actor_signals(self, items: list[TriageRecord], recs: _Records,
+                       mask) -> dict[str, _Signals]:
+        """``recs.signals`` with the actor key cleared on each record whose assessment
+        ``_actor_for`` does not show; decided per request, as the mask can change."""
+        hidden = [r.id for r in items
+                  if recs.signals[r.id].actor and self._actor_for(r, recs, mask) is None]
+        if not hidden:
+            return recs.signals
+        out = dict(recs.signals)
+        for rid in hidden:
+            out[rid] = dataclasses.replace(out[rid], actor="")
+        return out
 
     @staticmethod
     def _signal_filter(items: list[TriageRecord], index: dict[str, _Signals],
@@ -1746,10 +1842,10 @@ class Api:
         trap signal id), ``indicator`` (an indicator id), ``feed`` (``feed.<feed id>`` or
         ``malware.<family>``), ``rule`` (``rule.<source id>.<rule id>``, ``rule.incomplete``
         or ``attack.<technique>``), ``signal`` (an id of any of those four kinds),
-        ``identity`` (a class of ``agents.identity``) and ``net`` (a network class of
-        ``agents.netclass``), and the facets of what remains. Each facet group is counted
-        over the records that match every filter but its own, so an entry's count is the
-        list it selects."""
+        ``identity`` (a class of ``agents.identity``), ``net`` (a network class of
+        ``agents.netclass``) and ``actor`` (an actor assessment key of ``agents.actor``),
+        and the facets of what remains. Each facet group is counted over the records that
+        match every filter but its own, so an entry's count is the list it selects."""
         framework = (query.get("framework") or "").strip()
         technique = (query.get("technique") or "").strip().upper()
         signal = (query.get("signal") or "").strip()
@@ -1761,6 +1857,9 @@ class Api:
             raise _BadQuery
         net = (query.get("net") or "").strip()
         if net and net not in NETCLASS_CLASSES:
+            raise _BadQuery
+        who = (query.get("actor") or "").strip()
+        if who and who not in actor.KEYS:
             raise _BadQuery
         if framework and not FRAMEWORK_RE.fullmatch(framework):
             raise _BadQuery
@@ -1779,7 +1878,8 @@ class Api:
                     for kind, attr in SIGNAL_KINDS.items()},
                  "signal": (lambda s: signal in s.signal_ids) if signal else None,
                  "identity": (lambda s: s.identity[0] == ident) if ident else None,
-                 "net": (lambda s: s.net == net) if net else None}
+                 "net": (lambda s: s.net == net) if net else None,
+                 "actor": (lambda s: s.actor == who) if who else None}
         pairs = [(r, index[r.id]) for r in items]
 
         def keep(*but: str) -> list[tuple[TriageRecord, _Signals]]:
@@ -1834,6 +1934,8 @@ class Api:
             out["known_source"] = known
         if (history := self._source_history(r)) is not None:
             out["source_history"] = history
+        if (found := self._actor_of(r)) is not None:
+            out["actor"] = actor_view(found, self._titles(), self._masker())
         if r.indicator_matches or r.behaviours or r.feed_matches or r.rule_matches:
             out["findings"] = self._findings(r)
         if r.src_shodan is not None:

@@ -1349,6 +1349,13 @@ td .badge.fw { margin-inline-start: var(--s2); }
 .net-unknown { --net: var(--text-faint); border-style: dashed; }
 .chip-net[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
 .map-row-where .net { margin-inline-start: var(--s2); }
+/* A source's actor assessment: a tag beside the address, and the record page's rows. */
+.actor-tag { margin-inline-start: var(--s2); font-size: 0.85em; white-space: nowrap; }
+.chip-actor[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.actor-rows { margin: 0; padding-inline-start: var(--s4); }
+.actor-rows li { overflow-wrap: anywhere; }
+.actor-cited { list-style: none; margin-inline-start: calc(-1 * var(--s3)); }
+.actor-mark { color: var(--accent); }
 
 .filters {
   display: flex;

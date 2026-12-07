@@ -234,6 +234,7 @@ def _ui(args, cp: ConfigParser, base: Path, *, data_dir: Path, reports: Path, st
     file_state, file_problem = settingsscreen.file_state(cp, cfg_error)
     configuration = settingsscreen.configuration(settingsscreen.from_running(cp), file_state,
                                                  file_problem, problems)
+    from agents.actor import enabled as actor_enabled
 
     def shipped_rules():
         # The configured shipped rules, listed even when their section is off.
@@ -270,6 +271,7 @@ def _ui(args, cp: ConfigParser, base: Path, *, data_dir: Path, reports: Path, st
               feed_settings=feed_settings, feed_settings_error=feed_error,
               suricata_show_titles=suricata_titles, suricata_on=suricata_on,
               rules_on=rules_on, shipped_rules=shipped_rules,
+              actor_enabled=actor_enabled(cp),
               # _run has refused a malformed [known_sources] before the console starts.
               known_sources=knownsources.load(cp)[0],
               actions=settings.actions, configuration=configuration)
@@ -517,6 +519,31 @@ def _analyses_store(cp: ConfigParser, state: Path, llm):
                                   reuse.max_entries)
 
 
+def _actors_on(cp: ConfigParser) -> bool:
+    """Whether run-all runs the actor stage: ``[actor] enabled`` (on by default). A section
+    that does not read runs the stage, which then reports the error."""
+    from agents import actor
+
+    try:
+        return actor.ActorSettings.from_config(cp).enabled
+    except actor.ConfigError:
+        return True
+
+
+def _actor_view(cp: ConfigParser, reports: Path, source: Optional[str], as_json: bool,
+                state: Path, detections: Path) -> dict:
+    """``actors --source <addr>``: one stored assessment, read only, with rule titles
+    hidden as ``[feeds]`` and ``[suricata]`` say now."""
+    from agents import actor, ruletitles
+
+    try:
+        settings = actor.ActorSettings.from_config(cp)
+    except actor.ConfigError as exc:
+        return {"error": str(exc)[:200]}
+    return actor.command(reports, source, as_json, settings,
+                         ruletitles.from_config(cp, state, detections))
+
+
 def _netclass(cp: ConfigParser, validate: bool = False) -> dict:
     """``netclass``: the network-class data and range files ``[netclass]`` names, what
     loaded from each, and the files or entries refused. Reads only; with ``--validate`` a
@@ -569,7 +596,7 @@ def _known(cp: ConfigParser, target: Optional[str], address: Optional[str]) -> d
 # [respond] never_act_on does, rather than judge, act on or share a known source.
 _KNOWN_REQUIRED = ("triage", "respond", "digest", "tune", "detect", "ship", "run-all",
                    "queue", "approve", "reject", "unblock", "enforce", "ui", "stix",
-                   "behaviours", "bazaar", "rules", "match")
+                   "behaviours", "bazaar", "rules", "match", "actors")
 
 
 def _match_loop(cp, *, state: Path, reports: Path, data_dir, log_path, source_state,
@@ -678,7 +705,7 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
                                             "enforce", "playbooks", "ui", "stix", "learned",
                                             "analyses", "behaviours", "netclass",
                                             "wordlists", "feeds", "bazaar", "rules",
-                                            "match", "known"])
+                                            "match", "known", "actors"])
     parser.add_argument("target", nargs="?", help="approval id for approve / reject; address "
                                                   "or network for unblock; address for "
                                                   "enforce; fetch or verify for wordlists; "
@@ -756,7 +783,10 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
     parser.add_argument("--action", default=None, metavar="NAME",
                         help="approve / reject --all: only items with this action")
     parser.add_argument("--source", default=None, metavar="ADDRESS",
-                        help="approve / reject --all: only items for this source")
+                        help="approve / reject --all: only items for this source; actors: "
+                             "print this source's assessment")
+    parser.add_argument("--json", action="store_true",
+                        help="actors --source: print the assessment as JSON")
     parser.add_argument("--source-state", default=None, help="per-source state file "
                         "(default $WINNIE_SOURCE_STATE or <repo>/decoy/source_state.json)")
     # Intermixed: a flag between or before the positionals ("feeds fetch --force <id>")
@@ -768,12 +798,14 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
     decide = args.command in ("approve", "reject")
     filters = [f"--{name} {value}" for name, value in (
         ("playbook", args.playbook), ("action", args.action), ("source", args.source))
-        if value is not None]
+        if value is not None and not (name == "source" and args.command == "actors")]
     stray = ([args.item] if args.item is not None and args.command not in ("feeds", "bazaar",
                                                                           "known")
              and not decide else []) + \
         (["--force"] if args.force and args.command not in ("feeds", "bazaar") else []) + \
         (list(args.more) if not decide else []) + (filters if not decide else [])
+    if args.json and args.command != "actors":
+        stray.append("--json")
     if stray:
         parser.error("unrecognized arguments: " + " ".join(stray))
     if args.command == "rules" and args.target == "match" and args.follow:
@@ -866,6 +898,9 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
         return results
     if args.command == "netclass":
         results["netclass"] = _netclass(cp, validate=args.validate)
+        return results
+    if args.command == "actors" and (args.source is not None or args.json):
+        results["actors"] = _actor_view(cp, reports, args.source, args.json, state, detections)
         return results
 
     def _rules_settings():
@@ -1496,6 +1531,15 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
                         end_offset=_triage_bound(), known=known)
 
                 stage("triage", _triage)
+        if args.command == "actors" or (args.command == "run-all" and _actors_on(cp)):
+            def _actors():
+                from agents import actor
+
+                settings = actor.ActorSettings.from_config(cp)
+                return actor.run_actors(reports, settings, llm if settings.model else None,
+                                        titles=_titles(), dry_run=args.dry_run, known=known)
+
+            stage("actors", _actors)
         if args.command in ("respond", "run-all") and \
                 str(respond_cfg.get("enabled", "true")).lower() in ("1", "true", "yes", "on"):
             from agents.respond import run_respond
@@ -1603,7 +1647,7 @@ def log_rotation_status(results: dict, *, log_path, state, readers, local=None,
 def main(argv=None) -> int:
     results = run(argv)
     for name in ("learned", "analyses", "behaviours", "wordlists", "feeds", "bazaar", "rules",
-                 "approvals", "known"):
+                 "approvals", "known", "actors"):
         item = results.get(name)
         if isinstance(item, dict) and "text" in item:
             print(item.pop("text"))
