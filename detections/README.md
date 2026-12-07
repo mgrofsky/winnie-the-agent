@@ -180,6 +180,46 @@ The limits and the order are in
 [configuration.md](../docs/configuration.md#operator-indicators); the Settings part in
 [console.md](../docs/console.md#indicators).
 
+### Operator behaviour rules
+
+An operator's own behaviour rules live in `behaviours.toml` in the state folder, in the
+format of `detections/behaviours/*.toml`, and are edited from the console's Settings screen
+(Behaviour rules) or by hand. The shipped files stay as they are.
+
+    [[rules]]
+    id = "example-admin-paths"
+    kind = "path_set"
+    label = "Example: several admin paths from one source"
+    confidence = "low"
+    paths = ["/example-admin", "/example-console", "/example-export"]
+    min_paths = 2
+
+- The file holds only `[[rules]]` entries of the kinds above: up to 50, at most 256 KiB,
+  with no control or invisible character other than newline and tab, written out or as a
+  TOML escape. At load a rule holding one is left out and reported.
+- A rule lists its paths in `paths`. `paths_file` is refused at save, and at load a rule
+  that names one is left out and reported; the name is never opened.
+- They load after the shipped rules. An id a shipped rule uses (on or off), or one
+  repeated in the file, is left out and reported; a shipped rule is never replaced.
+- The limit of 100 rules in all still holds. Past it, operator rules are left out, the
+  last in the file first, and named.
+- A file that cannot be read or whose content is refused is left out whole and reported;
+  the shipped rules still apply.
+- `[behaviours] enabled = false` turns them off with the shipped ones, and the Rules screen
+  switches them on and off as it does a shipped rule, marked "operator".
+- Operator matches never take the place of shipped ones. A record keeps up to 100 shipped
+  matches as it does with no operator file, then up to 50 operator matches. The Records
+  filter lists up to 30 shipped rule ids and then up to 10 operator ones. In the actor
+  assessment an operator rule is a row "Operator rule: <label>" in the room the other
+  behaviour rows leave, and a last row counts any left out.
+- A rule of a narrative kind can ask the model about a campaign it matches, under the same
+  `max_llm_calls` cap; when the model is down, that campaign waits for it as with a
+  shipped rule.
+
+The limits and the order are in
+[configuration.md](../docs/configuration.md#operator-behaviour-rules); the Settings part in
+[console.md](../docs/console.md#behaviour-rules).
+
 ## Network classes
 
 `detections/networks/*.toml` say what kind of network a source address is on (cloud,

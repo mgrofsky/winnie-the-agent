@@ -148,6 +148,43 @@ before the file, synced to disk with its folder (and, when the write creates the
 with that folder's parent). A write that fails after its record leaves
 a second record with the same change id, marked `"result": "failed"`.
 
+### Behaviour rules
+
+The Behaviour rules part, below Indicators, holds the operator's own behaviour rules,
+beside the shipped ones in `detections/behaviours/`, which are never changed here. They are
+stored in `behaviours.toml` in the state folder, as TOML text in the format of the shipped
+files (`detections/README.md`, "Operator behaviour rules"; see also
+[configuration.md](configuration.md#operator-behaviour-rules)).
+
+- **Counts.** How many shipped and how many operator rules are loaded, or that
+  `[behaviours] enabled` is off, which turns both off. Operator rules left out because there
+  are more than 100 rules in all are named.
+- **The text.** The file's whole text in a text area, with Save. An empty text removes the
+  file. An example to start from is shown below it, with synthetic values.
+- **Problems.** A save that is refused lists each problem, naming the rule by position and
+  id and the field. A rule with `paths_file`, a shipped rule's id or a repeated id is
+  refused. A file on disk that is refused is shown as it is, with its problems, and Save
+  replaces it after a confirmation that says so. A file that cannot be read is named, and
+  Save is refused until it is fixed by hand.
+- **Confirmation.** A save that adds a rule, or changes any field of a rule other than
+  `label`, `description`, `notes` and `sources`, asks first. It lists the ids added,
+  changed and removed and says: new records are matched by these rules from the next
+  pipeline run; a rule of a narrative kind (`discovery_then_use`, `adaptive_retries`,
+  `object_enumeration`, `recovery_probing`, `marker_reuse`) can ask the analyst model about
+  a campaign it matches, within the existing call caps; a playbook that names the rule in
+  `behaviours_any` is triggered by it. A comment, wording change or removal needs no
+  confirmation.
+- **When it takes effect.** At the next pipeline run, for the records it writes; existing
+  records keep their matches. The console's Rules screen and counts follow the file at
+  once.
+- **The Rules screen.** Operator rules are listed with the shipped ones, marked
+  "operator", with the same on/off switch.
+
+`POST /api/settings/behaviours/save` takes and answers the same fields as the indicator
+save, with the same 400, 409 and 503 answers. Each save writes an audit record to
+`reports/response/` (`*-behaviours-*.json`, with the same fields) before the file, synced to
+disk with its folder.
+
 ### Configuration
 
 The Configuration part lists every section and key of `config.ini` as the console read it

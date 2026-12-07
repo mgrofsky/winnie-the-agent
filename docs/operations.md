@@ -3018,6 +3018,25 @@ The next pipeline run labels the records it writes; existing records keep their 
 An empty text removes the file. A file edited by hand is read the same way, and the
 console follows it at once (see [configuration.md](configuration.md#operator-indicators)).
 
+### Adding a behaviour rule from the console
+
+The Settings screen's Behaviour rules part adds the operator's own behaviour rules, kept in
+`behaviours.toml` in the state folder, in the same steps:
+
+1. Open Settings. The Behaviour rules part shows the file's text, or nothing when there is
+   no file; the example below the text area is a starting point.
+2. Add a `[[rules]]` entry of one of the kinds in `detections/README.md`, with an id no
+   shipped rule uses and its paths listed in `paths`, and choose Save.
+3. A refused text lists each problem by rule and field; fix them and save again.
+4. Read the confirmation (the ids added, changed and removed, and what a match can do)
+   and choose Save. An audit record is written to `reports/response/` first.
+5. Check it on the Rules screen, where the rule is listed marked "operator", or with
+   `python -m agents behaviours --log <file>`, which reads the file too.
+
+The next pipeline run matches the records it writes; existing records keep their matches.
+An empty text removes the file (see
+[configuration.md](configuration.md#operator-behaviour-rules)).
+
 ## Operator console
 
 `python -m agents ui` is a local web console over the same files the CLI reads. It shows:
