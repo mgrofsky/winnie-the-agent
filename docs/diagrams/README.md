@@ -54,8 +54,10 @@ below.
 - **Known sources** (flow 31): with actions on, the console's Settings screen adds, edits and
   removes entries in `known_sources.toml` in the state directory. Each pipeline run reads them
   together with `[known_sources]` and publishes the console entries as `known_sources.json`
-  beside the overlay; the SSH honeypot and the protocol traps re-read that file. The match
-  loop reads `known_sources.toml` itself. When the two cannot be read together, a run
+  beside the overlay; the SSH honeypot and the protocol traps re-read that file. A process
+  with `WINNIE_KNOWN_PUBLISHED` set, such as the exporter on AWS that runs ship with its own
+  state folder, reads the published file at each pass and never writes it; a withdrawn list
+  (`"withdrawn": true`) stops that pass. The match loop reads `known_sources.toml` itself. When the two cannot be read together, a run
   publishes an empty list before it stops.
 - **Rule choices and operator rules** (flow 32): with actions on, the console's Rules screen
   turns single indicator and behaviour rules on or off in `rule_choices.toml`, and its Settings
@@ -166,8 +168,8 @@ Each dashed rectangle is a trust zone:
     steps wait for the hourly run and the approval queue.
 31. With actions on, the console adds, edits and removes known sources in known_sources.toml.
     Each pipeline run reads them and publishes the console entries as known_sources.json,
-    which the front-ends re-read, and the exporter on AWS reads at each ship pass; the match
-    loop reads the toml. Known sources are left out of every stage.
+    which the front-ends re-read and ship (the exporter on AWS) reads at each pass, read-only;
+    the match loop reads the toml. Known sources are left out of every stage.
 32. With actions on, the Rules screen turns indicator and behaviour rules on or off in
     rule_choices.toml, and the Settings screen writes the operator's own in indicators.toml and
     behaviours.toml. Triage reads all three each run, the operator's after the shipped.
@@ -192,7 +194,9 @@ Each dashed rectangle is a trust zone:
 - **Known sources** are drawn as one box for two files: the console writes
   `known_sources.toml` in the state directory, and each pipeline run writes
   `known_sources.json` beside the overlay. The console also reads the toml, and every stage
-  reads `[known_sources]` from `config.ini`.
+  reads `[known_sources]` from `config.ini`. The read drawn to ship is the exporter's: a
+  separate `python -m agents ship` process with its own state folder that reads only the
+  published file.
 - **Rule choices and operator rules** are drawn as one box for three files in the state
   directory: `rule_choices.toml`, `indicators.toml` and `behaviours.toml`. The console also
   reads them, and each save writes an audit record under `reports/response/`, which the
