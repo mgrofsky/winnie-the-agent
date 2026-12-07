@@ -899,7 +899,10 @@ def test_a_run_killed_mid_batch_leaves_the_batch_counted(tmp_path, key):
 
 @pytest.mark.parametrize("body", [b'{"version": 1, "day_count": 4, "note": "hidden-value"',
                                   b'{"version": 9, "day_count": 0, "note": "hidden-value"}',
-                                  b'["hidden-value"]', b"\xff\xfe hidden-value"])
+                                  b'["hidden-value"]', b"\xff\xfe hidden-value",
+                                  b'{"version": 1, "day": "2026-12-05", "day_count": "hidden-value"}',
+                                  b'{"version": 1, "backoff_until": "hidden-value"}',
+                                  b'{"version": 1, "backoff_minutes": -1, "x": "hidden-value"}'])
 def test_an_unreadable_answer_file_sends_nothing(tmp_path, key, body):
     path = tmp_path / otxlookup.ANSWER_FILE
     path.write_bytes(body)
@@ -1010,7 +1013,7 @@ def test_the_test_form_with_dry_run_sends_nothing(tmp_path, key):
                             transport=fake, resolver=resolver, now=NOW)
     assert out["status"] == "would ask" and fake.calls == []
     assert f"/api/v1/indicators/IPv4/{A}/general" in out["text"] and "nothing sent" in out["text"]
-    assert not (tmp_path / otxlookup.ANSWER_FILE).exists()
+    assert list(tmp_path.iterdir()) == []
     # The control: without dry_run the same test asks once.
     otxlookup.command(settings(), "lookup", tmp_path, None, [], test=A, transport=fake,
                       resolver=resolver, now=NOW)
@@ -1118,7 +1121,18 @@ def test_hash_sources_are_written_checked_and_never_sent(tmp_path):
     bare = {k: v for k, v in h.items() if k != "sources"}
     assert otx.indicator_body(h, NOW, 30) == otx.indicator_body(bare, NOW, 30)
     assert "sources" not in json.dumps(otx.indicator_body(h, NOW, 30))
+    # The submission's dry-run output is the same with and without the field.
     doc = json.loads(path.read_text())
+    plain = tmp_path / "plain.json"
+    plain.write_text(json.dumps({**doc, "indicators": [
+        {k: v for k, v in i.items() if k != "sources"} for i in doc["indicators"]]}))
+    outs = []
+    for name, cands in (("with", path), ("without", plain)):
+        st = tmp_path / name
+        out = otx.run_submit(settings(), cands, st, [], now=NOW)
+        outs.append((out, (st / otx.DRY_RUN_FILE).read_text()))
+    assert outs[0] == outs[1] and outs[0][0]["status"] != "error"
+    assert sha in outs[0][1] and '"sources"' not in outs[0][1]
     for bad in (["not an address"], [A, A], [A] * 9, "A", [7]):
         doc["indicators"][-1]["sources"] = bad
         with pytest.raises(otx.InvalidDocument):
@@ -1140,10 +1154,10 @@ def test_otx_rows_take_at_most_half_the_prior_activity_rows(tmp_path):
                     authors=("AlienVault",))
     ev, _ = actor.build_evidence(A, [rec(files=files)], otx=reader)
     prior = [r for r in ev if r.category == "prior_activity"]
-    assert len(otx_rows(prior)) == actor.OTX_ROWS_MAX == 4
     assert prior[0].group == "Example Group"
     assert sum(r.origin == "malwarebazaar" for r in prior) == 3
     assert prior[-1].origin == "sensor"
+    assert len(otx_rows(prior)) == 4 == actor.OTX_ROWS_MAX
     # The control: all five OTX rows exist before the cap.
     every = [r for r in actor._otx_rows(reader.address(A), [reader.file(f.sha256)
                                                             for f in files],

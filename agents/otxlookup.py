@@ -11,7 +11,10 @@ SHA-256 of each upload of such a source that the quarantine kept whole. The subm
 exclusions apply through the same code (``respond.source_refusal``: ``[respond]
 never_act_on``, non-global addresses, the sensor's own address), when the candidates are
 written and again when they are read here; a known source (``[known_sources]``) is left out
-when the candidates are written and checked again before each request.
+when the candidates are written and checked again before each request. Each hash carries
+the source keys that uploaded it (``sources``); a hash none of whose sources may be looked
+up (excluded, or a known source or a /64 that overlaps one) is not asked about, also
+checked before each request.
 
 Process roles (``lookup``): ``false`` is off; ``read`` reads the stored answers only (a
 process without egress, such as the agents container, which needs no key); ``true`` also
@@ -22,8 +25,10 @@ The request: ``GET https://otx.alienvault.com/api/v1/indicators/IPv4/<address>/g
 checked address or 64 hex digits, the key in the ``X-OTX-API-KEY`` header, HTTPS to a pinned
 public address of the host (or one from ``addresses_file``), no redirects followed, no proxy,
 a 15 s deadline and a 1 MiB answer cap. Nothing else is sent. At most
-``lookup_max_per_run`` requests per run and ``lookup_max_per_day`` per UTC day, each counted
-before it is sent. A 429, a 5xx, a redirect, a refused key (401 or 403), a timeout or a
+``lookup_max_per_run`` requests per run and ``lookup_max_per_day`` per UTC day: a run's
+whole batch is counted in the answer file before its first request (nothing is sent when
+that write fails) and the unused part is given back afterwards. An answer file that exists
+and cannot be read sends nothing until it is fixed or removed. A 429, a 5xx, a redirect, a refused key (401 or 403), a timeout or a
 network failure ends the run's lookups and backs off (15 minutes, doubling up to a day);
 nothing is stored for that item.
 
@@ -33,9 +38,12 @@ The answer is untrusted and its shape is not documented: only ``pulse_info.count
 ``author.username``), ``adversary``, ``tags``, ``malware_families`` (names, or objects with
 ``display_name``), ``attack_ids`` (ids, or objects with ``id``; ATT&CK technique ids only),
 ``TLP`` and ``created``. A field that is absent or of another type is skipped. Every string
-is cleaned of control characters and clipped, lists are capped, and at most ``MAX_PULSES``
-pulses are kept, the newest first. A non-JSON or oversized answer, or one that repeats the
-key, is not kept; that item waits before it is tried again (an hour, doubling up to the
+is cleaned of control characters and clipped, lists are capped, and the ``MAX_PULSES``
+newest pulses are kept, plus the newest pulse with an adversary from each author in
+``lookup_authors`` (at most ``MAX_PULSES_STORED``), newest first. ``author_exact`` records
+whether OTX sent the author as a plain user name, whole and unchanged; only such an author
+is compared with ``lookup_authors``. A non-JSON or oversized answer, or one that holds the
+key in its bytes or in any decoded string, is not kept; that item waits before it is tried again (an hour, doubling up to the
 TTL) and the run goes on.
 
 The answer file (``<state-dir>/otx_lookup.json``, or ``lookup_file`` when two processes with
@@ -47,7 +55,7 @@ items and ``MAX_FILE_BYTES``, the oldest checks dropped first)::
      "entries": {"IPv4|198.51.100.7": {"status": "found", "checked_at": "...Z",
                                        "due_at": "...Z", "count": 2, "pulses": [
                     {"id": "<24>", "name": "Example pulse", "author": "ExampleAuthor",
-                     "adversary": "", "tags": ["ssh"], "malware_families": [],
+                     "author_exact": true, "adversary": "", "tags": ["ssh"], "malware_families": [],
                      "attack_ids": ["T1110"], "tlp": "white",
                      "created": "2026-11-30T08:15:00Z"}]},
                  "FileHash-SHA256|<64 hex>": {"status": "none", ...},
@@ -429,6 +437,14 @@ def load_answers(path, strict: bool = False) -> dict:
     if not isinstance(doc, dict) or doc.get("version") != VERSION \
             or isinstance(doc.get("version"), bool):
         return bad("not a version 1 answer file")
+    # For a lookup, a damaged day's count or back-off must not read as a fresh day.
+    day = doc.get("day", "")
+    if strict and not (
+            (day == "" or (isinstance(day, str) and _DAY_RE.fullmatch(day)
+                           and _is_count(doc.get("day_count"), MAX_COUNT)))
+            and _is_count(doc.get("backoff_minutes", 0), BACKOFF_MAX_MINUTES)
+            and (doc.get("backoff_until") is None or _time(doc["backoff_until"]) is not None)):
+        return bad("the day's count or the back-off is damaged")
     if isinstance(doc.get("day"), str) and _DAY_RE.fullmatch(doc["day"]):
         out["day"] = doc["day"]
         if _is_count(doc.get("day_count"), MAX_COUNT):
@@ -906,6 +922,32 @@ def probe(settings: OtxSettings, state_dir, item: str, networks: list, *, known=
         return {"status": "refused", "error": f"not looked up: {why}"}
     now = now or datetime.datetime.now(UTC)
     path = answer_path(state_dir, settings)
+
+    def checked() -> tuple[Optional[dict], Optional[dict]]:
+        """``(state, None)`` when a request may go now, else ``(None, refusal)``."""
+        try:
+            state = load_answers(path, strict=True)
+        except AnswerFileError as exc:
+            return None, {"status": "error", "error": f"{exc}; nothing looked up"}
+        until = _backing_off(state, now)
+        if until is not None:
+            left = max(1, -(-int((until - now).total_seconds()) // 60))
+            return None, {"status": "backing off", "until": _iso(until),
+                          "error": f"backing off for {left} more minutes "
+                                   f"(until {_iso(until)}); nothing looked up"}
+        today = now.astimezone(UTC).date().isoformat()
+        if state["day"] != today:
+            state["day"], state["day_count"] = today, 0
+        if state["day_count"] >= settings.lookup_max_per_day:
+            return None, {"status": "daily cap reached",
+                          "error": "the day's lookups are used up"}
+        return state, None
+
+    if dry_run:                         # no lock, no write, no key
+        _, refused = checked()
+        return refused or {"status": "would ask", "dry_run": True, "item": kind,
+                           "would_ask": f"GET {urlsplit(base_url).hostname}"
+                                        f"{PATHS[kind].format(text)}"}
     try:
         lock = _lookup_lock(path)
         held = lock.__enter__()
@@ -915,25 +957,9 @@ def probe(settings: OtxSettings, state_dir, item: str, networks: list, *, known=
     try:
         if not held:
             return {"status": "busy", "error": "another lookup is running"}
-        try:
-            state = load_answers(path, strict=True)
-        except AnswerFileError as exc:
-            return {"status": "error", "error": f"{exc}; nothing looked up"}
-        until = _backing_off(state, now)
-        if until is not None:
-            left = max(1, -(-int((until - now).total_seconds()) // 60))
-            return {"status": "backing off", "until": _iso(until),
-                    "error": f"backing off for {left} more minutes (until {_iso(until)}); "
-                             "nothing looked up"}
-        today = now.astimezone(UTC).date().isoformat()
-        if state["day"] != today:
-            state["day"], state["day_count"] = today, 0
-        if state["day_count"] >= settings.lookup_max_per_day:
-            return {"status": "daily cap reached", "error": "the day's lookups are used up"}
-        if dry_run:
-            return {"status": "would ask", "dry_run": True, "item": kind,
-                    "would_ask": f"GET {urlsplit(base_url).hostname}"
-                                 f"{PATHS[kind].format(text)}"}
+        state, refused = checked()
+        if refused is not None:
+            return refused
         try:
             key = _key(settings)
         except (SecretMissing, InvalidSecret) as exc:

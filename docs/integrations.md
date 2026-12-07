@@ -86,7 +86,8 @@ event with the counts to the export's event file.
 `author_name` (or `author.username`), `adversary`, `tags`, `malware_families`,
 `attack_ids`, `TLP` and `created`. A field that is absent or of another type is skipped.
 For each item it keeps the pulse count and the five newest pulses, plus the newest pulse
-with an adversary from each author in `lookup_authors` that is not already among them: at
+with an adversary from each author in `lookup_authors` that is not already among them
+(among the first 500 pulses the answer lists): at
 most 25 pulses (five plus the list's cap of 20), newest first, each as
 `{id, name, author, author_exact, adversary, tags, malware_families, attack_ids, tlp,
 created}`: strings
