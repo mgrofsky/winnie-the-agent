@@ -361,3 +361,11 @@ def test_with_no_file_every_answer_is_as_before(tmp_path):
     assert found.errors == shipped.errors
     assert indicators.merge(shipped, indicators.read_operator(tmp_path)) is shipped
     assert sorted(p.name for p in tmp_path.iterdir()) == []
+
+
+def test_a_file_the_parser_refuses_outright_is_left_out_and_the_run_goes_on(tmp_path):
+    # A number of thousands of digits makes the TOML parser raise a plain ValueError.
+    indicators.operator_path(tmp_path).write_text("[[indicators]]\nid = " + "7" * 5000 + "\n")
+    found = indicators.load_all(cfg(), tmp_path)
+    assert found.entries and any("not valid TOML" in e for e in found.errors)
+    assert indicators.read_operator(tmp_path).status == "refused"

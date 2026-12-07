@@ -81,10 +81,14 @@ class Text:
     raw: bytes
     text: Optional[str]
     over: bool
+    stamp: bytes = b""
 
     @property
     def sha256(self) -> str:
-        return hashlib.sha256(self.raw).hexdigest()
+        """A digest that changes when the file does. For a file over the cap, of which
+        only the start is read, it also covers the file's size, change time and inode
+        (``stamp``), so a change past the cap is seen."""
+        return hashlib.sha256(self.raw + self.stamp).hexdigest()
 
 
 def read(path: Path, cap: int) -> Optional[Text]:
@@ -99,7 +103,15 @@ def read(path: Path, cap: int) -> Optional[Text]:
         text: Optional[str] = raw[:cap].decode("utf-8")
     except UnicodeDecodeError:
         text = None
-    return Text(raw, text, len(raw) > cap)
+    over = len(raw) > cap
+    stamp = b""
+    if over:
+        try:
+            st = os.lstat(path)
+        except OSError as exc:
+            raise Unreadable(type(exc).__name__) from None
+        stamp = b"\0%d:%d:%d" % (st.st_size, st.st_mtime_ns, st.st_ino)
+    return Text(raw, text, over, stamp)
 
 
 def hidden_character(text: str) -> Optional[tuple[int, int]]:

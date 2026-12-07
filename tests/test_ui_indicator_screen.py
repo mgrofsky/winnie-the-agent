@@ -160,6 +160,7 @@ def test_the_audit_record_has_before_and_after_hashes_and_the_ids(tree):
 
 @pytest.mark.parametrize("text,needle", [
     ("[[indicators]\n", "not valid TOML"),
+    ("[[indicators]]\nid = " + "7" * 5000 + "\n", "not valid TOML"),
     (entry() + "[other]\nx = 1\n", "other than [[indicators]]"),
     (entry() + "extra = 1\n", "entry 1 (id op-lab): field extra"),
     (entry() + entry("op-two").replace('"medium"', '"sure"'), "entry 2 (id op-two): field "

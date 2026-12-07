@@ -3,6 +3,7 @@ creates, that folder's parent are each synced to disk."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 
@@ -56,3 +57,16 @@ def test_an_existing_folder_syncs_only_itself(tmp_path, monkeypatch):
     statefile.write_audit(record, {})
     assert _key(record.parent) in seen
     assert _key(tmp_path / "reports") not in seen
+
+
+def test_a_file_over_the_cap_has_a_digest_that_follows_a_change_past_the_cap(tmp_path):
+    path = tmp_path / "big.toml"
+    path.write_bytes(b"a" * 64 + b"tail one")
+    first = statefile.read(path, 16)
+    assert first.over and len(first.raw) == 17
+    path.write_bytes(b"a" * 64 + b"tail two!")
+    second = statefile.read(path, 16)
+    assert second.raw == first.raw and second.sha256 != first.sha256
+    # A file within the cap is still the digest of its bytes.
+    path.write_bytes(b"small")
+    assert statefile.read(path, 16).sha256 == hashlib.sha256(b"small").hexdigest()

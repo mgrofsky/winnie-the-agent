@@ -504,6 +504,9 @@ def check_operator_text(text: str, shipped_ids=()) -> OperatorCheck:
         doc = tomllib.loads(text)
     except tomllib.TOMLDecodeError as exc:
         return OperatorCheck(problems=(f"not valid TOML: {str(exc)[:_PROBLEM_CHARS]}",))
+    except ValueError:
+        # The parser's own limits, such as a number of thousands of digits.
+        return OperatorCheck(problems=("not valid TOML: a value the parser refuses",))
     except RecursionError:
         return OperatorCheck(problems=("not valid TOML: nested too deeply",))
     problems: list[str] = []
