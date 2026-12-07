@@ -192,6 +192,7 @@ console's Settings screen edits the file as text; it may also be edited by hand.
 | Characters | No control character other than newline and tab, and no invisible format character, in the text or in any string of a rule after TOML escapes are read. At load a rule with one is left out and reported. |
 | Ids | Not an id a shipped rule uses (on or off), and each once in the file. |
 | Paths | Listed in `paths`. A rule with `paths_file` is refused at save and left out at load; the name is never opened. |
+| Ledger windows | A `service_chain` or `client_mix` rule's `window_seconds` is at most 600, the campaign wait. Longer is refused at save and left out at load. |
 | Rules | Each passes the model of its kind in the shipped files. |
 
 How the two sets combine:
@@ -216,10 +217,16 @@ How the two sets combine:
   operator matches. The Records filter lists up to 30 shipped rule ids, then up to 10
   operator ones. The actor assessment shows operator rules only in the room its other
   behaviour rows leave.
+- A record's "What this is" is worked out from the shipped rules and the indicators as with
+  no operator file; the operator's matches give it only when that leaves the record
+  `unidentified`.
 - An operator rule of a narrative kind can ask the model about a campaign, within
-  `max_llm_calls`, and waits for the model when it is down, as a shipped rule does. An
-  operator `service_chain` or `client_mix` rule turns the chain ledger on, within its
-  shared limits.
+  `max_llm_calls`, and waits for the model when it is down, as a shipped rule does. The
+  run's calls are shared with the shipped rules in log order, so a broad operator rule can
+  use calls other campaigns would have had.
+- An operator `service_chain` or `client_mix` rule turns the chain ledger on, within its
+  shared limits. The wait before a campaign record is written follows the shipped rules
+  only, so an operator rule never lengthens it.
 
 ## Operator lines in environment files
 

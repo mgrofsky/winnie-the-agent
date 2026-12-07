@@ -174,6 +174,9 @@ files (`detections/README.md`, "Operator behaviour rules"; see also
   a campaign it matches, within the existing call caps; a playbook that names the rule in
   `behaviours_any` is triggered by it. A comment, wording change or removal needs no
   confirmation.
+- **Model calls.** Operator rules of a narrative kind share the run's analyst-model call
+  budget (`max_llm_calls`) with the shipped rules, in log order, so a broad one can use
+  calls other campaigns would have had.
 - **When it takes effect.** At the next pipeline run, for the records it writes; existing
   records keep their matches. The console's Rules screen and counts follow the file at
   once.

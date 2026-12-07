@@ -3360,7 +3360,10 @@ indicator matches. The first class that applies wins:
 | `research` | an indicator of an internet-measurement scanner matched, or else the source is in a research scanner's published network ([network class](#what-kind-of-network) `scanner`) | `Censys research scanner` |
 | `unidentified` | none of these | `Unidentified` |
 
-Within a class the strongest match decides (confidence, then count). The record page puts
+Within a class the strongest match decides (confidence, then count). The shipped behaviour
+rules and the indicators decide first, exactly as with no operator file; the operator's own
+behaviour rules ([configuration.md](configuration.md#operator-behaviour-rules)) give the
+identity, in the same order, only when the record would otherwise be `unidentified`. The record page puts
 a **What this is** line at the top of its behaviours and indicators, the Records list shows
 the label in each row, and the digest adds the same line under a record with findings.
 Like the matches it comes from, the identity is shown for context and never changes the

@@ -974,8 +974,11 @@ shipped rule files are never written.
   about a campaign within the existing `max_llm_calls` cap, and a playbook that names the
   rule in `behaviours_any` is triggered by it. Operator matches are kept after the
   shipped ones on a record (100 shipped, then 50 operator), in the Records filter (30, then
-  10) and in the actor assessment (only in the room left), so they never push a shipped
-  match out. A match never changes a judgement, a blocklist reason or an export, and never
+  10, each record counted by its own match's mark) and in the actor assessment (only in
+  the room left), so they never push a shipped match out. They give a record's "What
+  this is" only when the shipped rules and indicators leave it unidentified. An operator
+  `service_chain` or `client_mix` window is at most 600 seconds, and the campaign wait
+  follows the shipped rules only, so an operator rule never holds records back. A match never changes a judgement, a blocklist reason or an export, and never
   changes a record already written.
 
 ## Fingerprinting
