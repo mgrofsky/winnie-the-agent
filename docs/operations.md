@@ -287,7 +287,8 @@ The published file (`known_sources.json` beside the overlay) is owner-only, so t
 the pipeline run as the same user, as they do under the compose files. When the known
 sources cannot be put together (the console file's content is refused, or a console entry
 has a name `config.ini` also uses), each pipeline run refuses to run and first publishes an
-empty list, so the traps stop honoring the console entries until the problem is fixed: save
+empty list marked `"withdrawn": true`, so the traps stop honoring the console entries, and
+a process that reads the published file stops its export, until the problem is fixed: save
 again from the console over a malformed file, or remove the entry marked "name also in
 config.ini". The `config.ini` entries stay in force.
 
@@ -299,16 +300,43 @@ reads again. Each of them logs one error, without values.
 
 Commands that only read publish nothing: a `--dry-run`, `rules status`, `actors --source` or
 `actors --json`, and `tune --history`. The pipeline stages (`run-all`, `triage`, `respond`,
-`digest`, `tune`, `detect`, `ship`, `stix`, `rules match`, `actors`) publish at each run.
+`digest`, `tune`, `detect`, `ship`, `stix`, `rules match`, `actors`) publish at each run,
+except in a process that reads the published file (below).
 
 ### A process with its own state folder
 
 Console entries reach the processes that share the console's state folder (the agents run
 and the console) and, through the published file, the traps. A process started with its own
 `--state-dir` and its own config file, such as an exporter that runs `python -m agents ship`
-apart from the agents, does not see `known_sources.toml`: it honors `[known_sources]` in
-its own config file only. Put an address it must leave out in `[known_sources]` of that
-config file as well.
+apart from the agents, reads them from the published file when `WINNIE_KNOWN_PUBLISHED`
+names it; the AWS template sets it for its exporter. Such a process:
+
+- honors `[known_sources]` of its own config file and the entries of the published file
+  together; a name used in both stops the run, as a console entry with a `config.ini` name
+  does;
+- never writes or removes the published file, whatever else is configured;
+- runs on its own `[known_sources]` when no file has been published yet, and says so once
+  in its log;
+- holds the file to the console's limits: up to 64 entries (with `[known_sources]`), 256
+  addresses and ranges per entry, ranges no wider than `/16` (IPv4) or `/48` (IPv6), at
+  most 2 MiB;
+- refuses the pass when the file is malformed or refused, when the pipeline withdrew the
+  list (`"withdrawn": true`), or when the file cannot be read this time: nothing is
+  exported, the export cursor stays where it was, and the next pass reads the file again
+  and sends those events;
+- refuses to start when its own state folder holds `known_sources.toml`, and refuses to run
+  the console (`ui`), the one writer of that file: a process either keeps the console's file
+  or reads the published one. `python -m agents known` still lists what it honors.
+
+When the export stops on a withdrawn list, its log names `known_sources.toml` in the agents'
+state folder. Fix that file from the console of the agents (save over a malformed file, or
+remove the entry marked "name also in config.ini") or remove it; the next pipeline run
+publishes the entries again, and the exporter's next pass resumes from where it stopped.
+
+The published file changes when a pipeline run publishes, so a console entry reaches the
+exporter after the next pipeline run, not at the moment of the save. Events exported before
+then are not recalled. Without the variable, such a process honors `[known_sources]` in its
+own config file only; put an address it must leave out there as well.
 
 ### After adding an entry
 

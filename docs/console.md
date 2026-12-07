@@ -76,8 +76,10 @@ there. Entries added here are stored in `known_sources.toml` in the state folder
   from `config.ini` since then is refused for a console entry until the console restarts.
 - **When it takes effect.** The part says it: at once for the console's decisions and
   views, within a minute for the match loop, at the next scheduled run for the pipeline,
-  and after that run for the traps. Without a configured overlay the traps honor the
-  `config.ini` entries only, and the part says so.
+  and after that run for the traps and for an exporter that reads the published file
+  (`WINNIE_KNOWN_PUBLISHED`, set by the AWS template); events it exported before then are
+  not recalled. Without a configured overlay the traps honor the `config.ini` entries only,
+  and the part says so.
 - **A refused file.** A file whose content the console cannot use is named with its
   reason, and the `config.ini` entries stay in force. Saving an entry replaces a malformed
   file after its own confirmation: "The existing file could not be parsed. Saving replaces
