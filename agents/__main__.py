@@ -1,5 +1,6 @@
 """CLI: python -m agents {triage,respond,digest,tune,detect,ship,run-all,queue,approve,reject,unblock,
-enforce,playbooks,ui,stix,learned,analyses,behaviours,netclass,wordlists,feeds,bazaar,rules}.
+enforce,playbooks,ui,stix,learned,analyses,behaviours,netclass,wordlists,feeds,bazaar,otx,
+rules}.
 
 Directories:
 - ``--data-dir``: the front-ends' data directory (log, sensor seed). Only read here, except
@@ -33,6 +34,13 @@ state; ``feeds test <id>`` fetches and parses one feed without saving it (``agen
 that are due (``--force``: also those that are not; or the one named) and ``bazaar status``
 shows the answers kept (``agents.bazaar``, ``[connector.malwarebazaar]``). ``ship`` and
 ``run-all`` run the lookup when it is enabled.
+
+``otx lookup [--force]`` asks AlienVault OTX which pulses name the OTX candidates that are
+due (``--force``: also those that are not); ``otx lookup --test <address>`` makes one
+lookup and prints which of the fields read were in the answer; ``otx status`` shows the
+answers kept, the day's lookups and the last run (``agents.otxlookup``, ``[connector.otx]
+lookup``). ``ship`` and ``run-all`` run the lookup after the submission when it is on; the
+actor stage shows the answers.
 
 ``rules match`` matches the new event log lines against the Sigma rules of the rule sources
 that are on, scans the captured files in the quarantine with their YARA rules
@@ -509,6 +517,33 @@ def _bazaar(cp: ConfigParser, args, state: Path, base, networks, transport=None,
                           transport=transport, resolver=resolver)
 
 
+def _otx_lookup(cp: ConfigParser, args, state: Path, reports: Path, networks, known,
+                transport=None, resolver=None) -> dict:
+    """``otx lookup|status``: see ``agents.otxlookup.command``. ``networks`` is a callable
+    giving ``[respond] never_act_on``; it may raise ValueError. ``networks`` and the
+    blocklist file come from ``[respond]`` only for a lookup."""
+    from agents import otx, otxlookup
+    from agents.respond import tracked_target
+
+    try:
+        settings = otx.OtxSettings.from_config(cp)
+    except otx.ConfigError as exc:
+        return {"error": f"[{otx.SECTION}]: {str(exc)[:200]}"}
+    excluded: list = []
+    candidates = None
+    if args.target == "lookup" and settings.enabled and settings.lookup == "on":
+        try:
+            excluded = networks() + otx.own_networks(cp)
+            blocklist_file = runtime.respond_settings(cp).blocklist_file
+        except ValueError as exc:
+            return {"error": f"[respond]: {str(exc)[:160]}; nothing looked up"}
+        candidates = otx.candidates_path(settings,
+                                         tracked_target(reports, blocklist_file).parent)
+    return otxlookup.command(settings, args.target, state, candidates, excluded, known=known,
+                             test=args.test, force=args.force, dry_run=args.dry_run,
+                             transport=transport, resolver=resolver)
+
+
 def _analyses_store(cp: ConfigParser, state: Path, llm):
     """The stored-analyses store for a triage run, or None (reuse off, no model, or a bad
     setting, which is logged)."""
@@ -606,7 +641,7 @@ def _known(cp: ConfigParser, state: Path, target: Optional[str],
 # [respond] never_act_on does, rather than judge, act on or share a known source.
 _KNOWN_REQUIRED = ("triage", "respond", "digest", "tune", "detect", "ship", "run-all",
                    "queue", "approve", "reject", "unblock", "enforce", "ui", "stix",
-                   "behaviours", "bazaar", "rules", "match", "actors")
+                   "behaviours", "bazaar", "otx", "rules", "match", "actors")
 # Pipeline commands: each publishes the console's known sources for the traps
 # (``knownsources.publish_console``) once it has read them.
 _PUBLISHES_KNOWN = ("run-all", "triage", "respond", "digest", "tune", "detect", "ship",
@@ -722,22 +757,25 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
                                             "ship", "run-all", "queue", "approve", "reject", "unblock",
                                             "enforce", "playbooks", "ui", "stix", "learned",
                                             "analyses", "behaviours", "netclass",
-                                            "wordlists", "feeds", "bazaar", "rules",
+                                            "wordlists", "feeds", "bazaar", "otx", "rules",
                                             "match", "known", "actors"])
     parser.add_argument("target", nargs="?", help="approval id for approve / reject; address "
                                                   "or network for unblock; address for "
                                                   "enforce; fetch or verify for wordlists; "
                                                   "fetch, status or test for feeds; lookup "
-                                                  "or status for bazaar; match or status "
-                                                  "for rules; check for known")
+                                                  "or status for bazaar and otx; match or "
+                                                  "status for rules; check for known")
     parser.add_argument("item", nargs="?", help="feeds fetch / test: the feed id; bazaar "
                                                 "lookup: one SHA-256; approve / reject: "
                                                 "another approval id; known check: an "
                                                 "address")
     parser.add_argument("more", nargs="*", help="approve / reject: more approval ids")
     parser.add_argument("--force", action="store_true",
-                        help="feeds fetch: fetch even when a feed is not due; bazaar lookup: "
-                             "look up even what is not due")
+                        help="feeds fetch: fetch even when a feed is not due; bazaar lookup, "
+                             "otx lookup: look up even what is not due")
+    parser.add_argument("--test", default=None, metavar="ADDRESS",
+                        help="otx lookup: look up this one address (or SHA-256) and print "
+                             "which fields the answer held; nothing is stored")
     parser.add_argument("--log", help="honeypot JSON-lines log (default: [honeypot] log_file)")
     parser.add_argument("--config", help="path to SSH/config.ini (read only)")
     parser.add_argument("--dry-run", action="store_true", help="print what would change, write nothing")
@@ -820,10 +858,13 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
     stray = ([args.item] if args.item is not None and args.command not in ("feeds", "bazaar",
                                                                           "known")
              and not decide else []) + \
-        (["--force"] if args.force and args.command not in ("feeds", "bazaar") else []) + \
+        (["--force"] if args.force and args.command not in ("feeds", "bazaar", "otx")
+         else []) + \
         (list(args.more) if not decide else []) + (filters if not decide else [])
     if args.json and args.command != "actors":
         stray.append("--json")
+    if args.test is not None and args.command != "otx":
+        stray.append("--test")
     if stray:
         parser.error("unrecognized arguments: " + " ".join(stray))
     if args.command == "rules" and args.target == "match" and args.follow:
@@ -932,6 +973,10 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
         return results
     if args.command == "bazaar":
         results["bazaar"] = _bazaar(cp, args, state, base, lambda: _settings().networks())
+        return results
+    if args.command == "otx":
+        results["otx"] = _otx_lookup(cp, args, state, reports, lambda: _settings().networks(),
+                                     known)
         return results
     if args.command == "netclass":
         results["netclass"] = _netclass(cp, validate=args.validate)
@@ -1177,12 +1222,26 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
                                                cli_dry_run=args.dry_run)
                 if "error" in out["submit"] and "error" not in out:
                     out["error"] = out["submit"]["error"]
+            if settings.lookup == "on":
+                _otx_lookup_stage(settings, path, networks)
         except otx.ConfigError as exc:
             results["otx"] = {"error": f"[{otx.SECTION}]: {exc}"}
             log.error("%s", results["otx"]["error"])
         except Exception as exc:  # noqa: BLE001 - the submission never stops the other stages
             results["otx"] = {"error": f"{type(exc).__name__}: {str(exc)[:200]}"}
             log.error("otx failed: %s", results["otx"]["error"])
+
+    def _otx_lookup_stage(settings, candidates, networks: list) -> None:
+        """OTX pulse lookups of the candidates, after the submission. Shown in the actor
+        assessment only; a failure never stops a run."""
+        from agents import otxlookup
+
+        try:
+            results["otx_lookup"] = otxlookup.run(settings, state, candidates, networks,
+                                                  known=known, dry_run=args.dry_run)
+        except Exception as exc:  # noqa: BLE001 - the type only; a lookup never stops a run
+            results["otx_lookup"] = {"error": f"OTX lookup failed ({type(exc).__name__})"}
+            log.error("%s", results["otx_lookup"]["error"])
 
     def _internetdb_stage() -> None:
         """What Shodan InternetDB knows about interesting sources, into a local file. Off
@@ -1572,9 +1631,12 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
             def _actors():
                 from agents import actor
 
+                from agents.otxlookup import reader_from_config
+
                 settings = actor.ActorSettings.from_config(cp)
                 return actor.run_actors(reports, settings, llm if settings.model else None,
-                                        titles=_titles(), dry_run=args.dry_run, known=known)
+                                        titles=_titles(), dry_run=args.dry_run, known=known,
+                                        otx=reader_from_config(cp, state))
 
             stage("actors", _actors)
         if args.command in ("respond", "run-all") and \
@@ -1683,8 +1745,8 @@ def log_rotation_status(results: dict, *, log_path, state, readers, local=None,
 
 def main(argv=None) -> int:
     results = run(argv)
-    for name in ("learned", "analyses", "behaviours", "wordlists", "feeds", "bazaar", "rules",
-                 "approvals", "known", "actors"):
+    for name in ("learned", "analyses", "behaviours", "wordlists", "feeds", "bazaar", "otx",
+                 "rules", "approvals", "known", "actors"):
         item = results.get(name)
         if isinstance(item, dict) and "text" in item:
             print(item.pop("text"))

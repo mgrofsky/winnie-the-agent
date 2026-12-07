@@ -706,3 +706,46 @@ def test_acting_modules_never_reach_the_assessment(module):
     assert path.is_file(), path
     found = _names_the_assessment(ast.parse(path.read_text()))
     assert not found, f"agents/{module}.py reaches the actor assessment: {found}"
+
+
+def _reads_otx_answers(tree: ast.AST) -> list[str]:
+    """What in ``tree`` reaches the OTX pulse answers: an import of ``agents.otxlookup``
+    (or of ``otxlookup`` from ``agents``), or a string naming its answer file."""
+    from agents import otxlookup
+
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            found += [a.name for a in node.names if a.name.startswith("agents.otxlookup")]
+        elif isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            if mod.startswith("agents.otxlookup"):
+                found.append(mod)
+            elif mod == "agents" or (node.level and mod == ""):
+                found += [f"{mod}.{a.name}" for a in node.names if a.name == "otxlookup"]
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) \
+                and otxlookup.ANSWER_FILE in node.value:
+            found.append(repr(node.value))
+    return found
+
+
+def test_the_otx_check_sees_each_form():
+    for src in ("import agents.otxlookup", "from agents import otxlookup",
+                "from agents.otxlookup import OtxReader", "p = state / 'otx_lookup.json'"):
+        assert _reads_otx_answers(ast.parse(src)), src
+    for src in ("import agents.otx", "from agents import otx", "p = 'otx_state.json'"):
+        assert not _reads_otx_answers(ast.parse(src)), src
+
+
+@pytest.mark.parametrize("module", ACTING + CONNECTORS + ("bazaar", "feeds", "internetdb"))
+def test_acting_modules_never_read_the_otx_answers(module):
+    found = _reads_otx_answers(ast.parse((ROOT / "agents" / f"{module}.py").read_text()))
+    assert not found, f"agents/{module}.py reads the OTX pulse answers: {found}"
+
+
+def test_the_otx_lookup_reaches_nothing_that_acts():
+    tree = ast.parse((ROOT / "agents" / "otxlookup.py").read_text())
+    assert not _names_the_assessment(tree)
+    imported = {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
+    assert not imported & {f"agents.{m}" for m in ("respond", "tuner", "detect", "stix",
+                                                    "playbooks", "matchloop", "tracked")}

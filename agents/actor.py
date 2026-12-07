@@ -12,7 +12,11 @@ stage reads the source's triage records and writes one assessment in a fixed for
 - ``basis``: ``rules`` or ``model``.
 
 Evidence rows are built in code only. Text a visitor chose (announced clients, host
-names) is cleaned and clipped, and every list is bounded. A deterministic rule set gives
+names) and third-party text (OTX pulse names, authors and adversaries) is cleaned, clipped
+and quoted, and every list is bounded. An OTX pulse names a group only when it lists the
+source address, OTX sent its author exactly as one the operator declared
+(``[connector.otx] lookup_authors``) and its adversary is set. OTX rows take at most half
+of the prior-activity rows. A deterministic rule set gives
 the first answer. With ``[actor] model`` on, the analyst model may be asked for sources
 worth a call; it sees the numbered rows (never a transcript) as untrusted data and
 returns only a label, a confidence and row numbers, which are checked here. Rows every
@@ -82,7 +86,12 @@ KEY_PATTERN = r"^([0-9a-f]{16})?$"
 FEED_ORIGIN_PREFIX = "feed:"
 BAZAAR_ORIGIN = "malwarebazaar"
 INTERNETDB_ORIGIN = "internetdb"
-THREAT_ORIGINS = (BAZAAR_ORIGIN, INTERNETDB_ORIGIN)
+OTX_ORIGIN = "otx"
+OTX_ROWS_MAX = ROWS_PER_CATEGORY // 2   # OTX rows in prior activity
+THREAT_ORIGINS = (BAZAAR_ORIGIN, INTERNETDB_ORIGIN, OTX_ORIGIN)
+OTX_HASHES_MAX = 50               # upload hashes of one source asked of the OTX reader
+OTX_TEXT_MAX = 36                 # a pulse name, author or adversary inside a row
+OTX_FAMILY_MAX = 28               # a malware family name inside a row
 # Rows of these origins are shown but never put into a model prompt: InternetDB answers
 # hold attacker-influenced host names and stay out of every prompt.
 NOT_PROMPTED = (INTERNETDB_ORIGIN,)
@@ -105,7 +114,9 @@ FILE_RE = re.compile(r"^[0-9A-Fa-f._]{1,80}\.json$")
 
 class Row(Strict):
     """One evidence row. ``group`` is set only on a feed row that lists the source address,
-    from a feed the operator declared as tracking a named group (``[actor] group_feeds``).
+    from a feed the operator declared as tracking a named group (``[actor] group_feeds``),
+    and on an OTX row for a pulse on the source address by an author the operator declared
+    (``[connector.otx] lookup_authors``) that names an adversary.
     ``rule`` is ``<source id>/<rule id>`` on a rule match row, so a reader can hide the title
     again. ``baseline`` marks a row every source has, which says nothing about who the
     actor is (the address or network, its owner, the location, the protocols, the history
@@ -314,8 +325,99 @@ def _location_rows(recs: list[TriageRecord]) -> list[Row]:
     return _capped(rows, "location", "places")
 
 
-def _prior_rows(recs: list[TriageRecord], group_feeds: Mapping[str, str]) -> list[Row]:
+def _quoted(value: object, cap: int = OTX_TEXT_MAX) -> str:
+    """Third-party text, cleaned, clipped and quoted, as visitor text is."""
+    text = clean_text(value, cap)
+    return f'"{text}"' if text else ""
+
+
+def _otx_answers(source: str, recs: list[TriageRecord], otx) -> tuple[Optional[dict], list]:
+    """What the OTX reader holds for the source address and for its uploads' hashes."""
+    if otx is None:
+        return None, []
+    address = otx.address(source) if "/" not in source and ":" not in source else None
+    shas = list(dict.fromkeys(f.sha256 for r in recs for f in r.files if f.sha256))
+    return address, [a for sha in shas[:OTX_HASHES_MAX] if (a := otx.file(sha))]
+
+
+def _otx_group(answer: Optional[dict], authors) -> tuple[str, Optional[dict]]:
+    """The adversary of the newest pulse on the source address by an author the operator
+    trusts (``lookup_authors``), when it is a plain group name; empty otherwise. Only an
+    author name OTX sent exactly as a plain name (``author_exact``) is compared."""
+    for p in (answer or {}).get("pulses", []):
+        adversary = p.get("adversary", "")
+        if adversary and _trusted(p, authors) and re.fullmatch(GROUP_PATTERN, adversary):
+            return adversary, p
+    return "", None
+
+
+def _trusted(pulse: dict, authors) -> bool:
+    return pulse.get("author_exact") is True and pulse.get("author") in authors
+
+
+def _newest(pulses: list[dict]) -> str:
+    p = max(pulses, key=lambda p: p.get("created", ""), default=None)
+    if p is None:
+        return ""
+    name, author = _quoted(p.get("name")), _quoted(p.get("author"))
+    return "; newest" + (f" {name}" if name else "") + (f" by {author}" if author else "") \
+        if name or author else ""
+
+
+def _otx_rows(address: Optional[dict], files: list, authors) -> list[Optional[Row]]:
     rows: list[Optional[Row]] = []
+    group, pulse = _otx_group(address, authors)
+    if group:
+        rows.append(_row("prior_activity", f"OTX pulse by {pulse['author']} names {group}",
+                         OTX_ORIGIN, group=group))
+    def pulses_name(n: int) -> str:
+        return "OTX: " + _count(n, "pulse") + (" names" if n == 1 else " name")
+
+    if address:
+        rows.append(_row("prior_activity", pulses_name(address["count"])
+                         + " the source address" + _newest(address["pulses"]), OTX_ORIGIN))
+    if files:
+        total = sum(a["count"] for a in files)
+        rows.append(_row("prior_activity", pulses_name(total) + " the hash of "
+                         + _count(len(files), "uploaded file")
+                         + _newest([p for a in files for p in a["pulses"]]), OTX_ORIGIN))
+    pulses = [p for a in ([address] if address else []) + files for p in a["pulses"]]
+    families = _unique(clean_text(f, OTX_FAMILY_MAX) for p in pulses
+                       for f in p.get("malware_families", ()))
+    if families:
+        rows.append(_row("prior_activity", "OTX pulses name malware families "
+                         + ", ".join(f'"{f}"' for f in families[:3])
+                         + (f" and {len(families) - 3} more" if len(families) > 3 else ""),
+                         OTX_ORIGIN))
+    attack = sorted(set(t for p in pulses for t in p.get("attack_ids", ())
+                        if re.fullmatch(r"T\d{4}(\.\d{3})?", t)))
+    if attack:
+        rows.append(_row("prior_activity", "OTX pulses name ATT&CK " + ", ".join(attack[:6])
+                         + (f" and {len(attack) - 6} more" if len(attack) > 6 else ""),
+                         OTX_ORIGIN))
+    return rows
+
+
+def _otx_against(address: Optional[dict], files: list, authors) -> list[Optional[Row]]:
+    """A pulse that names an adversary without naming a group: by an author the operator
+    has not declared, or about an upload."""
+    rows: list[Optional[Row]] = []
+    other = next((p for p in (address or {}).get("pulses", []) if p.get("adversary") and not (
+        _trusted(p, authors) and re.fullmatch(GROUP_PATTERN, p["adversary"]))), None)
+    if other is not None:
+        rows.append(_row("prior_activity", f"An OTX pulse by {_quoted(other.get('author'))} "
+                         f"names {_quoted(other['adversary'])}; anyone can publish a pulse",
+                         OTX_ORIGIN))
+    upload = next((p for a in files for p in a["pulses"] if p.get("adversary")), None)
+    if upload is not None:
+        rows.append(_row("prior_activity", f"An OTX pulse names {_quoted(upload['adversary'])} "
+                         "for an uploaded file; a visitor chooses what it uploads", OTX_ORIGIN))
+    return rows
+
+
+def _prior_rows(recs: list[TriageRecord], group_feeds: Mapping[str, str],
+                otx_rows: Iterable[Optional[Row]] = ()) -> list[Row]:
+    feed_rows: list[Optional[Row]] = []
     feeds: dict[str, tuple[str, set]] = {}
     for r in recs:
         for m in r.feed_matches:
@@ -337,7 +439,14 @@ def _prior_rows(recs: list[TriageRecord], group_feeds: Mapping[str, str]) -> lis
         group = group_of(fid)
         listed = " and ".join(listed_as[w] for w in ("source", "request", "file") if w in what)
         text = f"Feed {name} lists {listed}" + (f"; the feed tracks {group}" if group else "")
-        rows.append(_row("prior_activity", text, FEED_ORIGIN_PREFIX + fid, group=group))
+        feed_rows.append(_row("prior_activity", text, FEED_ORIGIN_PREFIX + fid, group=group))
+    # OTX takes at most half the rows, its group row first, so feed, MalwareBazaar and
+    # sensor rows keep their place. Rows that name a group come first, feeds before OTX,
+    # so the row cap never drops one.
+    otx_kept = [r for r in otx_rows if r is not None][:OTX_ROWS_MAX]
+    threat = [r for r in [*feed_rows, *otx_kept] if r is not None]
+    rows: list[Optional[Row]] = [r for r in threat if r.group] + \
+        [r for r in threat if not r.group]
     families = sorted({f.family for r in recs for f in r.files if f.family})
     for fam in families:
         rows.append(_row("prior_activity", f"MalwareBazaar knows an uploaded file as {fam}",
@@ -460,14 +569,21 @@ def _against_rows(recs: list[TriageRecord]) -> list[Row]:
 
 
 def build_evidence(source: str, recs: list[TriageRecord],
-                   group_feeds: Optional[Mapping[str, str]] = None) -> tuple[list[Row], list[Row]]:
+                   group_feeds: Optional[Mapping[str, str]] = None,
+                   otx=None) -> tuple[list[Row], list[Row]]:
     """The evidence rows (in category order) and the rows against, from one source's
-    records (oldest first). Deterministic: the same records give the same rows."""
+    records (oldest first) and, with ``otx`` (``agents.otxlookup.OtxReader``), the stored
+    OTX pulse answers for the source address and its uploads' hashes. Deterministic: the
+    same records and answers give the same rows."""
     group_feeds = group_feeds or {}
+    address, files = _otx_answers(source, recs, otx)
+    authors = frozenset(getattr(otx, "authors", ()) or ())
     evidence = (_network_rows(source, recs) + _location_rows(recs)
-                + _prior_rows(recs, group_feeds) + _tactics_rows(recs) + _tooling_rows(recs)
+                + _prior_rows(recs, group_feeds, _otx_rows(address, files, authors))
+                + _tactics_rows(recs) + _tooling_rows(recs)
                 + _behaviour_rows(recs))[:EVIDENCE_MAX]
-    against = _against_rows(recs)
+    against = (_against_rows(recs) + [r for r in _otx_against(address, files, authors)
+                                      if r is not None])[:AGAINST_MAX]
     if _research_facts(recs)[0] and not _research_given(recs, evidence):
         row = _row("tooling", "Announces a research scanner's client; anyone can send that",
                    "indicator")
@@ -790,9 +906,10 @@ def _reused(prev: Assessment, evidence: list[Row], against: list[Row], rules: An
 def run_actors(reports_dir: os.PathLike | str, settings: ActorSettings,
                llm: Optional[JsonLLM] = None, titles: Optional[ruletitles.TitlePolicy] = None,
                now: Optional[datetime.datetime] = None, dry_run: bool = False,
-               known=None) -> dict:
+               known=None, otx=None) -> dict:
     """Assess every source of the kept records and write one file per source under
-    ``<reports>/actors``. Records of a known source (``known``, an
+    ``<reports>/actors``. ``otx`` (``agents.otxlookup.OtxReader``, or None) gives the stored
+    OTX pulse answers; it never makes a request. Records of a known source (``known``, an
     ``agents.knownsources.KnownSources``) are left out, as ``triage.load_records`` leaves
     them out. Files of sources with no record left, and past ``max_sources`` (the sources
     seen longest ago), are removed. With ``settings.model`` and ``llm``, at
@@ -818,7 +935,7 @@ def run_actors(reports_dir: os.PathLike | str, settings: ActorSettings,
     built: dict[str, tuple] = {}
     for source in keep:
         recs = groups[source]
-        evidence, against = build_evidence(source, recs, settings.group_feeds)
+        evidence, against = build_evidence(source, recs, settings.group_feeds, otx)
         built[source] = (recs, evidence, against, rules_assessment(recs, evidence))
     # The model's calls go to the sources that went furthest, then the most recent.
     order = sorted(keep, key=lambda s: -_furthest(built[s][0]))
