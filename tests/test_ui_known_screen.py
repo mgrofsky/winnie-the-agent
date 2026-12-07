@@ -288,6 +288,29 @@ def test_the_audit_record_is_on_disk_before_the_change(tree, monkeypatch):
     assert stat.S_IMODE(record_path.stat().st_mode) == 0o600
 
 
+def test_a_folder_that_cannot_be_synced_is_answered_truly(tree, monkeypatch):
+    api = make_api(tree)
+    real = knownsources._sync_folder
+    broken_folder = []
+
+    def sync(folder):
+        if str(folder) in broken_folder:
+            raise OSError(5, "I/O error")
+        real(folder)
+
+    monkeypatch.setattr(knownsources, "_sync_folder", sync)
+    # The audit record's folder: the change stops before the file is touched.
+    broken_folder[:] = [str(tree.reports / "response")]
+    assert save(api) == knownscreen.WRITE_FAILED
+    assert not console_file(tree).exists() and audit(tree) == []
+    # The console file's folder, after the rename: the change is made and answered so.
+    broken_folder[:] = [str(tree.state)]
+    assert save(api)[0] == 200
+    assert [n for n, _ in knownsources.read_console(tree.state)] == ["scanner"]
+    assert [a["known_source"].get("result") for a in audit(tree)
+            if a["known_source"]["name"] == "scanner"].count("failed") == 0
+
+
 def test_a_link_in_place_of_the_file_or_its_lock_is_refused(tree, tmp_path):
     other = tmp_path / "elsewhere.toml"
     other.write_text("[known_sources]\n")
@@ -361,29 +384,30 @@ def test_a_name_config_ini_takes_later_is_a_problem_until_one_is_removed(tree):
 
 def test_a_name_added_to_config_ini_after_start_is_seen_without_a_restart(tree, tmp_path):
     cfg = tmp_path / "config.ini"
-    cfg.write_text("[known_sources]\n")
-    api = make_api(tree, known=knownsources.NONE,
-                   known_config=knownsources.config_reader(cfg))
-    assert save(api, name="lab", networks="203.0.113.5")[0] == 200
-    assert settings(api)["problem"] is None
     cfg.write_text("[known_sources]\nlab = 192.0.2.0/28\n")
+    api = make_api(tree, known_config=knownsources.config_reader(cfg))      # starts with lab
+    assert save(api, name="probe", networks="203.0.113.5")[0] == 200
+    assert settings(api)["problem"] is None
+    cfg.write_text("[known_sources]\nlab = 192.0.2.0/28\nprobe = 198.51.100.0/24\n")
     body = settings(api)
     assert "config.ini" in body["problem"] and body["read_failed"] is False
     assert body["entries"] == [
         {"name": "lab", "networks": ["192.0.2.0/28"], "from": "config"},
-        {"name": "lab", "networks": ["203.0.113.5/32"], "from": "console", "clash": True}]
+        {"name": "probe", "networks": ["198.51.100.0/24"], "from": "config"},
+        {"name": "probe", "networks": ["203.0.113.5/32"], "from": "console", "clash": True}]
     # A save checks against config.ini as it is now; Remove clears the clash.
     assert save(api, name="other", networks="203.0.113.7")[0] == 400
-    assert save(api, name="lab", networks="203.0.113.6", mode="replace")[0] == 409
-    assert api.post("/api/settings/known/remove", {"name": "lab"})[0] == 200
+    assert save(api, name="probe", networks="203.0.113.6", mode="replace")[0] == 409
+    assert api.post("/api/settings/known/remove", {"name": "probe"})[0] == 200
     assert settings(api)["problem"] is None
-    # The console's own views keep the section as read at start (none here).
-    assert not api.known_sources.holds("192.0.2.3")
+    # The console's own views keep the section as read at start: lab, and no probe.
+    assert api.known_sources.holds("192.0.2.3") and not api.known_sources.holds("198.51.100.9")
     # A config file that cannot be read or parsed keeps the start copy for this screen.
+    start = [{"name": "lab", "networks": ["192.0.2.0/28"], "from": "config"}]
     cfg.write_text("not an ini file\n")
-    assert [e["from"] for e in settings(api)["entries"]] == []
+    assert settings(api)["entries"] == start
     cfg.unlink()
-    assert settings(api)["entries"] == []
+    assert settings(api)["entries"] == start
 
 
 def test_the_config_reader_answers_none_when_it_cannot_read(tmp_path):

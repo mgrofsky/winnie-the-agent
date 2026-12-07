@@ -308,7 +308,7 @@ and the console) and, through the published file, the traps. A process started w
 `--state-dir` and its own config file, such as an exporter that runs `python -m agents ship`
 apart from the agents, does not see `known_sources.toml`: it honors `[known_sources]` in
 its own config file only. Put an address it must leave out in `[known_sources]` of that
-config file as well, or run it with the state folder the console uses.
+config file as well.
 
 ### After adding an entry
 

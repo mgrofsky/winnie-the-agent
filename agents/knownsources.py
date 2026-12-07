@@ -452,16 +452,30 @@ def target_refused(path: Path) -> Optional[str]:
 
 
 def _write_atomic(path: Path, body: str) -> None:
-    """Replace the console file or the published file with ``body``
-    (``_replace_synced``)."""
+    """Replace the console file or the published file with ``body`` (``_replace_synced``),
+    then sync its folder. The file is in place once the rename is done, so a folder that
+    cannot be synced after it is logged, not raised: the change was made."""
     _replace_synced(path, body)
+    try:
+        _sync_folder(path.parent)
+    except OSError as exc:
+        log.warning("known sources: the folder of %s could not be synced (%s); the file is "
+                    "written", path.name, type(exc).__name__)
 
 
 def write_record(path: Path, payload: dict) -> None:
     """Write one audit record as JSON, as the console file is written: owner-only, synced,
-    then renamed into place, and the folder synced, so the record is on disk before the
-    change it describes. Raises OSError."""
-    _replace_synced(Path(path), json.dumps(payload, indent=2))
+    renamed into place, and the folder synced, so the record is on disk before the change
+    it describes. Raises OSError, also when the folder cannot be synced; the record is then
+    taken away again, as the change it describes is not made."""
+    path = Path(path)
+    _replace_synced(path, json.dumps(payload, indent=2))
+    try:
+        _sync_folder(path.parent)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.unlink(path)
+        raise
 
 
 def _sync_folder(folder: Path) -> None:
@@ -474,7 +488,7 @@ def _sync_folder(folder: Path) -> None:
 
 def _replace_synced(path: Path, body: str) -> None:
     """Replace ``path`` atomically (owner-only, 0600): a temporary file in its folder,
-    flushed and synced, renamed over it, then the folder synced so the rename lasts."""
+    flushed and synced, then renamed over it. The caller syncs the folder."""
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
@@ -488,7 +502,6 @@ def _replace_synced(path: Path, body: str) -> None:
         with contextlib.suppress(OSError):
             os.unlink(tmp)
         raise
-    _sync_folder(path.parent)
 
 
 def console_body(state_dir, entries: Entries) -> str:

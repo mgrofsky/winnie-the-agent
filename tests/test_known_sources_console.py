@@ -285,7 +285,7 @@ def test_the_console_view_reads_again_after_a_read_error_even_on_its_first_read(
         assert view.refresh() is False
     assert view.refresh() is True
     assert view.names() == ["lab", "scanner"] and view.error is None
-    # Refused content keeps today's behaviour: config.ini's entries alone, read once.
+    # Refused content leaves config.ini's entries alone in force, and is read once.
     knownsources.console_path(state).write_text("not toml = = =\n")
     assert view.refresh() is True and view.names() == ["lab"] and view.error
     with monkeypatch.context() as m:
@@ -513,6 +513,32 @@ def test_the_console_saves_over_a_malformed_file(tmp_path, monkeypatch):
     assert knownsources.union(_config(), state).names() == ["scanner"]
     assert seen["api"].get("/api/settings", {})[1]["known_sources"]["problem"] is None
     assert "error" not in cli.run(["known", *args])["known"]
+
+
+def test_the_console_sees_a_name_added_to_config_ini_after_it_started(tmp_path, monkeypatch):
+    from agents.ui import server
+
+    monkeypatch.delenv("WINNIE_UI_TOKEN", raising=False)
+    args = _cli(tmp_path, "[known_sources]\nlab = 192.0.2.0/28\n")
+    seen = {}
+    monkeypatch.setattr(server, "serve", lambda s, routes: seen.update(api=routes))
+    cli.run(["ui", *args, "--actions"])
+    api = seen["api"]
+    assert api.post("/api/settings/known/save", {"name": "scanner", "networks": KNOWN_IP,
+                                                 "confirmed": True})[0] == 200
+    cfg = tmp_path / "config.ini"
+    cfg.write_text(cfg.read_text().replace("lab = 192.0.2.0/28",
+                                           "lab = 192.0.2.0/28\nscanner = 203.0.113.0/24"))
+    body = api.get("/api/settings", {})[1]["known_sources"]
+    assert "config.ini" in body["problem"]
+    assert [(e["name"], e["from"], e.get("clash")) for e in body["entries"]] == [
+        ("lab", "config", None), ("scanner", "config", None), ("scanner", "console", True)]
+    # A config file that no longer parses keeps the start copy (lab only) for the screen.
+    cfg.write_text("[known_sources\n")
+    body = api.get("/api/settings", {})[1]["known_sources"]
+    assert body["problem"] is None
+    assert [(e["name"], e["from"]) for e in body["entries"]] == [("lab", "config"),
+                                                                  ("scanner", "console")]
 
 
 def test_the_console_says_whether_the_traps_get_its_entries(tmp_path, monkeypatch):
