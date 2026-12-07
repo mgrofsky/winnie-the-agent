@@ -337,6 +337,12 @@ class EventIndex(LogTail):
         if self.history is not None:
             self.history.reset()
 
+    def rebuild(self) -> None:
+        """Forget every entry and the hourly counts; the next refresh reads the log again
+        (the known sources changed, so what is counted apart changed)."""
+        with self._lock:
+            self._reset()
+
     def _refresh_locked(self) -> None:
         h = self.history
         if h is None:

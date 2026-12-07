@@ -66,6 +66,8 @@ API_LITERALS = {
     "/api/feeds/remove",
     "/api/feeds/test",
     "/api/settings",
+    "/api/settings/known/save",
+    "/api/settings/known/remove",
 }
 # Suffixes appended after an id: GET /api/records/{id}/transcript|replies and
 # POST /api/queue/{id}/approve|reject.

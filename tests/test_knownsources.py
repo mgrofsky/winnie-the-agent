@@ -137,6 +137,32 @@ def test_malformed_values_name_the_key_never_the_value(value, wanted):
         assert part not in message
 
 
+@pytest.mark.parametrize("value", [
+    "2001:db8::1%eth0",
+    "2001:db8::1%eth0/128",
+    "2001:db8::1%\U0001F600/128",          # a zone id outside the Basic Multilingual Plane
+    "2001:db8::1%\x07/128",                # a zone id holding a control character
+    "192.0.2.10, 2001:db8::1%0",
+])
+def test_an_ipv6_zone_id_is_refused_in_config_and_console(value):
+    with pytest.raises(ConfigError) as exc:
+        from_config(_cp(f"[known_sources]\nscanner = {value}\n"))
+    message = str(exc.value)
+    assert "[known_sources] scanner" in message and "zone id" in message
+    for part in ("2001:db8", "eth0", "\U0001F600", "\x07"):
+        assert part not in message
+    with pytest.raises(ConfigError) as exc:
+        knownsources.console_entry("scanner", knownsources.split_items(value))
+    assert "zone id" in str(exc.value)
+    for part in ("2001:db8", "eth0", "\U0001F600", "\x07"):
+        assert part not in str(exc.value)
+
+
+def test_the_same_address_without_a_zone_id_is_taken():
+    assert from_config(_cp("[known_sources]\nscanner = 2001:db8::1/128\n")).names() == ["scanner"]
+    assert knownsources.console_entry("scanner", ["2001:db8::1"])[0] == "scanner"
+
+
 @pytest.mark.parametrize("key", ["-scanner", "a" * 33, "scan.ner", "scan ner",
                                  "192.0.2.10", "_x"])
 def test_bad_names_are_refused_without_echo(key):

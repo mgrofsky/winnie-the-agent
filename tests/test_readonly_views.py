@@ -180,16 +180,16 @@ def test_daily_counter_peek_memory_mode(tmp_path):
 
 # ---- runtime: respond settings and connectors ----------------------------------------------
 
-def test_respond_settings_from_config():
+def test_respond_settings_from_config(tmp_path):
     from configparser import ConfigParser
 
-    assert runtime.respond_settings(None) == RespondSettings.from_config({})
+    assert runtime.respond_settings(None, tmp_path) == RespondSettings.from_config({})
     cp = ConfigParser()
     cp.read_string("[respond]\nretention_days = 7.5\n")
-    assert runtime.respond_settings(cp).retention_days == 7.5
+    assert runtime.respond_settings(cp, tmp_path).retention_days == 7.5
     cp.read_string("[respond]\nretention_days = soon\n")
     with pytest.raises(ValueError):
-        runtime.respond_settings(cp)
+        runtime.respond_settings(cp, tmp_path)
 
 
 def test_respond_connectors_logs_config_errors(tmp_path, caplog, monkeypatch):

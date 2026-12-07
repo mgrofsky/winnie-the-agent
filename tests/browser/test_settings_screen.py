@@ -1,5 +1,6 @@
-"""The Settings screen in Chromium: config.ini grouped by section, values only for allowlisted
-keys, "set" for the rest, known sources by entry name and count, and the restart line."""
+"""The Settings screen's Configuration part in Chromium: config.ini grouped by section, values
+only for allowlisted keys, "set" for the rest, known sources by entry name and count, and the
+restart line. The Known sources part is in test_settings_known.py."""
 
 from __future__ import annotations
 
@@ -29,7 +30,7 @@ def test_the_configuration_lists_each_section_and_hides_secrets(signed_in, lab):
     open_section(page, lab.base_url, "#/settings")
     main = page.locator("main")
     expect(main.get_by_role("heading", name="Configuration")).to_be_visible()
-    expect(main).to_contain_text("These settings are changed in config.ini, not here.")
+    expect(main).to_contain_text("Configuration is changed in config.ini, not here.")
     expect(main).to_contain_text("needs a restart")
     expect(row(page, "honeypot", "sensor_name")).to_contain_text("lab-sensor")
     expect(row(page, "honeypot", "log_file").locator("td").nth(1)).to_have_text("set")
@@ -50,7 +51,9 @@ def test_the_configuration_lists_each_section_and_hides_secrets(signed_in, lab):
     expect(main.get_by_text("note", exact=True)).to_have_count(1)
     expect(group(page, "DEFAULT")).to_contain_text("note")
     assert LAB_SECRET not in page.content()
-    assert "192.0.2.10" not in page.content()
+    configuration = page.locator("section", has=page.get_by_role(
+        "heading", name="Configuration", exact=True))
+    expect(configuration).not_to_contain_text("192.0.2.10")
     assert seen.problems() == []
     assert_nothing_injected(page)
 

@@ -121,7 +121,7 @@ def build_context(config: ConfigParser, base: Path, scenario_name: Optional[str]
     hooks.set_learned(hooks.learned_store(config, budget.config.state_file),
                       hooks.model_fingerprint(config, str(base)))
     # Known sources: no model call on any trap, telnet's persona included.
-    ctx.known = hooks.known_from_config(config)
+    ctx.known = hooks.known_from_config(config, base)
     ctx.overlay_path = overlay  # type: ignore[attr-defined]
     ctx.ftp_pasv_ports = parse_port_range(section.get("ftp_pasv_ports", ""))
     ctx.ftp_pasv_address = (section.get("ftp_pasv_address", "") or "").strip() or None
@@ -138,15 +138,23 @@ def build_context(config: ConfigParser, base: Path, scenario_name: Optional[str]
 
 
 async def _reload_overlay(ctx: ListenerContext, config: ConfigParser, interval: float = 30.0) -> None:
-    """Pick up tuner overlay changes (accounts, SIP extensions, after_n) without a restart."""
+    """Pick up tuner overlay changes (accounts, SIP extensions, after_n) and the published
+    known sources (``known_sources.json`` beside the overlay) without a restart."""
     path = getattr(ctx, "overlay_path", None)
-    if not path or ctx.scenario is None:
-        return
     from scenarios.loader import load_scenario
 
-    last = os.path.getmtime(path) if os.path.exists(path) else None
+    last = os.path.getmtime(path) if path and os.path.exists(path) else None
     while True:
         await asyncio.sleep(interval)
+        # ctx.known is the view agents.hooks installed (telnet's persona reads it there).
+        refresh = getattr(ctx.known, "refresh", None)
+        if refresh is not None:
+            try:
+                refresh()
+            except Exception as exc:  # noqa: BLE001 - a check never stops the listeners
+                log.error("known sources check failed: %s", type(exc).__name__)
+        if not path or ctx.scenario is None:
+            continue
         current = os.path.getmtime(path) if os.path.exists(path) else None
         if current == last:
             continue

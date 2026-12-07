@@ -202,15 +202,17 @@ class HourlyRollup:
 
     With ``known`` (``agents.knownsources.KnownSources``), the events of a known source are
     counted apart, in ``aside`` (a rollup of its own), so ``counts`` leaves them out and
-    ``counts(..., with_known=True)`` adds them back."""
+    ``counts(..., with_known=True)`` adds them back. A live view (``LiveKnown``) keeps
+    ``aside`` even while it holds no entry, so entries added later are counted apart once
+    the index is rebuilt."""
 
     def __init__(self, now: Callable[[], float] = time.time, days: int = DAYS,
                  keep_hours: int = KEEP_HOURS, sources: int = HOUR_SOURCES,
                  pairs: int = HOUR_PAIRS,
                  slice_bytes: int = BACKFILL_BYTES, known=None) -> None:
-        self.known = known if known else None
+        self.known = known if known or getattr(known, "live", False) else None
         self.aside: Optional["HourlyRollup"] = HourlyRollup(
-            now, days, keep_hours, sources, pairs, slice_bytes) if self.known else None
+            now, days, keep_hours, sources, pairs, slice_bytes) if self.known is not None else None
         self.now = now
         self.days = days
         self.keep_hours = max(1, int(keep_hours))

@@ -167,8 +167,8 @@ class _Counted:
     def __bool__(self):
         return bool(self.known)
 
-    def names(self):
-        return self.known.names()
+    def __getattr__(self, name):                # entries, networks and the rest
+        return getattr(self.known, name)
 
     def entry_for(self, address):               # labelling the items shown
         return self.known.entry_for(address)
@@ -200,7 +200,7 @@ def test_filtered_events_are_kept_until_the_index_changes(tree):
     assert counted.filtered == again
 
 
-def test_the_console_cannot_change_the_list(tree):
+def test_only_the_settings_routes_change_the_list(tree):
     api = _api(tree, lines=False)
     for path in ("/api/known", "/api/known_sources", "/api/records"):
         status, _ = api.post(path, {"scanner": "192.0.2.1"})

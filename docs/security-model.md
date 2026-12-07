@@ -214,13 +214,31 @@ answers with indices only. A session's login name also appears in its triage tra
   events are also left out of triage, rule matching, the match loop, the tuner, the
   ledgers and statistics, detection drafts, the event export and the digest, and they
   cause no model call: the SSH and Telnet shells answer them from the deterministic shell,
-  and the other traps from their no-model replies, with nothing learned or cached. The traps
-  still answer and log them. A UDP source address can be forged, so an attacker can send
+  and the other traps from their no-model replies, with nothing learned or cached. The SSH
+  and Telnet traps admit a known source without a session slot of the model budget, so it
+  takes none of the visitors' sessions or concurrency, and no trap applies a per-source mode
+  (tarpit, shallow, deepen) to it; the listeners' connection and rate limits still apply.
+  The traps still answer and log them. A UDP source address can be forged, so an attacker can send
   packets that appear to come from a known address; those packets are logged and otherwise
   ignored, like the scanner's own. A record counts as known when any of its addresses is
   known, and no action targets an IPv6 /64 that holds a known address, so one known /128
-  shelters its whole /64. The console reads the section and offers no way to change it;
-  only the config file does.
+  shelters its whole /64. The console lists the section and never changes it; it keeps
+  entries of its own (below).
+- **Known sources from the console.** The Settings screen exempts addresses from judging,
+  responding and sharing as `[known_sources]` does, through the same single union every
+  stage reads. Only a signed-in session of a console with actions on can add, edit or
+  remove an entry, through the same Origin, session and CSRF checks as every console write;
+  a read-only console refuses. Its widest range is narrower than the section's (`/16` for
+  IPv4, `/48` for IPv6, checked after an IPv4-mapped range is unmapped), so one entry cannot
+  exempt a large network; a wider range takes an edit of `config.ini`. A change that adds
+  addresses is applied only after the operator confirms it. Each change writes an audit
+  record to `reports/response/` first (who, when, the action, the entry name, and the
+  addresses and ranges before and after); a record that cannot be written stops the change.
+  Nothing sends `reports/response/` off the sensor. The console cannot change or remove a
+  `config.ini` entry, reuse its name, or change any other setting. The file is read and
+  written without following a link, atomically and owner-only; a malformed file stops the
+  agents with an error that names the file and no value, and makes no ordinary source
+  known.
 - **Output used elsewhere.** Addresses reach enforcement only through an approved enforce
   action. Everything the sensor writes (blocklist candidates, the approved blocklist, Sigma
   drafts, exported events) is evidence from a host that talks to attackers, and a system
@@ -850,7 +868,10 @@ proxy needs only the token.
 The Settings screen's Configuration part (`GET /api/settings`, `agents/ui/settingsscreen.py`)
 lists `config.ini` as the console read it at start. It is built once, from the console's own
 parsed copy, and served through the same GET checks and sanitising boundary as every other
-answer. It reads no environment variable and has no write route.
+answer. It reads no environment variable and has no write route. The Known sources part
+beside it lists every known source with its addresses and ranges and writes only the
+console's own entries (see [Response and outbound rules](#response-and-outbound-rules)
+above).
 
 - **Values from an allowlist.** A value is shown only for a (section, key) pair on a fixed
   list in the code: ports, limits, switches, model names and similar. Every other key, and
@@ -866,8 +887,9 @@ answer. It reads no environment variable and has no write route.
 - **Doc links from a fixed table.** A section's docs link comes from a table in the code,
   never from the file, and opens the project's docs page in a new tab with no opener or
   referrer.
-- **Known sources by name.** `[known_sources]` shows each entry's name and its number of
-  addresses and ranges, never an address.
+- **Known sources by name.** The Configuration part shows each `[known_sources]` entry's
+  name and its number of addresses and ranges, never an address. The Known sources part
+  shows the addresses and ranges of every entry, to a signed-in session.
 - **Errors in fixed text.** A file that cannot be read is named by the parser's error type;
   the parser's own message, which can quote a line, and the file's path are not shown.
   A section the console could not use is named with a message that holds no value.

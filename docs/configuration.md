@@ -18,7 +18,7 @@ section after `[user_accounts]` is optional and has safe defaults.
 | `[agents]` | Analyst model and call caps per run and per day, tuner changes per run, triage records per run and record retention. |
 | `[actor]` | Actor assessment per source: `enabled` (on by default; the rules assessment is local), `model` (off by default), `max_calls_per_run` (5), `max_sources` (5,000 files kept) and `group_feeds` (`<feed id>:<group name>` pairs, the only way a group is named). See [actor-assessment.md](actor-assessment.md). |
 | `[respond]` | Response engine: enforcement queue, approval expiry, blocklist file and format, `never_act_on` ranges, proxy guard, notification caps, retention. See [blocking.md](blocking.md) for the blocklist files and how to consume them. |
-| `[known_sources]` | Named addresses and ranges the operator owns, such as a scanner. The traps answer and log them as usual; the agents leave them out. Empty by default. See [Known sources](#known-sources). |
+| `[known_sources]` | Named addresses and ranges the operator owns, such as a scanner. The traps answer and log them as usual; the agents leave them out. Empty by default; the console's Settings screen adds entries of its own. See [Known sources](#known-sources). |
 | `[rules]` | Rule matching: Sigma rules and STIX indicators on the sensor's events, YARA rules on captured files and event text, the match loop, and their bounds. Off by default. See [operations.md](operations.md#rule-matching). |
 | `[suricata]` | Suricata EVE alerts from the optional sidecar: the EVE file, the sensor's own addresses, `show_titles`, and read bounds. Off by default. See [operations.md](operations.md#suricata-alerts). |
 | `[connector.*]` | Outbound connectors (webhook, siem_http, email, enrich, ticket, block_webhook). All off by default. |
@@ -56,6 +56,7 @@ comma-separated list of IPv4 or IPv6 addresses and CIDR ranges:
 | Addresses and ranges per entry | Up to 256, in a value of up to 8,192 characters. |
 | Widest range | `/8` for IPv4, `/16` for IPv6. A wider range is refused as a likely mistake. |
 | IPv4-mapped IPv6 | `::ffff:192.0.2.10` matches the entry that holds `192.0.2.10`. |
+| IPv6 zone id | Refused: write `2001:db8::1`, not `2001:db8::1%eth0`. |
 
 A malformed section is a configuration error that names the entry and not its value. The
 agents refuse to run with it; the traps log it and run with no known sources.
@@ -77,12 +78,55 @@ A record counts as known when any of its addresses is known. Actions on IPv6 sou
 to the /64, so a /64 that holds one known address is never acted on.
 
 The console hides known sources by default and counts them out of its totals. Its "Known
-sources" control shows them, each labelled with its entry name. The console reads the
-section and has no way to change it.
+sources" control shows them, each labelled with its entry name. The console lists the
+section's entries and never changes them.
 
 `python -m agents known` lists the entries and how many addresses and ranges each holds.
 `python -m agents known check <address>` prints the entry that holds an address, or that
-none does.
+none does. Both include the console entries.
+
+### Console entries
+
+The console's Settings screen adds, edits and removes known sources of its own. It keeps
+them in `known_sources.toml` in the state folder (`--state-dir`, `<reports>/state` by
+default), which may also be edited by hand:
+
+    [known_sources]
+    scanner_b = ["198.51.100.7", "203.0.113.0/24"]
+
+| Rule | Value |
+|---|---|
+| Entry name | As in `[known_sources]`, and not a name `[known_sources]` uses. |
+| Entries | Up to 64, `[known_sources]` and the console's together. |
+| Addresses and ranges per entry | Up to 256. |
+| Widest range | `/16` for IPv4, `/48` for IPv6. A wider range goes in `[known_sources]`. |
+
+Every stage reads the two lists as one: `[known_sources]` first, then the console's
+entries. The file is read without following a link, at most 2 MiB. A malformed file, or a
+console entry with a name `[known_sources]` also uses, is a configuration error that names
+the file and the entry and not their values: the agents refuse to run with it, the console
+keeps the `config.ini` entries in force and shows the problem. A save from the console
+replaces a malformed file; a console entry with a name `[known_sources]` uses is marked, and
+removing it from the console clears the error.
+
+When a console change takes effect:
+
+| Where | When |
+|---|---|
+| The console's decisions (approve, reject, enforce, unblock) | At once: each decision reads the file. |
+| The console's own views and totals | At once, also after a change made by hand or by a second console. |
+| The match loop | At its next rules reload, within a minute. |
+| The pipeline (`run-all` and the stage commands) | At the next run: each run reads the file at its start. |
+| The SSH trap and the listeners | After the next pipeline run (below). |
+
+The traps cannot read the state folder. Each pipeline run writes the console entries (not
+the `config.ini` ones) beside the overlay as `known_sources.json`, and the traps read it
+again on their periodic overlay check and on each SSH connection. Removing every console
+entry writes an empty list. The file is written only when an overlay is configured
+(`--overlay`, `WINNIE_OVERLAY` or `[scenario] overlay`, as the template and the compose file
+set it); without one, the traps honor the `config.ini` entries only. Until a run publishes
+the file, the traps honor the `config.ini` entries and log nothing about it; a malformed
+published file leaves them with their `config.ini` entries and one logged error.
 
 ### Known sources and never_act_on
 

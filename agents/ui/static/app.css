@@ -1400,6 +1400,12 @@ td .badge.fw { margin-inline-start: var(--s2); }
   color: var(--text-muted);
 }
 
+.tag-clash {
+  border-color: var(--bad);
+  color: var(--bad);
+  background: var(--bad-bg);
+}
+
 .field input[type="text"] {
   width: 11em;
 }
@@ -2392,6 +2398,132 @@ body.map-display:has(.sidebar) { display: block; }
 .settings-group td:first-child {
   width: 40%;
   overflow-wrap: anywhere;
+}
+
+/* Settings: the Known sources part. */
+.known-effect {
+  margin: 0 0 var(--s3);
+}
+
+.known-list table {
+  table-layout: fixed;
+}
+
+.known-list th:nth-child(1),
+.known-list td:nth-child(1) {
+  width: 18%;
+  overflow-wrap: anywhere;
+}
+
+.known-list th:nth-child(2),
+.known-list td:nth-child(2) {
+  width: 16%;
+}
+
+.known-list th:nth-child(4),
+.known-list td:nth-child(4) {
+  width: 18%;
+}
+
+.known-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+
+.known-edit,
+.known-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  margin-top: var(--s3);
+}
+
+.known-form h3 {
+  margin: 0;
+}
+
+.known-edit textarea,
+.known-form textarea {
+  width: 100%;
+  max-width: 36em;
+  font-family: var(--font-mono);
+}
+
+/* Addresses in a confirmation break between items, and inside one only when it cannot fit
+   on a line, so a prefix length stays beside its address. */
+.known-nets {
+  white-space: normal;
+  overflow-wrap: break-word;
+}
+
+/* A confirmation opened from a form sits below its button row, at its own size. */
+.known-edit > .confirm,
+.known-form > .confirm,
+.known-list + .confirm {
+  margin: var(--s3) 0 0;
+}
+
+/* Narrow screens: each entry is stacked, its name and source on one line, the addresses
+   wrapping below them and the buttons below that. */
+@media (max-width: 760px) {
+  .known-list table,
+  .known-list tbody {
+    display: block;
+  }
+
+  .known-list thead {
+    display: none;
+  }
+
+  .known-list tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, auto) minmax(0, 1fr);
+    gap: var(--s2) var(--s3);
+    padding: var(--s3) 0;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .known-list tbody tr:last-child {
+    border-bottom: none;
+  }
+
+  .known-list td:nth-child(n) {
+    display: block;
+    width: auto;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  .known-list td:nth-child(1) { grid-column: 1; }
+  .known-list td:nth-child(2) { grid-column: 2; align-self: center; }
+  .known-list td:nth-child(3),
+  .known-list td:nth-child(4) { grid-column: 1 / -1; }
+
+  .known-list td .mono,
+  .known-list td .tag {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .known-list td:nth-child(4):empty {
+    display: none;
+  }
+
+  /* A confirmation's labels sit above their values, which then get the full width. */
+  .known-form > .confirm .kv,
+  .known-edit > .confirm .kv,
+  .known-list + .confirm .kv {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+
+  .known-form > .confirm .kv dd,
+  .known-edit > .confirm .kv dd,
+  .known-list + .confirm .kv dd {
+    margin-bottom: var(--s2);
+  }
 }
 
 .feed-samples {

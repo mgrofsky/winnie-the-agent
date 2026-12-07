@@ -205,11 +205,9 @@ def file_state(cp: configparser.ConfigParser, error: Optional[str]) -> tuple[str
 
 
 def _known(cp: configparser.ConfigParser) -> dict:
-    try:
-        known = knownsources.from_config(cp)
-    except knownsources.ConfigError as exc:
-        return {"entries": [], "error": str(exc)[:VALUE_CAP]}
-    return {"entries": known.summary()[:knownsources.MAX_ENTRIES], "error": None}
+    out = knownsources.config_summary(cp)
+    return {"entries": out["entries"],
+            "error": out["error"][:VALUE_CAP] if out["error"] else None}
 
 
 def configuration(cp: Optional[configparser.ConfigParser], state: str = "read",

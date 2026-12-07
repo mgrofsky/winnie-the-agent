@@ -305,7 +305,7 @@ class RulesSettings:
         except suricata.ConfigError as exc:
             raise ConfigError(str(exc)) from None
         try:
-            known = knownsources.from_config(config)
+            known = knownsources.union(config, state_dir)
         except knownsources.ConfigError as exc:
             raise ConfigError(str(exc)) from None
         return cls(feeds=feed_settings, enabled=raw in ("true", "yes", "on", "1"),

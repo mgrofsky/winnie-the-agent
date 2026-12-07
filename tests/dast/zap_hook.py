@@ -114,6 +114,20 @@ def zap_started(zap, target):
                "Content-Type: application/json\r\nContent-Length: %d\r\n\r\n%s"
                % (base, ids["pending"], host, len(body), body))
     zap.core.send_request(request=request, followredirects="false")
+    # Known sources entries, so the scan reaches the Settings screen's write routes. The
+    # save the scan starts from is a replace of an entry that exists: it is answered the
+    # same each time it is sent again, where an add of the same name is refused the
+    # second time.
+    add = {"name": "dast-lab", "networks": "192.0.2.0/24", "mode": "add", "confirmed": True}
+    for route, payload in (("save", {**add, "name": "dast-gone"}),
+                           ("remove", {"name": "dast-gone"}),
+                           ("save", add),
+                           ("save", {**add, "networks": "192.0.2.0/25", "mode": "replace"})):
+        body = json.dumps(payload)
+        zap.core.send_request(
+            request=("POST %s/api/settings/known/%s HTTP/1.1\r\nHost: %s\r\n"
+                     "Content-Type: application/json\r\nContent-Length: %d\r\n\r\n%s"
+                     % (base, route, host, len(body), body)), followredirects="false")
 
 
 def _view_hash(zap, base, approval):
