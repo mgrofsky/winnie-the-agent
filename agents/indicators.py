@@ -269,7 +269,9 @@ class IndicatorSet:
         """Matches over a campaign's full client counter (compared only with the entries
         for its ``protocol``), its requests (``HttpRequest``), its source addresses, its
         source's confirmed host names and its file name counter (S3 object key segments and
-        FTP file names), strongest first."""
+        FTP file names): the shipped entries' matches strongest first (at most
+        ``MAX_MATCHES``), then the operator entries' strongest first (at most
+        ``MAX_OPERATOR_MATCHES``)."""
         requests = list(requests)
         files = files if files is not None else Counter()
         canon = {c for c in (_canonical_ip(a) for a in addresses) if c}

@@ -334,6 +334,22 @@ def test_the_confirmation_names_the_file_it_was_shown_against(tree):
     assert status == 409
 
 
+def test_a_confirmed_save_over_a_file_changed_since_is_asked_again_when_it_only_removes(tree):
+    a, b = make_api(tree), make_api(tree)
+    assert save(a, entry("op-a"))[0] == 200
+    text_a = entry("op-a") + entry("op-c")
+    status, first = save(a, text_a, confirm=False)
+    assert status == 409 and first["added"] == ["op-c"]
+    # B adds op-c and op-d; A's text now only leaves op-d out.
+    text_b = entry("op-a") + entry("op-c") + entry("op-d")
+    assert save(b, text_b)[0] == 200
+    status, second = a.post(ROUTE, {"text": text_a, "confirmed": True,
+                                    "confirm_hash": first["confirm_hash"],
+                                    "file_sha256": first["file_sha256"]})
+    assert status == 409 and second["removed"] == ["op-d"] and second["added"] == []
+    assert path(tree).read_text() == text_b
+
+
 @pytest.mark.parametrize("value", ["x" * 64, "NONE", 1, ""])
 def test_a_malformed_file_hash_is_refused(tree, value):
     status, body = make_api(tree).post(ROUTE, {"text": entry(), "file_sha256": value})

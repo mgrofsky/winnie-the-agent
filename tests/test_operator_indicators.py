@@ -15,7 +15,7 @@ import pytest
 from agent_fakes import T0, trap_event, write_log
 
 from agents import indicators, statefile
-from agents.triage import TriageRecord, load_records, run_triage
+from agents.triage import TriageRecord, load_records, run_triage, with_findings
 
 ENTRY = """
 [[indicators]]
@@ -324,7 +324,7 @@ def _old_cut(found: indicators.IndicatorSet, clients) -> list:
     return [m.model_dump(mode="json", by_alias=True) for m in out[:indicators.MAX_MATCHES]]
 
 
-def test_operator_matches_never_push_a_shipped_match_off_a_record():
+def test_operator_matches_never_push_a_shipped_match_off_a_record(tmp_path):
     clients = Counter({"labscan/1.0": 3})
     shipped = [_broad(f"lab-{i:02d}", ("low", "medium")[i % 2]) for i in range(25)]
     operator = [_broad(f"op-{i:02d}", "high", "operator") for i in range(21)]
@@ -336,8 +336,13 @@ def test_operator_matches_never_push_a_shipped_match_off_a_record():
     assert [m.id for m in both[indicators.MAX_MATCHES:]] == \
         [f"op-{i:02d}" for i in range(indicators.MAX_OPERATOR_MATCHES)]
     assert len(both) == indicators.MAX_RECORD_MATCHES == 30
-    # A record holds the full list.
-    assert TriageRecord.model_fields["indicator_matches"].metadata[0].max_length == 30
+    # A record holds the full list, and it reads back whole.
+    log = write_log(tmp_path / "one.jsonl", _sip("192.0.2.81", "labscan/1.0"))
+    run_triage(log, tmp_path / "reports", None, now=T0 + datetime.timedelta(days=1))
+    (plain,) = load_records(tmp_path / "reports")
+    record = TriageRecord.model_validate_json(
+        with_findings(plain, both, []).model_dump_json(by_alias=True))
+    assert [m.id for m in record.indicator_matches] == [m.id for m in both]
 
 
 def test_with_no_operator_file_the_stored_matches_are_as_before():

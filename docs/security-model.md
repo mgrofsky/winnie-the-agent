@@ -927,9 +927,10 @@ shipped indicator files are never written.
   names (`type`, `match`, `value`, `protocol`, `class`, `confidence`, `framework`, `tool`,
   `techniques`), and any save over a file whose content is refused, is saved only with
   `confirm_hash`, the SHA-256 of the text the operator confirmed, and `file_sha256`, the
-  SHA-256 of the file the confirmation was shown against. A file changed since is asked
-  about again with its own lists, so one console never saves over another's change
-  unseen.
+  SHA-256 of the file the confirmation was shown against. A confirmed save over a file
+  changed since is asked about again with the lists as they now are, also when that change
+  alone would need no confirmation. A save that needs no confirmation (a comment, label or
+  removal) carries no file hash and is written over the file as it is then.
 - **The audit record.** Each save first writes `reports/response/*-indicators-*.json` (who,
   when, a change id, the ids added, changed and removed, the SHA-256 of the text before and
   after), synced to disk with its folder, and with that folder's parent when the write

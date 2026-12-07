@@ -188,8 +188,12 @@ class TextFileScreen:
         needs = (refused_on_disk or bool(added)
                  or any(self.spec.significant(old[i], new[i]) for i in changed))
         # The confirmation holds for this text over the file it was shown against: a file
-        # changed since is answered with a new confirmation and its own lists.
-        if needs and not (confirmed and given is not None and on_disk is not None
+        # changed since is answered with a new confirmation and its own lists, also when the
+        # change as it now stands would need none (another console added an entry this text
+        # leaves out).
+        stale = (confirmed and on_disk is not None
+                 and not secrets.compare_digest(on_disk, file_digest))
+        if (needs or stale) and not (confirmed and given is not None and on_disk is not None
                           and secrets.compare_digest(given, digest)
                           and secrets.compare_digest(on_disk, file_digest)):
             shown = {name: _bounded(ids) for name, ids in
