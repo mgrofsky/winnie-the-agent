@@ -6,6 +6,9 @@ A light version ([winnie-dataflow-light.png](winnie-dataflow-light.png)) and SVG
 ([winnie-dataflow.svg](winnie-dataflow.svg), [winnie-dataflow-light.svg](winnie-dataflow-light.svg))
 are in this folder.
 
+Every place the product sends data to a language model is drawn in the
+[AI lineage diagram](ai-lineage.md).
+
 ## How to read it
 
 Data moves left to right. The numbered tabs mark the flows listed in the image's own panel and

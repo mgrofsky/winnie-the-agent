@@ -145,7 +145,8 @@ escaped code spans.
 ## What the model can and cannot influence
 
 Models get no tools, shell, files or network. They return text (the persona) or one JSON
-object (analysts).
+object (analysts). The [AI lineage diagram](diagrams/ai-lineage.md) shows where each model's
+input comes from and where its output ends up.
 
 | Model | Can influence | Cannot influence |
 |---|---|---|
@@ -186,8 +187,10 @@ All fences use full-string matching, so a trailing newline never passes.
 - It never writes `config.ini` or a scenario file, never switches scenarios and never
   changes the SSH banner.
 
-Usernames, extensions and passwords taken from attacker activity are used for
-authentication only and are never rendered into a prompt.
+Passwords taken from attacker activity are used for authentication only and are never
+rendered into a prompt. Usernames and SIP extensions that pass the patterns above appear in
+the tuner's ranking prompt as candidate changes, inside the untrusted block, and the model
+answers with indices only. A session's login name also appears in its triage transcript.
 
 ## Response and outbound rules
 
