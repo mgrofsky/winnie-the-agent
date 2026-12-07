@@ -134,8 +134,8 @@ captured.
 
 ## Optional services
 
-Two compose profiles add services beside the sensor. Both need `[rules] enabled` in
-`SSH/config.ini`, and Suricata's alerts also `[suricata] enabled`.
+Two compose profiles add rule matching services beside the sensor. Both need
+`[rules] enabled` in `SSH/config.ini`, and Suricata's alerts also `[suricata] enabled`.
 
 | Profile | Service | Details |
 |---|---|---|

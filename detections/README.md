@@ -379,7 +379,10 @@ each pinned file into the data folder and `python -m agents wordlists verify` ch
 against `paths_sha256` and each distinctive digest must name one of its paths. A rule whose
 file is missing, over a cap, malformed or mismatched is inactive: it is logged once per
 process with the file and the reason, `python -m agents behaviours --validate` lists it
-(with the reason and the file's own `enabled`), and every other rule loads.
+(with the reason and the file's own `enabled`), and every other rule loads. Over a log,
+`python -m agents behaviours` also reports the shipped rules turned off by choice
+(`rules_off_by_choice`) and a refused choices file (`rule_choices_error`); the report's
+fields are listed in [docs/operations.md](../docs/operations.md#deciding-several-queue-items).
 
 `artex.toml` ships two rules. `artex-api-wordlist` (`path_set`, medium confidence, `min_paths = 40`,
 `min_distinctive = 5`, `window_seconds = 600`) reads the ARTEX api-recon wordlist,

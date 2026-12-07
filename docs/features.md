@@ -94,9 +94,9 @@ project adds traps, scenarios, triage, source intelligence, response, and detect
   watch and report sightings of, and blocked only on a second decision. Winnie publishes
   the lists and your systems pull them; [blocking.md](blocking.md) explains
   Approve and Enforce and how to set up the pull.
-- **Bulk decisions**: approve or reject several queue items at once, by id or with `--all`
-  and filters by playbook, action, or source, from the CLI or the console's Queue screen,
-  each item through the single-item checks. See
+- **Bulk decisions**: approve or reject several queue items at once: from the CLI by id or
+  with `--all` and filters by playbook, action, or source, and on the console's Queue
+  screen by selecting items. Each item goes through the single-item checks. See
   [operations.md](operations.md#deciding-several-queue-items).
 - **Rule triggers**: a playbook can ask for a rule match by rule id, source, level, ATT&CK
   technique, or kind. The match loop (`python -m agents match --follow`) matches new lines

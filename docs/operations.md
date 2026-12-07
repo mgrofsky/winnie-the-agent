@@ -1900,8 +1900,9 @@ stale badge, the next run and the last error. With actions on it also:
   rule kind and format, and a `folder` source a path inside `[feeds] rules_dir` once
   symlinks are followed (with `rules_dir` unset the console adds no folder source);
 - shows or hides a rule source's titles with its "Show rule titles" switch
-  (`POST /api/feeds/titles` with `{"id", "show_titles"}`), which covers matches already
-  stored as well ([Hiding titles](#what-a-match-looks-like));
+  (`POST /api/feeds/titles` with `{"id", "show_titles"}`): hiding covers matches already
+  stored, and showing applies to matches stored from then on
+  ([Hiding titles](#what-a-match-looks-like));
 - tests a saved feed or the one being added.
 
 Every change is checked as `feeds.toml` is, and a custom URL must be https, port 443, with no

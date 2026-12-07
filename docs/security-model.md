@@ -657,8 +657,8 @@ it: almost everything it displays was typed by attackers.
 
 | Mode | Reads | Writes |
 |---|---|---|
-| Read-only (default) | event log, agent data (records, digests, queue, tuner and decoy state, detections, sightings file, feed catalog, `feeds.toml` and feed store), overlay, playbooks | nothing (in Docker every mount is read-only) |
-| Actions on (`--actions` or `[ui] actions = true`, plus agent data mounted read-write) | the same | approval queue, blocklist store and file, `tracked.json`, `response/` audit records, approved detections: what `approve`, `reject`, `unblock` and `enforce` write; and `feeds.toml` from the Feeds screen |
+| Read-only (default) | event log, agent data (records, digests, queue, tuner and decoy state, detections, sightings file, feed catalog, `feeds.toml` and feed store, `rule_choices.toml`), overlay, playbooks, the shipped indicator and behaviour rules | nothing (in Docker every mount is read-only) |
+| Actions on (`--actions` or `[ui] actions = true`, plus agent data mounted read-write) | the same | approval queue, blocklist store and file, `tracked.json`, `response/` audit records, approved detections: what `approve`, `reject`, `unblock` and `enforce` write; `feeds.toml` from the Feeds screen; and `rule_choices.toml` from the Rules screen |
 
 With actions on it calls the same `approve`, `reject`, `unblock` and `enforce` functions as
 the CLI, so the same gates apply: the source is re-checked at approval and at
@@ -763,6 +763,15 @@ loopback, and the bind guard is unchanged. What changes:
   on disk, the connector refusal, expiry and status under the queue lock. An item that
   fails a check is refused on its own; the others are decided. The whole body is checked
   before anything is decided, and more than 200 items is refused outright.
+- The Rules screen's changes (`POST /api/rules/switch`, `POST /api/rules/bulk_off`) pass
+  the same checks. A switch names a shipped rule by kind and id; anything else is a 404.
+  The bulk action applies only the list its preview showed: the apply reads the records
+  again and refuses a different list (409), a cut window and a source that is not on. Each
+  change writes its audit record before `rule_choices.toml`, which is written owner only
+  and atomically, and read never through a link; nothing a fetched rule says is written to
+  either.
+  The titles switch (`POST /api/feeds/titles`) is audited and written as the Feeds
+  screen's other changes are.
 
 **Displayed text is attacker-controlled.** Commands, usernames, passwords, HTTP requests
 and transcripts are all hostile input. The console renders them as text only, never as
