@@ -22,6 +22,8 @@ pytestmark = pytest.mark.browser
 
 CONFIRM_TEXT = ("Winnie stops judging, responding to and sharing these addresses, and what they "
                 "send while the entry exists is never triaged, also after the entry is removed.")
+REPLACE_TEXT = ("The existing file could not be parsed. Saving replaces it; entries it held "
+                "are not kept.")
 
 
 @pytest.fixture
@@ -122,7 +124,8 @@ def test_adding_an_entry_asks_first_and_writes_the_audit_record(signed_in, lab):
     assert [name for name, _ in knownsources.read_console(lab.tree.state)] == ["scanner_b"]
     assert audits(lab) == [{"action": "add", "name": "scanner_b", "before": None,
                             "after": ["198.51.100.7/32", "203.0.113.0/24"],
-                            "by": audits(lab)[0]["by"]}]
+                            "by": audits(lab)[0]["by"], "change": audits(lab)[0]["change"]}]
+    assert "replace_file" not in sent
     # The refused requests are the two unconfirmed ones the confirmations were drawn from.
     assert seen.failed == [f"409 POST {lab.base_url}/api/settings/known/save"] * 2
     assert seen.dialogs == []
@@ -219,13 +222,90 @@ def test_a_console_entry_with_a_config_ini_name_is_marked_and_removable(signed_i
     expect(clash.get_by_role("button", name="Edit")).to_have_count(0)
     expect(part(page)).to_contain_text("is refused")
     expect(part(page)).to_contain_text('Remove the entry marked "name also in config.ini"')
-    expect(part(page)).not_to_contain_text("Saving an entry here replaces the file.")
+    expect(part(page)).not_to_contain_text("Saving an entry here replaces the file")
     clash.get_by_role("button", name="Remove").click()
     confirmation(page).get_by_role("button", name="Remove").click()
     expect(part(page).locator(".tag-clash")).to_have_count(0)
     expect(entry(page, "scanner")).to_contain_text("from config.ini")
     assert knownsources.read_console(lab.tree.state) == ()
     assert seen.problems() == []
+
+
+def _replace_refused_file(page, console):
+    """Add an entry over a console file whose content is refused: the confirmation says the
+    file is replaced, and the confirmed request carries ``replace_file``."""
+    add(page, "scanner_b", "198.51.100.7")
+    box = confirmation(page)
+    expect(box).to_contain_text("Add the known source scanner_b?")
+    expect(box).to_contain_text(REPLACE_TEXT)
+    expect(box).to_contain_text(CONFIRM_TEXT)
+    assert "not toml" in console_file(console).read_text()
+    with page.expect_response(lambda r: r.url.endswith("/api/settings/known/save")) as answer:
+        box.get_by_role("button", name="Add").click()
+    assert answer.value.status == 200
+    sent = json.loads(answer.value.request.post_data)
+    assert sent["confirmed"] is True and sent["replace_file"] is True
+    expect(entry(page, "scanner_b")).to_contain_text("console")
+    assert [n for n, _ in knownsources.read_console(console.tree.state)] == ["scanner_b"]
+    (record,) = audits(console)
+    assert knownsources.CONSOLE_FILE in record["replaced_unreadable_file"]
+    return box
+
+
+def test_replacing_a_refused_file_says_so_first(signed_in, lab):
+    page, seen = signed_in
+    console_file(lab).parent.mkdir(parents=True, exist_ok=True)
+    console_file(lab).write_text("not toml = = =\n")
+    open_settings(page, lab)
+    expect(part(page)).to_contain_text("is refused")
+    expect(part(page)).to_contain_text("Saving an entry here replaces the file; entries it held "
+                                       "are not kept.")
+    _replace_refused_file(page, lab)
+    expect(part(page)).not_to_contain_text("is refused")
+    assert seen.failed == [f"409 POST {lab.base_url}/api/settings/known/save"]
+    assert seen.dialogs == []
+    assert_nothing_injected(page)
+
+
+def test_at_380_px_the_replacement_sentence_is_shown_whole(page, tmp_path):
+    page.set_viewport_size({"width": 380, "height": 800})
+    console = start(tmp_path / "narrow", known_sources=lab_known())
+    try:
+        console_file(console).parent.mkdir(parents=True, exist_ok=True)
+        console_file(console).write_text("not toml = = =\n")
+        page.goto(console.sign_in_url)
+        page.get_by_role("navigation", name="Sections").wait_for()
+        open_settings(page, console)
+        add(page, "scanner_b", "198.51.100.7")
+        sentence = confirmation(page).get_by_text(REPLACE_TEXT[:40])
+        expect(sentence).to_be_visible()
+        width = page.evaluate("() => document.documentElement.clientWidth")
+        box = sentence.bounding_box()
+        assert box["x"] >= 0 and box["x"] + box["width"] <= width + 0.5, (box, width)
+        confirmation(page).get_by_role("button", name="Cancel").click()
+        _replace_refused_file(page, console)
+    finally:
+        console.stop()
+
+
+def test_a_file_that_could_not_be_read_keeps_its_entries_listed(signed_in, lab):
+    page, _ = signed_in
+    knownsources.write_console(lab.tree.state, [knownsources.console_entry(
+        "scanner_b", ["198.51.100.7"])])
+
+    def read_failed(route):
+        answer = route.fetch()
+        body = answer.json()
+        body["known_sources"].update(problem="known_sources.toml in the state folder cannot "
+                                             "be read (OSError)", read_failed=True)
+        route.fulfill(response=answer, json=body)
+
+    page.route("**/api/settings", read_failed)
+    open_settings(page, lab)
+    expect(entry(page, "scanner_b")).to_contain_text("198.51.100.7/32")
+    expect(part(page)).to_contain_text("could not be read just now")
+    expect(part(page)).to_contain_text("The entries last read stay in force")
+    expect(part(page)).not_to_contain_text("Saving an entry here replaces the file")
 
 
 def test_the_confirmation_opens_below_the_button_row(signed_in, lab):

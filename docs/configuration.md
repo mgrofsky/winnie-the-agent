@@ -106,8 +106,12 @@ entries. The file is read without following a link, at most 2 MiB. A malformed f
 console entry with a name `[known_sources]` also uses, is a configuration error that names
 the file and the entry and not their values: the agents refuse to run with it, the console
 keeps the `config.ini` entries in force and shows the problem. A save from the console
-replaces a malformed file; a console entry with a name `[known_sources]` uses is marked, and
-removing it from the console clears the error.
+replaces a malformed file after its own confirmation; a console entry with a name
+`[known_sources]` uses is marked, and removing it from the console clears the error. A file
+that is there but cannot be read this time (too many open files, an I/O error) is not a
+malformed file: the agents refuse to run and leave the published file as it is, and the
+console and the traps keep the entries they last read and read the file again at their next
+check.
 
 When a console change takes effect:
 
@@ -126,7 +130,9 @@ entry writes an empty list. The file is written only when an overlay is configur
 (`--overlay`, `WINNIE_OVERLAY` or `[scenario] overlay`, as the template and the compose file
 set it); without one, the traps honor the `config.ini` entries only. Until a run publishes
 the file, the traps honor the `config.ini` entries and log nothing about it; a malformed
-published file leaves them with their `config.ini` entries and one logged error.
+published file leaves them with their `config.ini` entries and one logged error. A process
+with its own state folder honors only `[known_sources]` in its own config file (see
+[operations.md](operations.md#a-process-with-its-own-state-folder)).
 
 ### Known sources and never_act_on
 

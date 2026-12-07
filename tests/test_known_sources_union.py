@@ -12,7 +12,7 @@ FOLDERS = ("agents", "listeners", "SSH", "scenarios")
 OWNER = REPO / "agents" / "knownsources.py"
 SECTION_ONLY = {"from_config", "load", "from_entries", "parse_entry", "parse_console",
                 "parse_published", "_read_file", "parts", "read_console", "console_view",
-                "combine"}
+                "combine", "config_reader"}
 CONSTRUCTED = "KnownSources"        # named in annotations freely; never called outside
 FILE_NAMES = {"known_sources.toml", "known_sources.json"}
 # Uses of a banned name that are legitimate: (module, name) and why.
@@ -24,6 +24,9 @@ ALLOWED = {
         "the console's editor reads the file it is about to change, under its lock",
     ("agents/ui/knownscreen.py", "combine"):
         "the editor checks a change against config.ini's entries before writing it",
+    ("agents/__main__.py", "config_reader"):
+        "the console's Settings screen checks clashes against [known_sources] as config.ini "
+        "holds it now; what the console honors stays the union read at start",
     ("agents/ui/api.py", "console_view"):
         "wraps a console's fixed known sources (tests, the lab) in the live console view",
 }

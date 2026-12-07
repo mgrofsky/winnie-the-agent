@@ -444,6 +444,8 @@
           networks: arr(data.networks).map(str).slice(0, 20),
           more: Number.isSafeInteger(data.more) && data.more > 0 ? data.more : 0,
           widest: arr(data.widest).map(str).slice(0, 2),
+          // The existing file's content is refused: the save replaces it.
+          replacesFile: data.replaces_file === true,
         };
       }
       throw err;
@@ -6636,6 +6638,8 @@
 
   const KNOWN_CONFIRM_TEXT = "Winnie stops judging, responding to and sharing these addresses, and what they " +
     "send while the entry exists is never triaged, also after the entry is removed.";
+  const KNOWN_REPLACE_TEXT = "The existing file could not be parsed. Saving replaces it; entries it held " +
+    "are not kept.";
 
   // The list, each entry with its addresses and ranges; Edit and Remove for the console's own
   // entries when this console may change them. The Add form is drawn once, beside the list,
@@ -6650,15 +6654,20 @@
         "match loop, and at the next scheduled run for the pipeline. No overlay is configured, so the " +
         "traps honor the entries in config.ini only." }));
     const entries = arr(k.entries).map(obj).filter((e) => str(e.name));
-    if (str(k.problem)) {
-      // A name in both lists is cleared by removing the marked console entry; a file that
-      // cannot be read is replaced by the next save.
+    if (str(k.problem) && k.read_failed === true) {
+      // A read error that passes: the entries last read stay listed and in force.
+      out.push(notice("bad", "The console's known sources file could not be read just now: ",
+        el("span", { cls: "wrap", text: str(k.problem) }),
+        ". The entries last read stay in force, and changes are refused until it reads again. Try again shortly."));
+    } else if (str(k.problem)) {
+      // A name in both lists is cleared by removing the marked console entry; a file whose
+      // content is refused is replaced by a save, after its own confirmation.
       const clash = entries.some((e) => e.from !== "config" && e.clash === true);
       out.push(notice("bad", "The console's known sources file is refused: ",
         el("span", { cls: "wrap", text: str(k.problem) }),
         ". Only the entries in config.ini are in force, and the agents refuse to run until it is fixed. " +
         (clash ? "Remove the entry marked \"name also in config.ini\" to fix it."
-          : "Saving an entry here replaces the file.")));
+          : "Saving an entry here replaces the file; entries it held are not kept.")));
     }
     if (!entries.length) {
       out.push(el("p", { cls: "muted", text: "No known sources." }));
@@ -6727,13 +6736,17 @@
         await ctx.reload();
       } catch (err) {
         if (err.status === 401) return;
-        if (err.needsConfirmation === true && body.confirmed !== true) {
+        // A file whose content is refused is replaced only with its own flag, after the
+        // confirmation has said so.
+        const replaces = err.needsConfirmation === true && err.confirmation.replacesFile === true;
+        if (err.needsConfirmation === true && (body.confirmed !== true || (replaces && body.replace_file !== true))) {
           openConfirm(buttons, {
             title: "Add the known source " + body.name + "?",
             rows: knownConfirmRows(err.confirmation),
-            note: KNOWN_CONFIRM_TEXT,
+            note: replaces ? KNOWN_REPLACE_TEXT + " " + KNOWN_CONFIRM_TEXT : KNOWN_CONFIRM_TEXT,
             confirmLabel: "Add",
-            onConfirm: () => send(Object.assign({}, body, { confirmed: true })),
+            onConfirm: () => send(Object.assign({}, body, replaces ? { confirmed: true, replace_file: true }
+              : { confirmed: true })),
           });
           return;
         }
