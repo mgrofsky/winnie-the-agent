@@ -1478,6 +1478,10 @@ def from_config(cp, repo_root: Path = REPO_ROOT) -> Optional[RuleSet]:
 OPERATOR_FILE = "behaviours.toml"
 OPERATOR_MAX_BYTES = 256 * 1024
 OPERATOR_MAX_RULES = 50
+# An operator service_chain or client_mix rule's window is at most the campaign wait
+# (triage.CAMPAIGN_GRACE_MINUTES), so it never holds campaign records back longer.
+OPERATOR_LEDGER_KINDS = ("service_chain", "client_mix")
+OPERATOR_LEDGER_WINDOW_MAX = 600
 RULE_KINDS = frozenset(RuleKind.__args__)
 _RULE = TypeAdapter(Rule)
 
@@ -1570,6 +1574,12 @@ def check_operator_text(text: str, shipped_ids=()) -> operatorfile.OperatorCheck
             continue
         except (ValueError, TypeError, RecursionError) as exc:
             problems.append(f"{where}: not valid ({type(exc).__name__})")
+            continue
+        if rule.kind in OPERATOR_LEDGER_KINDS \
+                and rule.window_seconds > OPERATOR_LEDGER_WINDOW_MAX:
+            # A longer window would hold every campaign record back for it.
+            left_out.append(f"{where}: field window_seconds: an operator {rule.kind} rule's "
+                            f"window is at most {OPERATOR_LEDGER_WINDOW_MAX} seconds")
             continue
         if rule.id in shipped_ids:
             left_out.append(f"{where}: field id: the id is used by a shipped rule")

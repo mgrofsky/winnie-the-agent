@@ -2459,7 +2459,10 @@ def run_triage(log_path: os.PathLike | str, reports_dir: os.PathLike | str, llm:
         ledger = chain.load(ledger_path)
     if ledger is not None and indicators is not None and rules.mix_rules():
         ledger.families = chain.ClientFamilies(indicators)
-    grace = max([CAMPAIGN_GRACE_MINUTES] + [-(-r.window_seconds // 60) for r in ledger_rules])
+    # The wait follows the shipped ledger rules only; an operator rule's window is capped at
+    # the default wait when its file is read.
+    grace = max([CAMPAIGN_GRACE_MINUTES] + [-(-r.window_seconds // 60) for r in ledger_rules
+                                            if r.origin != "operator"])
     before = Cursor.sample(log_path)              # the file this run is about to read
     parsed = parse_log(log_path, window_minutes=window_minutes,
                        start_offset=cursor.start_offset(log_path), ledger=ledger,
