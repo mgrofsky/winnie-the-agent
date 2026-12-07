@@ -453,8 +453,11 @@
         if (typeof data.confirm_hash === "string" && /^[0-9a-f]{64}$/.test(data.confirm_hash)) {
           const more = obj(data.more);
           const count = (v) => (Number.isSafeInteger(v) && v > 0 ? v : 0);
+          const onDisk = data.file_sha256;
           err.fileConfirmation = {
             hash: data.confirm_hash,
+            // The file the confirmation was shown against ("none": no file).
+            file: typeof onDisk === "string" && /^([0-9a-f]{64}|none)$/.test(onDisk) ? onDisk : "none",
             added: arr(data.added).map(str).slice(0, 20),
             changed: arr(data.changed).map(str).slice(0, 20),
             removed: arr(data.removed).map(str).slice(0, 20),
@@ -6755,11 +6758,15 @@
     ctx.save = save;
     ctx.status = status;
     // The text is taken once, at submit: the confirmed save sends exactly the text the
-    // confirmation is for, with its hash, whatever the field holds by then.
-    const send = async (text, hash) => {
+    // confirmation is for, with its hash and the hash of the file it was shown against,
+    // whatever the field holds by then. A file changed since is asked about again.
+    const send = async (text, confirmed) => {
       try {
-        const body = { text: text, confirmed: hash !== null };
-        if (hash !== null) body.confirm_hash = hash;
+        const body = { text: text, confirmed: confirmed !== null };
+        if (confirmed !== null) {
+          body.confirm_hash = confirmed.hash;
+          body.file_sha256 = confirmed.file;
+        }
         const res = obj(await apiPost(API.indicatorsSave, body));
         status.replaceChildren(notice("ok", res.changed === false ? "No change: the file already holds this text."
           : res.removed === true ? "Removed the operator indicator file." : "Saved the operator indicators."));
@@ -6767,14 +6774,15 @@
         await ctx.reload();
       } catch (err) {
         if (err.status === 401) return;
-        if (err.fileConfirmation && hash === null) {
+        if (err.fileConfirmation) {
           const c = err.fileConfirmation;
           openConfirm(buttons, {
             title: c.replaces ? "Replace the refused indicator file?" : "Save the operator indicators?",
             rows: indicatorConfirmRows(c),
-            note: (c.replaces ? "The file on disk is refused; this text replaces it. " : "") + INDICATOR_CONFIRM_TEXT,
+            note: (confirmed !== null ? "The file changed since the last confirmation; these are the changes now. " : "") +
+              (c.replaces ? "The file on disk is refused; this text replaces it. " : "") + INDICATOR_CONFIRM_TEXT,
             confirmLabel: "Save",
-            onConfirm: () => send(text, c.hash),
+            onConfirm: () => send(text, { hash: c.hash, file: c.file }),
           });
           return;
         }

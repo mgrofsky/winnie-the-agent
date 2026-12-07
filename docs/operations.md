@@ -3008,7 +3008,9 @@ part adds the operator's own indicators, kept in `indicators.toml` in the state 
    (`detections/README.md`), with an id no shipped indicator uses, and choose Save.
 3. A refused text lists each problem by entry and field; fix them and save again.
 4. Read the confirmation (the ids added, changed and removed, and what a match can do)
-   and choose Save. An audit record is written to `reports/response/` first.
+   and choose Save. An audit record is written to `reports/response/` first. When the file
+   changed after the confirmation was shown (another console, or an edit by hand), a new
+   confirmation lists the changes as they now are.
 5. Check it on the Rules screen, where the entry is listed marked "operator", or with
    `python -m agents behaviours --log <file>`, which reads the file too.
 

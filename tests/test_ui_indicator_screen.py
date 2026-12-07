@@ -83,10 +83,20 @@ def sha(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
+def on_disk(api) -> str:
+    """The ``file_sha256`` a confirmation shown now carries."""
+    try:
+        return hashlib.sha256(
+            indicators.operator_path(api.paths.state).read_bytes()).hexdigest()
+    except FileNotFoundError:
+        return "none"
+
+
 def save(api, text, confirm=True, **extra):
     body = {"text": text, **extra}
     if confirm:
-        body.update(confirmed=True, confirm_hash=sha(text))
+        body = {"confirmed": True, "confirm_hash": sha(text), "file_sha256": on_disk(api),
+                **body}
     return api.post(ROUTE, body)
 
 
@@ -294,13 +304,83 @@ def test_a_refused_file_is_shown_and_replaced_under_the_confirmation(tree):
     assert part(api)["file"] == "loaded"
 
 
+@pytest.mark.parametrize("text", ["", "  \n", "# only a comment\n"])
+def test_replacing_a_refused_file_always_asks(tree, text):
+    hostile = entry() + "[x]\ny = 1\n"
+    path(tree).parent.mkdir(parents=True, exist_ok=True)
+    path(tree).write_text(hostile)
+    api = make_api(tree)
+    status, body = save(api, text, confirm=False)
+    assert status == 409 and body["replaces_refused_file"] is True
+    assert body["added"] == [] and body["file_sha256"] == sha(hostile)
+    assert path(tree).read_text() == hostile and audit(tree) == []
+    assert save(api, text)[0] == 200
+    record = audit(tree)[-1]
+    assert record["replaced_refused_file"] is True and record["sha256_before"] == sha(hostile)
+
+
+# ---- the confirmation and the file it was shown against ------------------------------------
+
+def test_the_confirmation_names_the_file_it_was_shown_against(tree):
+    api = make_api(tree)
+    status, body = save(api, entry(), confirm=False)
+    assert status == 409 and body["file_sha256"] == "none"
+    assert save(api, entry())[0] == 200
+    status, body = save(api, entry() + entry("op-b"), confirm=False)
+    assert status == 409 and body["file_sha256"] == sha(entry())
+    # A confirmed save without the file's hash is asked again.
+    status, _ = api.post(ROUTE, {"text": entry() + entry("op-b"), "confirmed": True,
+                                 "confirm_hash": sha(entry() + entry("op-b"))})
+    assert status == 409
+
+
+@pytest.mark.parametrize("value", ["x" * 64, "NONE", 1, ""])
+def test_a_malformed_file_hash_is_refused(tree, value):
+    status, body = make_api(tree).post(ROUTE, {"text": entry(), "file_sha256": value})
+    assert status == 400 and body.get("field") == "file_sha256"
+
+
+def test_a_file_changed_after_the_confirmation_is_asked_again(tree):
+    a, b = make_api(tree), make_api(tree)
+    assert save(a, entry("op-a") + entry("op-b"))[0] == 200
+    # A asks to add op-c and is shown the confirmation over the file as it is.
+    text_a = entry("op-a") + entry("op-b") + entry("op-c")
+    status, first = save(a, text_a, confirm=False)
+    assert status == 409 and first["added"] == ["op-c"] and first["changed"] == []
+    # B changes what op-b matches before A confirms.
+    text_b = entry("op-a") + entry("op-b", value="OtherScan/")
+    assert save(b, text_b)[0] == 200
+    # A's confirmation was shown against the earlier file: asked again, with B's change.
+    status, second = a.post(ROUTE, {"text": text_a, "confirmed": True,
+                                    "confirm_hash": first["confirm_hash"],
+                                    "file_sha256": first["file_sha256"]})
+    assert status == 409
+    assert second["added"] == ["op-c"] and second["changed"] == ["op-b"]
+    assert second["file_sha256"] == sha(text_b) != first["file_sha256"]
+    assert path(tree).read_text() == text_b
+    status, _ = a.post(ROUTE, {"text": text_a, "confirmed": True,
+                               "confirm_hash": second["confirm_hash"],
+                               "file_sha256": second["file_sha256"]})
+    assert status == 200 and path(tree).read_text() == text_a
+
+
 def test_two_consoles_saving_at_once_leave_one_whole_text(tree):
     apis = [make_api(tree), make_api(tree)]
     texts = [entry(f"op-{i}") for i in range(10)]
     answers = []
 
     def go(i):
-        answers.append(save(apis[i % 2], texts[i])[0])
+        # The console's own flow: the save, then the confirmation it is answered with,
+        # again while another console's save keeps changing the file under it.
+        body = {"text": texts[i]}
+        for _ in range(100):
+            status, answer = apis[i % 2].post(ROUTE, body)
+            if status != 409:
+                break
+            body = {"text": texts[i], "confirmed": True,
+                    "confirm_hash": answer["confirm_hash"],
+                    "file_sha256": answer["file_sha256"]}
+        answers.append(status)
 
     threads = [threading.Thread(target=go, args=(i,)) for i in range(10)]
     for t in threads:
@@ -388,7 +468,8 @@ def test_a_save_is_refused_by_a_read_only_server(tree, serve):  # noqa: F811
 
 def test_a_save_needs_the_cookie_and_the_csrf_header(tree, serve):  # noqa: F811
     c = serve(make_api(tree))
-    payload = {"text": entry(), "confirmed": True, "confirm_hash": sha(entry())}
+    payload = {"text": entry(), "confirmed": True, "confirm_hash": sha(entry()),
+               "file_sha256": "none"}
     before = snapshot(tree.root)
     assert c.post(ROUTE, payload, cookie=False) == (401, {"error": "not signed in"})
     assert c.post(ROUTE, payload, csrf=False) == (403, {"error": "bad csrf token"})

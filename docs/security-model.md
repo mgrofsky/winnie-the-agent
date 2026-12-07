@@ -923,8 +923,13 @@ shipped indicator files are never written.
   opened without following a link, owner-only (0600), through a temporary file that is
   synced and read back through the same check before it replaces the file. A file that
   cannot be read refuses the save (503).
-- **The confirmation.** A change that adds an entry or changes what an entry matches is
-  saved only with `confirm_hash`, the SHA-256 of the text the operator confirmed.
+- **The confirmation.** A change that adds an entry or changes what an entry matches or
+  names (`type`, `match`, `value`, `protocol`, `class`, `confidence`, `framework`, `tool`,
+  `techniques`), and any save over a file whose content is refused, is saved only with
+  `confirm_hash`, the SHA-256 of the text the operator confirmed, and `file_sha256`, the
+  SHA-256 of the file the confirmation was shown against. A file changed since is asked
+  about again with its own lists, so one console never saves over another's change
+  unseen.
 - **The audit record.** Each save first writes `reports/response/*-indicators-*.json` (who,
   when, a change id, the ids added, changed and removed, the SHA-256 of the text before and
   after), synced to disk with its folder. A refused save leaves no record; a write that

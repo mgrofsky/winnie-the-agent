@@ -11,10 +11,13 @@ A save sends the whole text. The order of a save:
    save (503). A file whose content is refused counts as holding no entries, so a save
    replaces it.
 3. A text identical to the file changes nothing (200). An empty text removes the file.
-4. A change that adds an entry or changes what an entry matches waits for the operator's
+4. A change that adds an entry or changes what an entry matches, and any save over a file
+   whose content is refused (also an empty or comment-only text), waits for the operator's
    confirmation (409 ``needs_confirmation``, with the ids added, changed and removed). The
-   confirmed save carries ``confirm_hash``, the SHA-256 of the text that was confirmed, so a
-   different text is never saved under that confirmation.
+   confirmed save carries ``confirm_hash``, the SHA-256 of the text that was confirmed, and
+   ``file_sha256``, the SHA-256 of the file the confirmation was shown against (``none``
+   for no file). A different text is never saved under that confirmation, and a file
+   changed since is answered with a new confirmation listing the changes as they now are.
 5. The audit record under ``<reports>/response`` (who, when, a change id, the ids added,
    changed and removed, the SHA-256 of the text before and after), synced with its folder;
    then the file, written atomically and read back before the swap. A write that fails
@@ -37,8 +40,9 @@ from agents.ui.feedscreen import UNKNOWN_FIELD, Refused
 
 log = logging.getLogger("agents.ui.textfilescreen")
 
-SAVE_FIELDS = frozenset({"text", "confirmed", "confirm_hash"})
+SAVE_FIELDS = frozenset({"text", "confirmed", "confirm_hash", "file_sha256"})
 CONFIRM_SHOWN = 20             # ids listed per group in a confirmation answer
+NO_FILE = "none"               # ``file_sha256`` of a confirmation shown with no file on disk
 _HASH_RE = re.compile(r"[0-9a-f]{64}")
 
 
@@ -122,7 +126,7 @@ class TextFileScreen:
         except Refused as exc:
             return exc.answer()
 
-    def _fields(self, body: object) -> tuple[str, bool, Optional[str]]:
+    def _fields(self, body: object) -> tuple[str, bool, Optional[str], Optional[str]]:
         if not isinstance(body, dict) or set(body) - SAVE_FIELDS:
             raise Refused(UNKNOWN_FIELD[1]["error"])
         text = body.get("text")
@@ -135,10 +139,15 @@ class TextFileScreen:
         if given is not None and (not isinstance(given, str) or not _HASH_RE.fullmatch(given)):
             raise Refused("confirm_hash must be the 64-character hex value from the "
                           "confirmation", "confirm_hash")
-        return text, confirmed, given
+        on_disk = body.get("file_sha256")
+        if on_disk is not None and (not isinstance(on_disk, str) or not (
+                on_disk == NO_FILE or _HASH_RE.fullmatch(on_disk))):
+            raise Refused("file_sha256 must be the value from the confirmation",
+                          "file_sha256")
+        return text, confirmed, given, on_disk
 
     def _save(self, body: object) -> tuple[int, object]:
-        text, confirmed, given = self._fields(body)
+        text, confirmed, given, on_disk = self._fields(body)
         removal = not text.strip()
         if not removal:
             problems = [str(p) for p in self.spec.problems(text)]
@@ -147,7 +156,7 @@ class TextFileScreen:
                                       "changed", "field": "text", "problems": problems}
         try:
             with self._write_lock, statefile.lock(self.path):
-                return self._locked_save(text, removal, confirmed, given)
+                return self._locked_save(text, removal, confirmed, given, on_disk)
         except OSError as exc:
             log.error("%s: the lock could not be taken (%s)", self.spec.kind,
                       type(exc).__name__)
@@ -155,7 +164,7 @@ class TextFileScreen:
                                   "link or a read error); nothing was changed"}
 
     def _locked_save(self, text: str, removal: bool, confirmed: bool,
-                     given: Optional[str]) -> tuple[int, object]:
+                     given: Optional[str], on_disk: Optional[str]) -> tuple[int, object]:
         try:
             current = statefile.read(self.path, self.spec.max_bytes)
         except statefile.Unreadable:
@@ -174,13 +183,19 @@ class TextFileScreen:
         removed = [i for i in old if i not in new]
         changed = [i for i in new if i in old and new[i] != old[i]]
         digest = statefile.text_sha256(text)
-        needs = bool(added) or any(self.spec.significant(old[i], new[i]) for i in changed)
-        if needs and not (confirmed and given is not None
-                          and secrets.compare_digest(given, digest)):
+        file_digest = current.sha256 if current is not None else NO_FILE
+        # Replacing a refused file always asks, whatever the new text holds.
+        needs = (refused_on_disk or bool(added)
+                 or any(self.spec.significant(old[i], new[i]) for i in changed))
+        # The confirmation holds for this text over the file it was shown against: a file
+        # changed since is answered with a new confirmation and its own lists.
+        if needs and not (confirmed and given is not None and on_disk is not None
+                          and secrets.compare_digest(given, digest)
+                          and secrets.compare_digest(on_disk, file_digest)):
             shown = {name: _bounded(ids) for name, ids in
                      (("added", added), ("changed", changed), ("removed", removed))}
             return 409, {"error": self.spec.confirm_text, "needs_confirmation": True,
-                         "confirm_hash": digest,
+                         "confirm_hash": digest, "file_sha256": file_digest,
                          **{name: ids for name, (ids, _) in shown.items()},
                          "more": {name: more for name, (_, more) in shown.items()},
                          "replaces_refused_file": refused_on_disk}

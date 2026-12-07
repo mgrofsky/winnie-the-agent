@@ -116,7 +116,8 @@ The Indicators part holds the operator's own indicators, beside the shipped ones
   file. An example to start from is shown below it, with synthetic values.
 - **Problems.** A save that is refused lists each problem, naming the entry by position
   and id and the field. A file on disk that is refused is shown as it is, with its
-  problems, and Save replaces it. A file that cannot be read (a link, not a regular file, a
+  problems, and Save replaces it after a confirmation that says so, also when the new text
+  is empty or only comments. A file that cannot be read (a link, not a regular file, a
   read error) is named, and Save is refused until it is fixed by hand.
 - **Confirmation.** A save that adds an entry, or changes an entry's `type`, `match`,
   `value`, `protocol`, `class`, `confidence`, `framework`, `tool` or `techniques` (also to
@@ -132,12 +133,15 @@ The Indicators part holds the operator's own indicators, beside the shipped ones
 - **The Rules screen.** Operator indicators are listed with the shipped ones, marked
   "operator", with the same on/off switch.
 
-`POST /api/settings/indicators/save` takes `text` (the whole file), `confirmed` and
-`confirm_hash`. A refused text is answered 400 with `problems`. A change that needs the
-confirmation is answered 409 with `needs_confirmation`, `confirm_hash` (the SHA-256 of the
-text), `added`, `changed` and `removed` (the first 20 of each), `more` and
-`replaces_refused_file`; the confirmed save sends the same text with that hash, and a
-different text is not saved under it. A file that cannot be read is answered 503. Each save
+`POST /api/settings/indicators/save` takes `text` (the whole file), `confirmed`,
+`confirm_hash` and `file_sha256`. A refused text is answered 400 with `problems`. A change
+that needs the confirmation is answered 409 with `needs_confirmation`, `confirm_hash` (the
+SHA-256 of the text), `file_sha256` (the SHA-256 of the file on disk, or `none` for no
+file), `added`, `changed` and `removed` (the first 20 of each), `more` and
+`replaces_refused_file`. The confirmed save sends the same text with both hashes. A
+different text is not saved under them, and a file changed since (by another console or
+by hand) is answered 409 again with the lists as they now are, which the screen shows as a
+new confirmation. A file that cannot be read is answered 503. Each save
 writes an audit record to `reports/response/` (`*-indicators-*.json`: who, when, a change
 id, the ids added, changed and removed, and the SHA-256 of the text before and after)
 before the file, synced to disk with its folder. A write that fails after its record leaves
