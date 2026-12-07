@@ -160,6 +160,8 @@
     revealed: null,    // the one revealed honeytoken, if any
     signedOut: false,
     pending: 0,
+    knownShown: false, // the "Known sources" control: show [known_sources] addresses
+    knownEntries: [],  // their entry names, as the last answer listed them
   };
   const shell = { main: null, links: {}, badge: null, mode: null, updated: null };
 
@@ -366,14 +368,20 @@
     }
   }
 
+  // The screens that list events, sources or records: known sources are left out of their
+  // answers unless the "Known sources" control asks for them.
+  const KNOWN_PATHS = [API.overview, API.records, API.activity, API.map];
+
   async function request(method, path, params, body) {
     let url = path;
-    if (params) {
+    const knownParam = method === "GET" && state.knownShown && KNOWN_PATHS.includes(path);
+    if (params || knownParam) {
       const q = new URLSearchParams();
-      for (const key of Object.keys(params)) {
+      for (const key of Object.keys(params || {})) {
         const value = params[key];
         if (value !== undefined && value !== null && value !== "") q.set(key, String(value));
       }
+      if (knownParam) q.set("known", "1");
       const s = q.toString();
       if (s) url += "?" + s;
     }
@@ -421,7 +429,47 @@
         throw new ApiError(0, "The console returned an incomplete update.");
       }
     }
+    if (method === "GET" && KNOWN_PATHS.includes(path) && data && typeof data === "object") {
+      const known = obj(data.known_sources);
+      state.knownEntries = arr(known.entries).filter((n) => typeof n === "string").slice(0, 64);
+      syncKnownControls();
+    }
     return data;
+  }
+
+  // ---- known sources ----------------------------------------------------------------------
+
+  // The one "Known sources" control, drawn beside a screen's filters. It is shown only when
+  // [known_sources] has entries; the console reads that setting and never changes it.
+  function knownControl() {
+    const box = el("input", { attrs: { type: "checkbox", name: "known" } });
+    box.checked = state.knownShown;
+    box.addEventListener("change", () => {
+      state.knownShown = box.checked;
+      render();
+    });
+    const label = el("label", { cls: "field field-check known-toggle" }, box,
+      el("span", { text: "Known sources" }));
+    syncKnownControl(label);
+    return label;
+  }
+
+  function syncKnownControl(label) {
+    const names = state.knownEntries;
+    label.hidden = names.length === 0;
+    label.title = names.length
+      ? "Show the addresses [known_sources] names (" + names.join(", ") + "). They are hidden and counted out by default."
+      : "";
+  }
+
+  function syncKnownControls() {
+    for (const label of document.querySelectorAll(".known-toggle")) syncKnownControl(label);
+  }
+
+  // A row's "known source" tag, with the entry's name; null for any other source.
+  function knownTag(item) {
+    const name = typeof item.known_source === "string" ? item.known_source : "";
+    return name ? el("span", { cls: "tag tag-known", text: "known: " + name.slice(0, 32) }) : null;
   }
 
   function apiGet(path, params) {
@@ -2308,7 +2356,7 @@
       if (ui.open && !(ev.target instanceof Node && bar.contains(ev.target))) closePanel(ui, false);
     };
     document.addEventListener("pointerdown", onDown);
-    const filterSection = el("section", "section", form, bar);
+    const filterSection = el("section", "section", form, knownControl(), bar);
     const results = section("Records", { flush: true });
     main.append(pageHead("Records"),
       intro("Triaged sessions and campaigns: what each source did and how serious it looks. Open one for the detail."),
@@ -2342,7 +2390,7 @@
             identityNode(obj(r.signals).identity)),
           mono(r.protocol),
           str(r.kind),
-          addressNode(r.src_ip, r.geo),
+          el("span", null, addressNode(r.src_ip, r.geo), knownTag(r)),
           clip(r.username),
           num(r.commands),
           num(r.auth_successes) + "/" + num(r.auth_attempts),
@@ -2393,7 +2441,8 @@
 
     out.push(el("section", "section", el("div", "section-body", el("div", "facts",
       fact("Source", el("span", null, mono(r.src_ip),
-        r.unverified_source === true ? el("span", { cls: "muted", text: " (may be forged)" }) : null)),
+        r.unverified_source === true ? el("span", { cls: "muted", text: " (may be forged)" }) : null,
+        knownTag(data))),
       data.geo && str(obj(data.geo).short) ? fact("Where", el("span", "wrap", str(obj(data.geo).short),
         el("span", { cls: "muted", text: data.geo_stored === true ? " (when recorded)" : " (looked up now)" }))) : null,
       data.geo && obj(data.geo).netclass ? fact("Network", el("span", "wrap", netNode(obj(data.geo).netclass, true),
@@ -3006,7 +3055,8 @@
       "what they sent and what the honeypot answered. Newest first; open a row for the details.");
     const notices = el("div", { cls: "stack", attrs: { "aria-live": "polite" } });
     const results = section("Events", { flush: true });
-    main.append(pageHead("Activity"), lead, el("section", "section", form), notices, results.node);
+    main.append(pageHead("Activity"), lead, el("section", "section", form, knownControl()), notices,
+      results.node);
 
     const ctx = { f: f, query: activityQuery(f), newest: null, logId: null, logNotice: null,
       serviceField: serviceField, notices: notices };
@@ -3182,7 +3232,7 @@
     const row = el("tr", "nav-row",
       el("td", null, toggle),
       el("td", null, timeNode(it.time)),
-      el("td", null, sourceLink(it.src), geoText(it.geo),
+      el("td", null, sourceLink(it.src), geoText(it.geo), knownTag(it),
         frameworkBadges(it.frameworks, "This source's latest record matched")),
       el("td", null, mono(it.service), siteText(it.site)),
       el("td", null, kindLabel(it.kind)),
@@ -3221,7 +3271,7 @@
       it.kind === "login" && it.password !== undefined ? ["Password", el("span", { cls: "mono wrap", text: str(it.password) })] : null,
       it.message ? ["Logged as", el("span", { cls: "wrap", text: str(it.message) })] : null,
       ["Session", sid ? link(sid, mono(it.session)) : el("span", { cls: "faint", text: "-" })],
-      ["Source", el("span", null, sourceLink(it.src), geoText(it.geo))],
+      ["Source", el("span", null, sourceLink(it.src), geoText(it.geo), knownTag(it))],
     ]));
     return el("div", "stack pad", blocks);
   }
@@ -4677,7 +4727,8 @@
       m.fwToggle.setAttribute("aria-pressed", String(m.onlyFw));
       m.fwToggle.hidden = true;
       main.append(pageHead("Map", display), intro("Explore recent activity by source and service."),
-        el("div", "map-tools", m.status, winGroup, idField, netField, hideField, pause, m.fwToggle), m.note, m.counters, layout);
+        el("div", "map-tools", m.status, winGroup, idField, netField, hideField, knownControl(), pause,
+          m.fwToggle), m.note, m.counters, layout);
       addMapControls(m);
       m.breakdown = el("div", "stack");
       stage.append(m.detail, m.key, m.legend, el("details", "map-breakdown",
@@ -4857,6 +4908,7 @@
       identity: IDENTITY_CLASSES.includes(id.class) && id.class !== "unidentified" ? str(id.label).slice(0, 60) : "",
       frameworks: arr(o.frameworks).filter((f) => typeof f === "string" && FRAMEWORK_RE.test(f)).slice(0, 3),
       net: NETCLASS_KEYS.includes(obj(o.net).class) ? obj(o.net) : null,
+      known: typeof o.known_source === "string" ? o.known_source.slice(0, 32) : "",
       lat: p.length === 2 && p.every(Number.isFinite) ? p[0] : null,
       lon: p.length === 2 && p.every(Number.isFinite) ? p[1] : null };
   }
@@ -5214,6 +5266,7 @@
     }
     const text = [m.hide ? s.place || "Unlocated" : s.src, s.judgement || "Untriaged",
       s.last ? relative(s.last, Date.now()) : "Age unknown", s.service, plural(s.events, "event", "events"),
+      ...(s.known ? ["known source: " + s.known] : []),
       ...(s.identity ? ["latest record: " + s.identity] : []),
       ...(s.net ? ["network: " + netName(s.net.class) + (str(s.net.provider) ? " (" + str(s.net.provider).slice(0, 64) + ")" : "")] : []),
       ...s.frameworks.map((f) => "latest record matched an " + f + " indicator")].join(" · ");

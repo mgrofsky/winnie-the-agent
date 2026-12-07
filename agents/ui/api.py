@@ -846,6 +846,11 @@ class _Records:
     signals: dict[str, _Signals] = field(default_factory=dict)
     groups: dict[str, frozenset[str]] = field(default_factory=dict)   # id -> source groups
     by_source: dict[str, list[tuple]] = field(default_factory=dict)   # see ``_by_source``
+    # id -> ``[known_sources]`` entry name of each record of a known source.
+    known: dict[str, str] = field(default_factory=dict)
+    # The same without the records of known sources (what the console shows by default);
+    # None when there are none.
+    hidden: Optional["_Records"] = None
 
 
 @dataclass(frozen=True)
@@ -1106,6 +1111,10 @@ class Api:
     # (IndicatorSet or None, RuleSet or None, {"indicators": on, "behaviours": on}); None
     # reads the files under ``paths.detections``.
     shipped_rules: Optional[Callable[[], tuple]] = None
+    # ``[known_sources]`` (``agents.knownsources.KnownSources``), read only: their records,
+    # events and sources are left out of every list and total unless a request asks for
+    # them (``known=1``), and then carry the entry name.
+    known_sources: Optional[object] = None
 
     def __post_init__(self) -> None:
         self._sightings = SightingsReader(self.sightings.file(self.paths.state), self.sightings)
@@ -1123,7 +1132,8 @@ class Api:
         self.events = EventIndex(p.log, max_entries=self.limits.activity_entries,
                                  min_interval=self.cache_seconds, clock=self.clock,
                                  history=rollup.HourlyRollup(
-                                     now=lambda: self.now().timestamp()))
+                                     now=lambda: self.now().timestamp(),
+                                     known=self.known_sources))
         self._facets_lock = threading.Lock()
         self._facets: tuple[object, dict] = (None, {})
         self._alarm_lock = threading.Lock()
@@ -1220,8 +1230,9 @@ class Api:
     # -- loaders --
 
     def _dated_records(self) -> list:
-        """The records as shown (titles hidden as set), newest first, with their times."""
-        recs = self._records.get()
+        """The records as shown (titles hidden as set), newest first, with their times;
+        none of a known source."""
+        recs = self._recs()
         return [(r, recs.stamps.get(r.id)) for r in recs.newest]
 
     def _rule_sources_on(self) -> frozenset:
@@ -1280,14 +1291,66 @@ class Api:
                         path.read_text(encoding="utf-8")), titles))
                 except (OSError, ValidationError, ValueError, RecursionError):
                     log.warning("skipping invalid record %s", name[:80])
+        known = {r.id: name for r in records
+                 if (name := triage.known_entry(r, self.known_sources)) is not None}
+        signals = {r.id: _signals_of(self._shown(r), self._rule_kinds) for r in records}
+        full = self._built(records, signals, known)
+        if known:
+            full.hidden = self._built([r for r in records if r.id not in known], signals, {})
+        return full
+
+    @staticmethod
+    def _built(records: list[TriageRecord], signals: dict, known: dict) -> _Records:
         stamps = {r.id: _stamp(r) for r in records}
         floor = datetime.datetime.min.replace(tzinfo=UTC)
         newest = sorted(records, key=lambda r: stamps[r.id] or floor, reverse=True)
         groups = {r.id: _record_groups(r) for r in records}
         return _Records(newest=newest, ranked=rank(records), by_id={r.id: r for r in records},
                         stamps=stamps, groups=groups, by_source=_by_source(records, groups),
-                        signals={r.id: _signals_of(self._shown(r), self._rule_kinds)
-                                 for r in records})
+                        signals={r.id: signals[r.id] for r in records}, known=known)
+
+    @staticmethod
+    def _show_known(query: Optional[dict[str, str]]) -> bool:
+        """The ``known`` query value: ``1`` shows known sources' records and events, ``0``
+        or none hides them; anything else is refused."""
+        raw = (query or {}).get("known") or "0"
+        if raw not in ("0", "1"):
+            raise _BadQuery
+        return raw == "1"
+
+    def _recs(self, query: Optional[dict[str, str]] = None) -> _Records:
+        """The records as shown: without known sources' records unless the query asks for
+        them (``known=1``)."""
+        recs = self._records.get()
+        if recs.hidden is None or self._show_known(query):
+            return recs
+        return recs.hidden
+
+    def _entries_shown(self, entries: list, query: Optional[dict[str, str]]) -> list:
+        """Event index entries, without known sources' unless the query asks for them."""
+        if not self.known_sources or self._show_known(query):
+            return entries
+        known = self.known_sources
+        return [e for e in entries if e[activity.SRC] is None or not known.holds(e[activity.SRC])]
+
+    def _known_label(self, src: object) -> Optional[str]:
+        """The ``[known_sources]`` entry of a raw source address, or None."""
+        return self.known_sources.entry_for(src) if self.known_sources else None
+
+    def _known_info(self, out: dict, query: Optional[dict[str, str]]) -> dict:
+        """``out`` with ``known_sources``: the entry names and whether they are shown, when
+        ``[known_sources]`` has any entry (the control is offered only then)."""
+        if self.known_sources:
+            out["known_sources"] = {"entries": self.known_sources.names(),
+                                    "shown": self._show_known(query)}
+        return out
+
+    def _labelled(self, item: dict, src: object) -> dict:
+        """``item`` with ``known_source`` (the entry name) when ``src`` is a known source."""
+        name = self._known_label(src)
+        if name is not None:
+            item["known_source"] = name
+        return item
 
     def _load_queue(self) -> list[_Approval]:
         """Every approval file, as ``peek_queue`` lists them (a pure read; a file without a
@@ -1428,7 +1491,7 @@ class Api:
             raise _BadQuery
         now = self.now()
         since = now - WINDOWS[window]
-        recs = self._records.get()
+        recs = self._recs(query)
         inside = [r for r in recs.newest
                   if recs.stamps[r.id] is not None and recs.stamps[r.id] >= since]
         by_protocol = Counter(r.protocol for r in inside)
@@ -1449,7 +1512,7 @@ class Api:
                   for r in inside[:OVERVIEW_INCIDENTS]]
         pending = [a.raw for a in self._queue_now() if a.status_at(now) == "pending"]
         expiries = sorted(str(a.get("expires_at", "")) for a in pending if a.get("expires_at"))
-        return 200, {
+        return 200, self._known_info({
             "window": window, "since": since.isoformat(timespec="seconds"),
             "totals": {"records": len(inside),
                        "sessions": sum(1 for r in inside if r.kind == "session"),
@@ -1457,17 +1520,16 @@ class Api:
                        "by_protocol": dict(sorted(by_protocol.items())),
                        "by_judgement": {j.value: by_judgement.get(j.value, 0)
                                         for j in Judgement}},
-            "top_sources": [_known_as(_placed({"src_ip": ip, "records": n,
-                                               "worst": worst[ip].value}, self._where(ip)),
-                                      self._known(ip))
-                            for ip, n in sources.most_common(TOP_SOURCES)],
+            "top_sources": [self._labelled(_known_as(_placed(
+                {"src_ip": ip, "records": n, "worst": worst[ip].value}, self._where(ip)),
+                self._known(ip)), ip) for ip, n in sources.most_common(TOP_SOURCES)],
             "recent_incidents": recent,
             "honeytoken_records": len(matches),
             "honeytoken_hits": hits,
             "approvals": {"pending": len(pending),
                           "soonest_expiry": expiries[0] if expiries else None},
             "health": self._health(recs, now),
-        }
+        }, query)
 
     def _health(self, recs: _Records, now: datetime.datetime) -> dict:
         p = self.paths
@@ -1543,7 +1605,7 @@ class Api:
         return out
 
     def records(self, query: dict[str, str]) -> tuple[int, object]:
-        recs = self._records.get()
+        recs = self._recs(query)
         sort = query.get("sort") or "newest"
         if sort not in ("newest", "rank"):
             raise _BadQuery
@@ -1590,13 +1652,14 @@ class Api:
             items = [r for r in items if q in _haystack(r)]
         items, facets = self._signal_filter(items, recs.signals, query)
         page = paginate(items, query)
-        page["items"] = [{**_summary(self._shown(r)), "signals": _signals_view(recs.signals[r.id])}
+        page["items"] = [{**_summary(self._shown(r)), "signals": _signals_view(recs.signals[r.id]),
+                          **({"known_source": recs.known[r.id]} if r.id in recs.known else {})}
                          for r in page["items"]]
         page["facets"] = facets
         page["sort"] = sort
         if self.geo is not None:
             page["geo"] = bool(getattr(self.geo, "enabled", True))
-        return 200, page
+        return 200, self._known_info(page, query)
 
     @staticmethod
     def _signal_filter(items: list[TriageRecord], index: dict[str, _Signals],
@@ -1670,6 +1733,9 @@ class Api:
         if r.src_geo is not None:
             out.update(geo=geo_view(r.src_geo), geo_stored=stored)
         out["identity"] = _identity_view(_identity_of(r, self._rule_kinds))
+        known = self._records.get().known.get(r.id)
+        if known is not None:
+            out["known_source"] = known
         if (history := self._source_history(r)) is not None:
             out["source_history"] = history
         if r.indicator_matches or r.behaviours or r.feed_matches or r.rule_matches:
@@ -1704,6 +1770,8 @@ class Api:
             return None
         group = source_group(r.src_ip)
         recs = self._records.get()
+        if r.id not in recs.known:          # a known source's records count only for itself
+            recs = self._recs()
         entries = recs.by_source.get(group) if group is not None else None
         seen = _parse_ts(r.first_seen) or _stamp(r)
         if not entries or seen is None or self._masker()(r.src_ip) != r.src_ip:
@@ -1864,12 +1932,12 @@ class Api:
                                 kind=kind, outcome=outcome, username=text("user", 64),
                                 session=text("session", 128, activity.SESSION_ID_RE))
 
-    def _activity_facets(self, entries: list, info: dict, mask) -> dict:
+    def _activity_facets(self, entries: list, info: dict, mask, show_known: bool = False) -> dict:
         with self._facets_lock:
             key, value = self._facets
-            if key != info["generation"]:
+            if key != (info["generation"], show_known):
                 value = activity.facets(entries)
-                self._facets = (info["generation"], value)
+                self._facets = ((info["generation"], show_known), value)
         # Counted on the raw values, masked as served (the registry can change).
         return {"services": {mask(k): n for k, n in value["services"].items()},
                 "kinds": value["kinds"], "approximate": value["approximate"],
@@ -1886,6 +1954,7 @@ class Api:
                 "service": mask(e[activity.SERVICE]), "kind": e[activity.KIND],
                 "session": mask(e[activity.SESSION]), "username": user,
                 "outcome": outcome}
+        self._labelled(item, e[activity.SRC])
         _placed(item, self._src_where(e[activity.SRC], mask))
         if rec is None:
             item.update(time=None, summary="this line is no longer in the event log",
@@ -1923,7 +1992,9 @@ class Api:
         before = self._offset_param(query, "before")
         after = self._offset_param(query, "after")
         per = _int(query, "per", activity.PAGE_SIZE, 1, activity.MAX_PAGE_SIZE)
+        show = self._show_known(query)
         entries, info = self.events.snapshot()
+        entries = self._entries_shown(entries, query)
         log_id = info["log_id"]
         if (before is not None or after is not None) and query.get("log_id") != log_id:
             return 409, {"error": "the event log changed since this list was loaded",
@@ -1969,12 +2040,12 @@ class Api:
                      "log_id": log_id, "read_cut": exhausted,
                      "budget_bytes": activity.READ_BUDGET,
                      "window": self._activity_window(entries, info),
-                     "facets": self._activity_facets(entries, info, mask)}
+                     "facets": self._activity_facets(entries, info, mask, show)}
         if q:
             reached = last_examined[activity.TS] if last_examined else None
             out["search"] = {"complete": not exhausted, "budget_bytes": activity.READ_BUDGET,
                              "searched_back_to": _iso_ts(reached)}
-        return 200, out
+        return 200, self._known_info(out, query)
 
     # -- map --
 
@@ -2008,7 +2079,9 @@ class Api:
         if net and net not in NETCLASS_CLASSES:
             raise _BadQuery
         after = self._offset_param(query, "after")
+        show = self._show_known(query)
         entries, info = self.events.snapshot()
+        entries = self._entries_shown(entries, query)
         log_id = info["log_id"]
         if after is not None and query.get("log_id") != log_id:
             return 409, {"error": "the event log changed since this map was loaded",
@@ -2032,7 +2105,7 @@ class Api:
         if ident:
             fresh = [e for e in fresh if (identities.get(e[activity.SRC]) or ("",))[0] == ident]
         counts, covered, record, loading = self._map_counts(win, window, entries, info, since,
-                                                            now)
+                                                            now, show)
         looked, over = self._map_lookups(counts, window, mask)
         places: dict[str, tuple] = {}
 
@@ -2074,7 +2147,8 @@ class Api:
         facet = Counter(identities[src][0] for src in counts.sources if src in identities)
         # And per network class, over the sources given a lookup.
         nets = Counter(c for src in counts.sources if (c := net_of(src)))
-        return 200, {"items": items, "skipped": len(fresh) - len(shown), "newest": newest,
+        return 200, self._known_info({"items": items, "skipped": len(fresh) - len(shown),
+                                      "newest": newest,
                      "log_id": log_id, "window": win, "since": _iso_ts(since),
                      "history": {"covered_since": _iso_ts(covered), "record_start": record,
                                  "loading": loading},
@@ -2094,7 +2168,7 @@ class Api:
                      "totals": self._map_totals(counts, window, mask, where, since, now),
                      "sensor": {"name": self.sensor, "label": self.map_label or self.sensor,
                                 "point": list(self.map_home or MAP_HOME_DEFAULT),
-                                "placed": self.map_home is not None}}
+                                "placed": self.map_home is not None}}, query)
 
     @staticmethod
     def _map_lookups(counts: "rollup.Counts", window: list, mask) -> tuple[set, bool]:
@@ -2177,6 +2251,7 @@ class Api:
                 "kind": e[activity.KIND], "outcome": outcome, "username": user,
                 "point": place[0], "place": place[1],
                 "dst_port": None, "summary": e[activity.KIND]}
+        self._labelled(item, e[activity.SRC])
         if place[3] is not None:
             item["net"] = place[3]
         j = judged.get((e[activity.SRC], e[activity.SERVICE]))
@@ -2192,10 +2267,11 @@ class Api:
         return item
 
     def _map_counts(self, win: str, window: list, entries: list, info: dict, since: float,
-                    now: float) -> tuple:
+                    now: float, show_known: bool = False) -> tuple:
         """(``rollup.Counts`` of the window, the time from which they hold every event,
         whether that time is where the record starts, whether the rollup is still loading
-        older log) under the rule in ``map``."""
+        older log) under the rule in ``map``. Known sources' events count only with
+        ``show_known`` (``window`` and ``entries`` are already narrowed to match)."""
         # The index holds every event from its first one on (plus the slack for lines out
         # of order) or, when it starts at the start of the log, every event.
         first = next((e[activity.TS] for e in entries if e[activity.TS] is not None), None)
@@ -2221,7 +2297,7 @@ class Api:
             first_hour = max(first_whole, math.ceil(complete / hour)) \
                 if complete > -math.inf else first_whole
             covered = first_hour * hour
-        counts, _, loading = self.events.history_counts(first_hour)
+        counts, _, loading = self.events.history_counts(first_hour, show_known)
         if indexed <= since:
             edge = first_whole * hour
             for e in window:
@@ -2250,6 +2326,7 @@ class Api:
             point, place, country, netclass = where(src)
             item = {"src": mask(src), "events": n, "point": point, "place": place,
                     "country": country, "service": mask(service), "last": _iso_ts(last)}
+            self._labelled(item, src)
             if netclass is not None:
                 item["net"] = netclass
             if src in judged:
@@ -2296,7 +2373,7 @@ class Api:
     @staticmethod
     def _activity_window(entries: list, info: dict) -> dict:
         times = [e[activity.TS] for e in (entries[0], entries[-1])] if entries else [None, None]
-        return {"entries": info["entries"], "max_entries": info["max_entries"],
+        return {"entries": len(entries), "max_entries": info["max_entries"],
                 "older_outside": info["older_outside"], "caught_up": info["caught_up"],
                 "oldest": _iso_ts(times[0]), "newest": _iso_ts(times[1])}
 
@@ -2548,8 +2625,8 @@ class Api:
 
     def _last_seen_by_source(self) -> dict[str, datetime.datetime]:
         """Source key (IPv4 address or IPv6 /64, as source state keys them) -> the newest
-        time a stored triage record saw it."""
-        recs = self._records.get()
+        time a stored triage record saw it (none of a known source)."""
+        recs = self._recs()
         out: dict[str, datetime.datetime] = {}
         for r in recs.newest:
             stamp = recs.stamps.get(r.id)
@@ -2590,7 +2667,7 @@ class Api:
         registry = _read_json(self.paths.reports / "honeytokens.json", {})
         raw = registry.get("tokens") if isinstance(registry.get("tokens"), list) else []
         hits: Counter = Counter()
-        for r in self._records.get().newest:
+        for r in self._recs().newest:
             hits.update(set(r.honeytokens))
         tokens = []
         for t in raw:

@@ -466,6 +466,7 @@ def reset() -> None:
     global _cuts_total
     _cache = None
     set_learned(None)
+    set_known(None)
     _session_keys.clear()
     _session_built.clear()
     _session_cuts.clear()

@@ -133,6 +133,7 @@ def _ui(args, cp: ConfigParser, base: Path, *, data_dir: Path, reports: Path, st
         detections: Path, overlay: Path, source_state: Path, log_path: Optional[str]) -> dict:
     """Serve the operator console until interrupted. The token is never read from the
     config file: ``WINNIE_UI_TOKEN`` or a fresh one (``serve`` logs the sign-in link)."""
+    from agents import knownsources
     from agents.budget import BudgetConfig
     from agents.respond import RespondSettings
     from agents.ui.activity import DEFAULT_MAX_ENTRIES, MAX_ENTRIES, MIN_ENTRIES
@@ -253,7 +254,9 @@ def _ui(args, cp: ConfigParser, base: Path, *, data_dir: Path, reports: Path, st
               map_home=map_home, map_label=map_label, rule_kinds=_rule_kinds(cp),
               feed_settings=feed_settings, feed_settings_error=feed_error,
               suricata_show_titles=suricata_titles, suricata_on=suricata_on,
-              rules_on=rules_on, shipped_rules=shipped_rules)
+              rules_on=rules_on, shipped_rules=shipped_rules,
+              # _run has refused a malformed [known_sources] before the console starts.
+              known_sources=knownsources.load(cp)[0])
     try:
         serve(settings, api)
     except (ValueError, OSError) as exc:
