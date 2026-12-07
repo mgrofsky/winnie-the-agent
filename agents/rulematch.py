@@ -1085,7 +1085,7 @@ def _file_stage(settings: RulesSettings, state_dir: Path, yara_rules,
     return yaramatch.FileStage(yara_rules, settings.quarantine_dir,
                                MatchReader(store_path(state_dir), titles=settings.titles()),
                                limits=settings.yara,
-                               now=now)
+                               now=now, known=settings.known)
 
 
 def stix_state_path(state_dir) -> Path:

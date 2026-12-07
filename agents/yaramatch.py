@@ -678,12 +678,14 @@ class FileStage:
     ``partials`` and tried again at later runs with the sources that did not run, at most
     ``file_retries`` times. ``scans``, ``partials`` and ``sweep_next`` are for the store.
     Without a quarantine no file is scanned. ``for_text`` scans an event's command and
-    request body. Never raises."""
+    request body. The sweep passes over a file whose sidecar names a ``known`` source
+    (``agents.knownsources``) without scanning it. Never raises."""
 
     def __init__(self, rules: YaraRules, quarantine_dir, store, *,
                  limits: Optional[Limits] = None, clock=time.monotonic,
-                 now: Optional[datetime.datetime] = None) -> None:
+                 now: Optional[datetime.datetime] = None, known=None) -> None:
         self.rules = rules
+        self.known = known
         self.dir = Path(quarantine_dir) if quarantine_dir else None
         self.store = store
         self.limits = limits or rules.limits
@@ -851,6 +853,9 @@ class FileStage:
         after, moving = self.sweep_after, True
         for name, sha, info in page:
             if sha is None or sha in self.done or sha in seen:
+                finished = True
+            elif self.known and self.known.holds(info["src"]):
+                self.stats["known_source"] += 1
                 finished = True
             elif not self._room() or self.clock() > deadline:
                 self.stats["left_for_later"] += 1

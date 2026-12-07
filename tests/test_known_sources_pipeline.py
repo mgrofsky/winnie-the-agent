@@ -359,6 +359,32 @@ async def test_the_shell_asks_the_model_for_an_ordinary_source(tmp_path):
     assert history.calls >= 1 and reply.reply_step == "model"
 
 
+async def _local(tmp_path, ip, text):
+    """``text`` with local replies on (the default), as a session's first command."""
+    from agents.budget import Budget, BudgetConfig
+
+    hooks.reset()
+    hooks.set_budget(Budget(BudgetConfig(state_file=str(tmp_path / f"b-{ip}.json"))))
+    hooks.set_known(KNOWN)
+    history = _History()
+    try:
+        reply = await hooks.persona_invoke(
+            history, session_id=f"l-{ip}", src_ip=ip, username="root", text=text,
+            interactive=True, llm_config={}, logger=None, log_extra={})
+        return reply, history.calls
+    finally:
+        hooks.reset()
+
+
+@pytest.mark.parametrize("text", ["uname -a", "id", "cat /etc/hostname"])
+async def test_a_known_source_gets_the_deterministic_shell_an_ordinary_one_gets(tmp_path, text):
+    known, known_calls = await _local(tmp_path, KNOWN_IP, text)
+    plain, plain_calls = await _local(tmp_path, ORDINARY_IP, text)
+    assert plain.reply_step == "local" and known.reply_step == "known"
+    assert known.content == plain.content and known_calls == plain_calls == 0
+    assert len(known.content) > len("root@srv01:~# ")
+
+
 async def test_listener_model_calls_skip_a_known_source():
     from pydantic import BaseModel, ConfigDict
 
@@ -424,3 +450,166 @@ def test_a_malformed_section_stops_triage_and_names_the_key_only(tmp_path, monke
     out = cli.run(["triage", *args])["triage"]
     assert "scanner" in out["error"] and "10.0.0.0/4" not in out["error"]
     assert not (tmp_path / "reports" / "sessions").exists()
+
+
+# ---- the traps read the section ------------------------------------------------------------
+
+def test_the_traps_install_the_section_and_keep_running_on_a_malformed_one(tmp_path, caplog):
+    from listeners.__main__ import build_context
+
+    def context(section):
+        cp = configparser.ConfigParser()
+        cp.read_string(f"[honeypot]\nlog_file = {tmp_path / 'events.jsonl'}\n"
+                       f"[listeners]\nbind_host = 127.0.0.1\nquarantine_dir = {tmp_path / 'q'}\n"
+                       + section)
+        return build_context(cp, tmp_path, None, data_dir=str(tmp_path / "data"))
+
+    try:
+        ctx = context(f"[known_sources]\nscanner = {KNOWN_IP}\n")
+        assert ctx.known.entry_for(KNOWN_IP) == "scanner"
+        assert hooks.known_source(KNOWN_IP) == "scanner"
+        assert hooks.known_source(ORDINARY_IP) is None
+        ctx = context("[known_sources]\nscanner = not-an-address-xyz\n")
+        assert not ctx.known and hooks.known_source(KNOWN_IP) is None
+        logged = " ".join(r.getMessage() for r in caplog.records)
+        assert "scanner" in logged and "not-an-address-xyz" not in logged
+    finally:
+        hooks.reset()
+
+
+# ---- connectors, approvals and lookups through a fake transport ----------------------------
+
+class _Transport:
+    def __init__(self):
+        self.sent = []
+
+    def request(self, method, url, headers, body, timeout, address, max_bytes=None):
+        self.sent.append((method, url, body))
+        return 200, b"{}"
+
+
+def _resolver(host, port, proto=0):
+    return [(2, 1, 6, "", ("198.51.100.200", port))]
+
+
+def _connectors(tmp_path, transport):
+    from agents.connectors import Connectors
+
+    cp = _config("[connector.webhook]\nenabled = true\nurl = https://hooks.example.com/x\n")
+    return Connectors(cp, tmp_path / "conn", transport=transport, resolver=_resolver)
+
+
+def _notify_pb():
+    return Playbook.model_validate({
+        "name": "notify_pb", "when": {"signals": ["redis_takeover"]},
+        "steps": [{"action": "notify", "connectors": ["webhook"]},
+                  {"action": "export_blocklist"}]})
+
+
+@pytest.mark.parametrize("ip,sent", [(KNOWN_IP, 0), (ORDINARY_IP, 1)])
+def test_real_connectors_send_nothing_for_a_known_source(tmp_path, ip, sent):
+    reports = tmp_path / "reports"
+    _write(reports, _record("r", ip))
+    transport = _Transport()
+    run_respond(reports, tmp_path / "state", tmp_path / "det", tmp_path / "ss.json",
+                connectors=_connectors(tmp_path, transport), playbooks=[_notify_pb()], seed=SEED,
+                now=NOW, queue_enforce=True, known=KNOWN)
+    assert len(transport.sent) == sent
+    assert len(list_queue(tmp_path / "state", now=NOW)) == (1 if sent else 0)
+
+
+def test_a_queue_item_made_before_the_entry_cannot_be_approved(tmp_path):
+    from agents.respond import ApprovalError, approve
+
+    reports = tmp_path / "reports"
+    _write(reports, _record("k", KNOWN_IP), _record("o", ORDINARY_IP))
+    run_respond(reports, tmp_path / "state", tmp_path / "det", tmp_path / "ss.json",
+                connectors=None, playbooks=[_playbook()], seed=SEED, now=NOW,
+                queue_enforce=True)                 # no known sources yet
+    queue = {a["subject"]: a["id"] for a in list_queue(tmp_path / "state", now=NOW)}
+    never = runtime.respond_settings(
+        _config(f"[known_sources]\nscanner = {KNOWN_IP}\n")).never_act_on
+
+    def decide(aid):
+        return approve(aid, tmp_path / "state", reports, tmp_path / "det", by="owner", now=NOW,
+                       never_act_on=never)
+
+    refused = decide(queue[KNOWN_IP])
+    assert refused["status"] == "failed", refused
+    assert "never_act_on" in json.dumps(refused)
+    with pytest.raises(ApprovalError):              # decided once, never again
+        decide(queue[KNOWN_IP])
+    assert decide(queue[ORDINARY_IP])["status"] == "done"
+    text = (reports / "blocklist" / "approved.txt").read_text()
+    assert ORDINARY_IP in text and KNOWN_IP not in text
+
+
+@pytest.mark.parametrize("ip,calls", [(KNOWN_IP, 0), (ORDINARY_IP, 1)])
+def test_internetdb_asks_nothing_about_a_known_source(tmp_path, ip, calls):
+    networks = runtime.respond_settings(
+        _config(f"[known_sources]\nscanner = {KNOWN_IP}\n")).networks()
+    transport = _Transport()
+    internetdb.run_lookup(internetdb.InternetDbSettings(enabled=True),
+                          [_record("r", ip, kind="session", protocol="ssh")], networks,
+                          tmp_path, transport=transport, resolver=_resolver, now=NOW,
+                          clock=lambda: 100.0, sleep=lambda _s: None)
+    assert len(transport.sent) == calls
+
+
+def test_stix_and_otx_leave_out_a_known_source(tmp_path):
+    from agents import otx, stix
+
+    union = runtime.respond_settings(
+        _config(f"[known_sources]\nscanner = {KNOWN_IP}\n")).networks()
+    records = [_record("k", KNOWN_IP, kind="session", protocol="ssh", auth_successes=1),
+               _record("o", ORDINARY_IP, kind="session", protocol="ssh", auth_successes=1)]
+    for name, networks, wanted, unwanted in (("known", union, {ORDINARY_IP}, {KNOWN_IP}),
+                                             ("plain", [], {ORDINARY_IP, KNOWN_IP}, set())):
+        base = tmp_path / name
+        (base / "state").mkdir(parents=True)
+        out = stix.run_export(stix.StixSettings(enabled=True), records, base / "reports",
+                              base / "state", list(networks), now=NOW)
+        assert "error" not in out, out
+        bundle = (base / "reports" / "stix" / "bundle.json").read_text()
+        path = base / "otx.json"
+        otx.write_candidates(otx.OtxSettings(enabled=True, dry_run=False,
+                                             secret_env="WINNIE_OTX_KEY"),
+                             records, list(networks), path, now=NOW)
+        candidates = path.read_text()
+        for text in (bundle, candidates):
+            assert all(ip in text for ip in wanted)
+            assert not any(ip in text for ip in unwanted)
+
+
+# ---- reverse DNS and the behaviour report --------------------------------------------------
+
+class _Ptr:
+    def __init__(self):
+        self.asked = []
+
+    def lookup(self, address):
+        self.asked.append(address)
+        return None
+
+    def save(self):
+        pass
+
+
+def test_no_reverse_dns_lookup_for_a_known_source(tmp_path):
+    log = _two_sessions(tmp_path)
+    ptr = _Ptr()
+    run_triage(log, tmp_path / "reports", None, now=LATER, state_dir=tmp_path / "state",
+               rdns=ptr, known=KNOWN)
+    assert ptr.asked and KNOWN_IP not in ptr.asked and ORDINARY_IP in ptr.asked
+    control = _Ptr()
+    run_triage(log, tmp_path / "r2", None, now=LATER, state_dir=tmp_path / "s2", rdns=control)
+    assert KNOWN_IP in control.asked
+
+
+def test_the_behaviour_report_counts_no_known_source(tmp_path):
+    from agents.triage import behaviour_report
+
+    log = _two_sessions(tmp_path)
+    plain = behaviour_report(log, load_rules(), now=LATER)
+    left = behaviour_report(log, load_rules(), now=LATER, known=KNOWN)
+    assert "198_51_100_10" in json.dumps(plain) and "198_51_100_10" not in json.dumps(left)
