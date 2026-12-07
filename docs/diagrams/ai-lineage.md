@@ -81,33 +81,41 @@ tune and detect.
    - Persona and trap replies go back to the visitor's own session or connection after the
      code checks.
    - Triage records go to `reports/`, and the digest and console show their text escaped.
-     Playbooks read only enum and numeric fields. An enforce action waits in the approval queue
-     for the operator, and only when `[respond] queue_enforce` is on. The narrative leaves the
-     honeypot only when `[respond] include_narrative` is on.
+     Playbooks read only enum and numeric fields of a record. On a match, their local steps
+     (per-source state) and notify steps (enabled connectors, within caps) run with no
+     approval. Notifications carry fields computed by code; the model's narrative is added only
+     when `[respond] include_narrative` is on, labeled untrusted. Enforce actions, publishing a
+     detection among them, are queued only when `[respond] queue_enforce` is on, and then wait
+     for the operator.
    - The tuner writes its changes to `decoy/overlay.json` directly, with a snapshot to roll
      back to. The front-ends read the overlay.
-   - Detect writes Sigma drafts and `provenance.json` to `detections/pending/`. A draft is
-     published only after the operator approves it.
-6. **The record.** Everything in [Records of model calls](#records-of-model-calls).
+   - Detect writes Sigma drafts and `provenance.json` to `detections/pending/`. A draft moves
+     to `detections/approved/` only when the operator approves a queued `publish_detection`
+     action.
+   - When `[connector.s3_events]` is on (it is off by default), the export stage copies every
+     complete event log line to an S3 bucket, persona replies and session summaries included.
+6. **The record.** The event log, the export of it, and the analyst call counter; see
+   [Records of model calls](#records-of-model-calls).
 
 ## Summary
 
 - Persona and trap replies reach the visitor after code checks only, with no person in
-  between. The model has no tools, so a reply cannot act beyond the visitor's own session or
-  connection.
+  between. The models have no tools: their text is sent, logged or stored, and never run.
 - The tuner's ranking decides which candidate changes are written to the overlay. The fences
   and the rollback apply, and there is no approval step.
-- Only detection drafts and enforce actions wait for the operator.
-- The model's text feeds back in three places. Persona replies are logged, and triage reads
-  each one cut to 300 characters. The reply cache and learned replies serve earlier model
-  replies again. Stored analyses reuse earlier triage answers.
+- Only detection drafts and enforce actions wait for the operator. Playbook local and notify
+  steps run on a match, chosen by code from enum fields that the triage model fills in.
+- The model's text is reused in four places. Triage reads each logged persona reply, cut to
+  300 characters. The reply cache and learned replies serve earlier persona replies to other
+  sessions. The HTTP trap's page cache serves an earlier answer to later requests for the same
+  page. Stored analyses reuse earlier triage answers.
 - Detect's prompt holds no visitor text, and tune's holds no passwords.
 
 ## Colors and lines
 
 | Mark | Meaning |
 |---|---|
-| Blue box (`#1d4ed8` on `#dbeafe`) | Application code: the two model clients and the session summary parser |
+| Blue box (`#1d4ed8` on `#dbeafe`) | Application code: the model clients, the session summary parser, the export stage |
 | Green box (`#15803d` on `#dcfce7`) | Safeguard: a check or change on its row, and the operator's decisions |
 | Amber box (`#b45309` on `#fef3c7`) | Untrusted input or third party: visitors, what they send, the event log as read |
 | Purple box (`#6d28d9` on `#ede9fe`) | A model provider |
@@ -130,11 +138,13 @@ lighter strokes on dark fills.
   request carries a key, and the answer comes back on the same red arrow (flows 2, 4 and 7).
 - **Front-ends.** The SSH server and the listeners process. They hold the persona client, the
   traps' JSON client, and the keys in their own environment.
-- **Visitors (replies).** The visitor's own session or connection, where persona and trap
-  replies end up (flow 5).
+- **Visitors (replies).** Two zones, one around the visitor's shell session and one around
+  the visitor's protocol connection, where persona and trap replies end up (flow 5). Only
+  the reply arrows enter them.
 - **Agents container.** Triage, tune and detect, their JSON client and the analyst key. The
   agents never send anything to a visitor.
-- **The record.** The event log and the analyst call counter, on local disk.
+- **The record.** The event log, the analyst call counter and the export stage that copies
+  the log out when it is on.
 
 ## Numbered flows
 
@@ -163,6 +173,8 @@ lighter strokes on dark fills.
     actions (`agents/respond.py`).
 11. **The call count.** Each analyst call is counted per UTC day in `analyst_calls.json`,
     before the request is sent.
+12. **Export.** With `[connector.s3_events]` on, `python -m agents ship` copies every
+    complete log line to an S3 bucket, passwords hashed by default (`agents/ship.py`).
 
 ## Records of model calls
 
@@ -189,11 +201,11 @@ lighter strokes on dark fills.
 - **Not recorded anywhere.** The provider, the model name, the prompt and the token count of
   each call.
 
-## Never sent to a model
+## Parts with no model
 
 Respond and the playbooks, rule matching (Sigma, YARA, STIX, Suricata), threat feeds, the
 operator console, the digest, the outbound connectors and the event export have no model
-client.
+client. The export does carry model text out, as flow 12 shows.
 
 With no model configured, every stage still works. The shell answers from its deterministic
 shell. The traps send canned replies and protocol errors. Triage writes deterministic records,
