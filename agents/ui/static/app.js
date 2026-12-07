@@ -132,6 +132,7 @@
     knownRemove: "/api/settings/known/remove",
     indicatorsSave: "/api/settings/indicators/save",
     behavioursSave: "/api/settings/behaviours/save",
+    switchesSave: "/api/settings/switches/save",
   };
 
   const JUDGEMENTS = ["BENIGN", "SUSPICIOUS", "MALICIOUS"];
@@ -465,6 +466,21 @@
             more: { added: count(more.added), changed: count(more.changed), removed: count(more.removed) },
             replaces: data.replaces_refused_file === true,
           };
+          // A feature switch save: each key whose value changes, with its old and new
+          // effective value, what turning it on or off makes possible, and who picks it up.
+          if (Array.isArray(data.switches)) {
+            err.switchConfirmation = {
+              hash: err.fileConfirmation.hash,
+              file: err.fileConfirmation.file,
+              keys: data.switches.slice(0, 20).map(obj).map((k) => ({
+                key: str(k.key), label: str(k.label), before: str(k.before), after: str(k.after),
+                afterFrom: str(k.after_from), note: str(k.note),
+                pickup: arr(k.pickup).map(str).slice(0, 4),
+              })),
+              dropped: arr(data.dropped).map(str).slice(0, 25),
+              replaces: data.replaces_refused_file === true,
+            };
+          }
         }
       }
       // A refused operator file save: each problem, as text.
@@ -6643,16 +6659,32 @@
       fctx.reload = () => fill(info, () => apiGet(API.settings), draw, true);
       return { part, info, draw };
     });
+    // The feature switches: drawn again on a refresh only while no choice is pending.
+    const switchPart = section("Feature switches");
+    const switchSlot = el("div", "switch-slot");
+    switchPart.body.append(switchSlot);
+    const sctx = { dirty: false, selects: {} };
+    const drawSw = (data) => drawSwitches(obj(obj(data).switches), sctx);
     const config = section("Configuration");
-    parts.append(known.node, ...files.map((f) => f.part.node), config.node);
+    // A save redraws the switches and the Configuration part's marks from one answer.
+    sctx.reload = () => {
+      const load = apiGet(API.settings);
+      return Promise.all([fill(switchSlot, () => load, drawSw, true),
+        fill(config.body, () => load, (data) => drawConfiguration(obj(obj(data).configuration)), true)]);
+    };
+    parts.append(known.node, ...files.map((f) => f.part.node), switchPart.node, config.node);
     main.append(pageHead("Settings"),
       intro("How this sensor is set up. Known sources lists the addresses Winnie leaves out of judging, " +
         "responding and sharing; entries added here can be edited here. Indicators and Behaviour rules hold " +
-        "the operator's own indicators and behaviour rules beside the shipped ones. Configuration lists config.ini as " +
-        "this console read it when it started; a value is shown only for keys that hold no secret, path or address."),
+        "the operator's own indicators and behaviour rules beside the shipped ones. Feature switches turn a short " +
+        "list of local matching, labelling and display features on or off over config.ini. Configuration lists " +
+        "config.ini as this console read it when it started; a value is shown only for keys that hold no secret, " +
+        "path or address."),
       el("p", { cls: "readonly-line", text: "Configuration is changed in config.ini, not here. The SSH " +
         "trap, the listeners, the match loop and this console read it when they start, so a change to " +
-        "their sections needs a restart of that process; the scheduled agents run reads it again at each run." }),
+        "their sections needs a restart of that process; the scheduled agents run reads it again at each run. " +
+        "The feature switches are the one exception: they are set here and kept in settings.toml in the " +
+        "state folder." }),
       parts);
     const ctx = { formDrawn: false, list: knownList };
     ctx.say = (level, ...kids) => knownStatus.replaceChildren(notice(level, ...kids));
@@ -6669,6 +6701,8 @@
           return Promise.all([
             fill(knownList, () => load, (data) => drawKnownSources(obj(obj(data).known_sources), ctx, knownForm), true),
             ...files.map((f) => fill(f.info, () => load, f.draw, true)),
+            sctx.dirty ? true : fill(switchSlot, () => load, drawSw, true),
+            fill(config.body, () => load, (data) => drawConfiguration(obj(obj(data).configuration)), true),
           ]).then((done) => done.every(Boolean));
         }
         const load = apiGet(API.settings);
@@ -6676,6 +6710,7 @@
           fill(knownList, () => load, (data) => drawKnownSources(obj(obj(data).known_sources), ctx, knownForm),
             kind !== "initial"),
           ...files.map((f) => fill(f.info, () => load, f.draw, kind !== "initial")),
+          sctx.dirty ? true : fill(switchSlot, () => load, drawSw, kind !== "initial"),
           fill(config.body, () => load, (data) => drawConfiguration(obj(obj(data).configuration)),
             kind !== "initial")]).then((done) => done.every(Boolean));
       },
@@ -6851,6 +6886,154 @@
       if (!ids.length && !more) continue;
       rows.push([label, el("span", { cls: "mono opfile-ids " + css + "-ids",
         text: ids.join(", ") + (more ? ", and " + num(more) + " more" : "") })]);
+    }
+    return rows;
+  }
+
+  // ---- settings: feature switches -----------------------------------------------------------
+
+  const SWITCH_CHOICES = [["config", "As config.ini"], ["on", "On"], ["off", "Off"]];
+  const SWITCH_ORIGIN = { "settings.toml": "set here", "config.ini": "from config.ini", default: "default" };
+  const SWITCH_EFFECT = "Each pipeline run reads these at its start. The match loop and this console keep the " +
+    "values they started with until they are restarted. The SSH trap and the listeners never read them.";
+  const SWITCH_CONFIRM = "Feature switches change what the next pipeline run matches, labels and shows.";
+  const SWITCH_REPLACE = "settings.toml in the state folder is refused as it is on disk, so config.ini alone " +
+    "is in force; this save replaces it.";
+
+  function switchWord(value) {
+    return value === "on" || value === "off" ? value : "not valid";
+  }
+
+  // One row per switch: its label and key, what it does, its config.ini value, the override
+  // and the effective value with where it comes from, and a choice of on, off or as
+  // config.ini. The Save button sends only the rows whose choice changed.
+  function drawSwitches(p, ctx) {
+    const out = [el("p", { cls: "muted known-effect", text: SWITCH_EFFECT })];
+    if (p.file === "refused") {
+      out.push(notice("bad", "settings.toml in the state folder is refused (",
+        el("span", { cls: "wrap", text: str(p.problem) }),
+        "), so config.ini alone decides every switch. Saving replaces it."));
+    } else if (p.file === "unreadable") {
+      out.push(notice("bad", "settings.toml in the state folder cannot be read (a link, not a regular file, or a " +
+        "read error" + (str(p.reason) ? ": " + str(p.reason) : "") + "), so config.ini alone decides every " +
+        "switch. Saving is refused until it is fixed by hand."));
+    }
+    if (arr(p.ignored).length) {
+      out.push(notice("warn", "Left out of settings.toml, so config.ini decides them; a save here drops them:",
+        problemList(p.ignored, "switch")));
+    }
+    const writable = p.writable === true;
+    const rows = arr(p.switches).map(obj).filter((r) => str(r.id));
+    const list = el("div", "switch-list");
+    ctx.selects = {};
+    ctx.dirty = false;
+    for (const r of rows) {
+      const id = str(r.id);
+      const selId = "switch-" + id.replace(/[^a-z0-9_]/g, "-");
+      const select = el("select", { attrs: { id: selId, name: id } },
+        ...SWITCH_CHOICES.map(([value, label]) => el("option", { attrs: { value: value }, text: label })));
+      select.value = r.override === "on" || r.override === "off" ? r.override : "config";
+      select.dataset.loaded = select.value;
+      select.disabled = !writable;
+      select.addEventListener("change", () => {
+        ctx.dirty = Object.values(ctx.selects).some((s) => s.value !== s.dataset.loaded);
+      });
+      ctx.selects[id] = select;
+      const config = r.config === null || r.config === undefined
+        ? "not set (default " + str(r.default) + ")"
+        : str(r.config) + " (" + switchWord(r.config_effective) + ")";
+      const values = el("dl", "switch-values",
+        el("dt", { text: "config.ini" }), el("dd", { cls: "mono", text: config }),
+        el("dt", { text: "Override" }), el("dd", { cls: "mono", text: str(r.override) || "none" }),
+        el("dt", { text: "Effective" }), el("dd", { cls: "switch-effective",
+          text: switchWord(r.effective) + ", " + lookup(SWITCH_ORIGIN, r.origin, "from config.ini") }));
+      const running = (r.running === "on" || r.running === "off") && r.running !== r.effective
+        ? el("p", { cls: "faint switch-running", text: "This console runs with it " + r.running +
+          " until it is restarted." })
+        : null;
+      list.append(el("div", { cls: "switch-row", attrs: { "data-switch": id } },
+        el("div", "switch-head",
+          el("label", { attrs: { for: selId }, text: str(r.label) }),
+          el("span", { cls: "mono faint", text: "[" + str(r.section) + "] " + str(r.key) })),
+        el("p", { cls: "muted switch-effect", text: str(r.effect) }),
+        values, running, el("div", "switch-control", select)));
+    }
+    out.push(list);
+    if (!writable) {
+      out.push(el("p", { cls: "readonly-line", text: state.session.actions === true
+        ? "The feature switches cannot be changed from here until settings.toml can be read."
+        : "This console is read-only ([ui] actions is off): edit settings.toml in the state folder by hand." }));
+      return out;
+    }
+    const status = el("div", { attrs: { "aria-live": "polite" } });
+    const save = el("button", { cls: "btn btn-primary", attrs: { type: "submit" }, text: "Save switches" });
+    const buttons = el("div", "confirm-buttons", save);
+    const form = el("form", { cls: "switch-form", attrs: { "aria-label": "Feature switches" } }, buttons, status);
+    // The choices are taken once, at submit: the confirmed save sends exactly the set the
+    // confirmation is for, with its hash and the hash of the file it was shown against.
+    const send = async (values, confirmed) => {
+      try {
+        const body = { values: values };
+        if (confirmed) {
+          body.confirmed = true;
+          body.confirm_hash = confirmed.hash;
+          body.file_sha256 = confirmed.file;
+        }
+        const res = obj(await apiPost(API.switchesSave, body));
+        ctx.dirty = false;
+        await ctx.reload();
+        ctx.say("ok", res.changed === false ? "No change: settings.toml already holds these choices."
+          : "Saved. The next pipeline run uses the new values.");
+      } catch (err) {
+        if (err.status === 401) return;
+        if (err.switchConfirmation) {
+          const c = err.switchConfirmation;
+          openConfirm(buttons, {
+            title: c.replaces ? "Replace the refused settings.toml?" : "Change the feature switches?",
+            rows: switchConfirmRows(c),
+            note: (confirmed ? "settings.toml changed since the last confirmation; these are the changes now. " : "") +
+              (c.replaces ? SWITCH_REPLACE + " " : "") + SWITCH_CONFIRM,
+            confirmLabel: "Save",
+            onConfirm: () => send(values, { hash: c.hash, file: c.file }),
+          });
+          return;
+        }
+        status.replaceChildren(notice("bad", "The feature switches were not saved: ",
+          el("span", { cls: "wrap", text: err.message })));
+      }
+    };
+    ctx.say = (level, text) => {
+      const slot = ctx.statusSlot();
+      if (slot) slot.replaceChildren(notice(level, text));
+    };
+    ctx.statusSlot = () => (status.isConnected ? status : null);
+    form.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      status.replaceChildren();
+      const values = {};
+      for (const [id, select] of Object.entries(ctx.selects)) {
+        if (select.value !== select.dataset.loaded) values[id] = select.value;
+      }
+      if (!Object.keys(values).length) {
+        status.replaceChildren(notice("ok", "No change: every switch is as saved."));
+        return;
+      }
+      send(values, null);
+    });
+    out.push(form);
+    return out;
+  }
+
+  // Each key the save changes: its old and new effective value, the sentence for what
+  // turning it on or off makes possible, and which processes pick it up, as text.
+  function switchConfirmRows(c) {
+    const rows = c.keys.map((k) => [k.key, el("div", "switch-change",
+      el("span", { cls: "mono", text: switchWord(k.before) + " → " + switchWord(k.after) +
+        " (" + lookup(SWITCH_ORIGIN, k.afterFrom, "from config.ini") + ")" }),
+      k.note ? el("span", { cls: "wrap", text: k.note }) : null,
+      k.pickup.length ? el("span", { cls: "faint wrap", text: "Picked up by " + k.pickup.join("; ") + "." }) : null)]);
+    if (c.dropped.length) {
+      rows.push(["Dropped", el("span", { cls: "wrap", text: c.dropped.join("; ") })]);
     }
     return rows;
   }
@@ -7084,7 +7267,8 @@
       } else {
         const keys = arr(s.keys).map(obj).filter((k) => str(k.key));
         group.append(keys.length ? table([{ label: "Key" }, { label: "Value" }],
-          keys.map((k) => ({ cells: [mono(k.key), settingValue(k)] })), { short: true })
+          keys.map((k) => ({ cells: [mono(k.key), el("span", null, settingValue(k), overrideMark(k))] })),
+          { short: true })
           : el("p", { cls: "muted", text: "No keys." }));
       }
       out.push(group);
@@ -7120,6 +7304,13 @@
       return k.value ? el("span", { cls: "mono wrap", text: k.value }) : el("span", { cls: "faint", text: "(empty)" });
     }
     return el("span", { cls: k.set === true ? "muted" : "faint", text: k.set === true ? "set" : "not set" });
+  }
+
+  // A key a feature switch overrides now: its effective value and where it comes from.
+  function overrideMark(k) {
+    const o = obj(k.override);
+    if (o.origin !== "settings.toml") return null;
+    return el("span", { cls: "tag tag-override", text: "effective " + switchWord(o.effective) + ", from settings.toml" });
   }
 
   // [known_sources] by entry name with a count, as python -m agents known prints it.

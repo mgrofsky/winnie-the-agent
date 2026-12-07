@@ -2583,6 +2583,115 @@ body.map-display:has(.sidebar) { display: block; }
   }
 }
 
+/* Settings: the Feature switches part. Each switch is one row: its name, what it does, its
+   values on one wrapping line, and its choice; on a narrow screen the choice drops below. */
+.switch-list {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.switch-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--s1) var(--s4);
+  padding: var(--s3) 0;
+  border-bottom: 1px solid var(--border);
+  min-width: 0;
+}
+
+.switch-row:last-child {
+  border-bottom: none;
+}
+
+.switch-row > * {
+  grid-column: 1;
+  min-width: 0;
+}
+
+.switch-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--s1) var(--s3);
+}
+
+.switch-head label {
+  font-weight: 600;
+}
+
+.switch-head .mono,
+.switch-effect,
+.switch-running {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.switch-values {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--s2);
+  margin: 0;
+}
+
+.switch-values dt {
+  color: var(--text-muted);
+}
+
+.switch-values dt::after {
+  content: ":";
+}
+
+.switch-values dd {
+  margin: 0 var(--s3) 0 0;
+  overflow-wrap: anywhere;
+}
+
+.switch-row > .switch-control {
+  grid-column: 2;
+  grid-row: 1 / span 4;
+  align-self: center;
+}
+
+.switch-form {
+  margin-top: var(--s3);
+}
+
+.switch-form > .confirm {
+  margin: var(--s3) 0 0;
+}
+
+.switch-change {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  min-width: 0;
+}
+
+.tag-override {
+  margin-left: var(--s2);
+}
+
+@media (max-width: 760px) {
+  .switch-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .switch-row > .switch-control {
+    grid-column: 1;
+    grid-row: auto;
+  }
+
+  .switch-form > .confirm .kv {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+
+  .switch-form > .confirm .kv dd {
+    margin-bottom: var(--s2);
+  }
+}
+
 .feed-samples {
   margin-top: var(--s2);
 }
