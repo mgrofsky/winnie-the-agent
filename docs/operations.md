@@ -284,10 +284,12 @@ change that adds addresses asks for the same confirmation. Remove takes the entr
 Entries from `config.ini` are listed and changed only there.
 
 The published file (`known_sources.json` beside the overlay) is owner-only, so the traps and
-the pipeline run as the same user, as they do under the compose files. When the console file
-exists but cannot be read, each pipeline run refuses to run and first publishes an empty
-list, so the traps stop honoring the console entries until the file is fixed or saved again
-from the console; the `config.ini` entries stay in force.
+the pipeline run as the same user, as they do under the compose files. When the known
+sources cannot be read together (the console file cannot be read, or a console entry has a
+name `config.ini` also uses), each pipeline run refuses to run and first publishes an empty
+list, so the traps stop honoring the console entries until the problem is fixed: save again
+from the console over a malformed file, or remove the entry marked "name also in
+config.ini". The `config.ini` entries stay in force.
 
 ### After adding an entry
 

@@ -335,14 +335,38 @@ def test_a_malformed_file_withdraws_what_was_published(tmp_path, monkeypatch):
     assert out["known_sources_published"] == {"status": "withdrawn", "entries": 0}
     assert json.loads(published.read_text())["entries"] == []
     assert cli.run(["digest", *args])["known_sources_published"]["status"] == "unchanged"
-    # A file that reads but clashes with config.ini is refused and withdraws nothing.
-    knownsources.write_console(state, (_entry(),))
-    cli.run(["digest", *args])
-    knownsources.write_console(state, (_entry("lab"),))
+
+
+
+def test_a_name_clash_with_config_ini_withdraws_what_was_published(tmp_path, monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv(runtime.OVERLAY_ENV, raising=False)
+    state = tmp_path / "reports" / "state"
+    published = tmp_path / "overlay" / knownsources.PUBLISHED_FILE
+    knownsources.write_console(state, (_entry(), _entry("lab", "203.0.113.5")))
+    cli.run(["digest", *_cli(tmp_path)])
+    assert [e["name"] for e in json.loads(published.read_text())["entries"]] == ["scanner",
+                                                                                 "lab"]
+    # config.ini now names "lab" too: the file reads, but the union cannot be built.
     clash = _cli(tmp_path, "[known_sources]\nlab = 192.0.2.0/28\n")
+    cli.run(["digest", *clash, "--dry-run"])                # a dry run changes nothing
+    assert len(json.loads(published.read_text())["entries"]) == 2
     out = cli.run(["digest", *clash])
-    assert "config.ini" in out["digest"]["error"] and "known_sources_published" not in out
-    assert json.loads(published.read_text())["entries"][0]["name"] == "scanner"
+    assert "config.ini" in out["digest"]["error"]                  # the run still refuses
+    assert out["known_sources_published"] == {"status": "withdrawn", "entries": 0}
+    assert json.loads(published.read_text())["entries"] == []
+    # Removing the clashing entry publishes the rest again on the next run.
+    knownsources.write_console(state, (_entry(),))
+    out = cli.run(["digest", *clash])
+    assert out["known_sources_published"] == {"status": "written", "entries": 1}
+
+
+def test_with_no_file_a_refused_run_writes_nothing(tmp_path, monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv(runtime.OVERLAY_ENV, raising=False)
+    out = cli.run(["digest", *_cli(tmp_path, "[known_sources]\nlab = 10.0.0.0/4\n")])
+    assert "error" in out["digest"] and "known_sources_published" not in out
+    assert not (tmp_path / "overlay").exists()
 
 
 def test_the_console_saves_over_a_malformed_file(tmp_path, monkeypatch):

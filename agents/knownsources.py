@@ -613,17 +613,16 @@ def publish_console(config, state_dir, base_dir=None, override=None) -> Optional
 
 
 def withdraw_console(config, state_dir, base_dir=None, override=None) -> Optional[dict]:
-    """For a run that refuses a console file it cannot read: publish an empty list, so the
-    traps stop honoring entries the operator may have meant to remove. None when there is
-    nothing to withdraw: no overlay configured, or a console file that reads."""
+    """For a run that refuses because the union cannot be built (a console file that cannot
+    be read, or a console entry with a name ``config.ini`` uses): publish an empty list, so
+    the traps stop honoring entries the operator may have meant to remove. None when there
+    is nothing to withdraw: no overlay configured, or neither a console file nor a
+    published file."""
     path = published_path(config, base_dir, override)
     if path is None:
         return None
-    try:
-        read_console(state_dir)
+    if _signature(console_path(state_dir)) is None and _signature(path) is None:
         return None
-    except ConfigError:
-        pass
     try:
         written = publish(path, ())
     except ConfigError as exc:
