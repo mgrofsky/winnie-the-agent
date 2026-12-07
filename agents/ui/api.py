@@ -1670,13 +1670,18 @@ class Api:
                  "net": (lambda s: s.net == net) if net else None}
         pairs = [(r, index[r.id]) for r in items]
 
-        def keep(but: Optional[str]) -> list[tuple[TriageRecord, _Signals]]:
-            active = [t for k, t in tests.items() if t is not None and k != but]
+        def keep(*but: str) -> list[tuple[TriageRecord, _Signals]]:
+            active = [t for k, t in tests.items() if t is not None and k not in but]
             return [p for p in pairs if all(t(p[1]) for t in active)] if active else pairs
 
-        # ``signal`` has no facet group of its own: it narrows every group.
-        groups = {k: [p[1] for p in keep(k)] for k in tests if k != "signal"}
-        return [p[0] for p in keep(None)], _facets(groups)
+        # ``signal`` has no facet group of its own. It narrows every group but the one of
+        # the kind that holds its id: choosing another option there replaces it, so that
+        # group is counted without it and each count stays the list its option selects.
+        home = next((kind for kind, attr in SIGNAL_KINDS.items()
+                     if any(signal in getattr(p[1], attr) for p in pairs)), "") if signal else ""
+        groups = {k: [p[1] for p in (keep(k, "signal") if k == home else keep(k))]
+                  for k in tests if k != "signal"}
+        return [p[0] for p in keep()], _facets(groups)
 
     def record(self, query: dict[str, str], rid: str) -> tuple[int, object]:
         r = self._record_id(rid)

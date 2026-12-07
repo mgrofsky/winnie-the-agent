@@ -1038,7 +1038,10 @@ def test_every_facet_entry_selects_as_many_records_as_it_counts(api, signals, st
         for entry in facets[group]:
             # A signal entry's filter is its kind's; a trap signal is a behaviour.
             p = param or api_mod.SIGNAL_TYPE_KIND[entry["type"]]
-            body = ok(api, "/api/records", **{**start, p: entry[key]})
+            # An older ``signal`` filter is replaced by a choice in its own kind's group
+            # (``path-env`` is an indicator) and kept by a choice in any other.
+            kept = {k: v for k, v in start.items() if not (k == "signal" and p == "indicator")}
+            body = ok(api, "/api/records", **{**kept, p: entry[key]})
             assert body["total"] == entry["records"], (start, group, entry)
 
 

@@ -54,6 +54,19 @@ def test_a_feed_match_is_a_signal_counted_in_the_facet_and_filterable(api, tree)
     assert ok(api, "/api/records", indicator="feed.example-extra")["total"] == 0
 
 
+def test_an_older_signal_link_leaves_its_own_group_counted_without_it(api, tree):
+    ui_fixture.add_feed_records(tree)
+    body = ok(api, "/api/records", signal="feed.example-extra", per=200)
+    assert body["total"] == 1
+    # Choosing another feed replaces the older filter, so the Feeds group counts each feed
+    # as the list that choice gives; every other group is narrowed by the older filter.
+    feeds = {f["id"]: f["records"] for f in body["facets"]["signals"] if f["type"] == "feed"}
+    assert feeds == {"feed.example-drop": 2, "feed.example-extra": 1}
+    for f in feeds:
+        assert ok(api, "/api/records", feed=f)["total"] == feeds[f]
+    assert sum(i["records"] for i in body["facets"]["identities"]) == 1
+
+
 def test_feed_signal_ids_have_the_signal_form_for_every_feed_id():
     from agents.ui.api import SIGNAL_RE
 
