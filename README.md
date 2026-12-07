@@ -103,6 +103,8 @@ to attackers, and front-ends never write anything the agents produce. Details ar
 The diagram's colors, trust boundaries, and numbered flows are explained in
 [docs/diagrams/README.md](docs/diagrams/README.md).
 
+Where model input comes from and where model output ends up: [docs/diagrams/ai-lineage.md](docs/diagrams/ai-lineage.md).
+
 ## Quick start (local lab)
 
 The lab is a demo on your own machine. Every port is bound to 127.0.0.1, it needs no

@@ -145,7 +145,8 @@ escaped code spans.
 ## What the model can and cannot influence
 
 Models get no tools, shell, files or network. They return text (the persona) or one JSON
-object (analysts).
+object (analysts). The [AI lineage diagram](diagrams/ai-lineage.md) shows where each model's
+input comes from and where its output ends up.
 
 | Model | Can influence | Cannot influence |
 |---|---|---|

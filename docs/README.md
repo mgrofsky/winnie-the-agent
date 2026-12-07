@@ -9,6 +9,7 @@ Back to the [README](../README.md).
 - [Web deception](web-deception.md): decoy web assets, lures, and account flows, and the rules that read them.
 - [Architecture](architecture.md): components, data flow, the logging contract, and budgets.
 - [Data-flow diagram](diagrams/README.md): colors, trust boundaries, and numbered flows of the diagram.
+- [AI lineage diagram](diagrams/ai-lineage.md): every model call, its input, checks, and where the output ends up.
 - [Logs](logs.md): the event log format.
 - [Operator console](console.md): the local web console, its screens and keys.
 - [Export formats and integrations](integrations.md): output files, outbound connectors, feeds, and rule sources.
