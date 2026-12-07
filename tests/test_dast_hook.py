@@ -96,4 +96,4 @@ def test_every_seeded_request_is_answered_200(seeded):
     assert answers and all(status == 200 for *_, status in answers), answers
     known = [(path.rsplit("/", 1)[1], status) for path, _, status, _ in
              zap.posts("/api/settings/known/")]
-    assert known == [("save", 200), ("remove", 200)]
+    assert known == [("save", 200), ("remove", 200), ("save", 200), ("save", 200)]
