@@ -42,17 +42,15 @@ from __future__ import annotations
 import ipaddress
 import logging
 import re
-import threading
 import tomllib
 from collections import Counter
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError, \
     field_validator, model_validator
 
-from agents import REPO_ROOT, statefile
+from agents import REPO_ROOT, operatorfile, statefile
 
 log = logging.getLogger("agents.indicators")
 
@@ -394,10 +392,9 @@ def from_config(cp, repo_root: Path = REPO_ROOT) -> Optional[IndicatorSet]:
 OPERATOR_FILE = "indicators.toml"
 OPERATOR_MAX_BYTES = 256 * 1024
 OPERATOR_MAX_ENTRIES = 200
-MAX_PROBLEMS = 50
-_KEY_SHOWN = re.compile(r"[A-Za-z0-9_.-]{1,40}")
-_ID_RE = re.compile(ID_PATTERN)
-_PROBLEM_CHARS = 200
+MAX_PROBLEMS = operatorfile.MAX_PROBLEMS
+OperatorCheck = operatorfile.OperatorCheck
+OperatorState = operatorfile.OperatorState
 
 # A file an operator can start from (synthetic values).
 OPERATOR_EXAMPLE = """\
@@ -432,116 +429,41 @@ def operator_path(state_dir) -> Path:
     return Path(state_dir) / OPERATOR_FILE
 
 
-@dataclass(frozen=True)
-class OperatorCheck:
-    """What a text holds: the entries that pass, the problems that refuse the whole text,
-    and the entries left out (an id used by a shipped entry or earlier in the text)."""
-    entries: tuple = ()
-    problems: tuple = ()
-    left_out: tuple = ()
-
-
-def _where(index: int, raw: object) -> str:
-    rid = raw.get("id") if isinstance(raw, dict) else None
-    if isinstance(rid, str) and _ID_RE.fullmatch(rid):
-        return f"entry {index} (id {rid})"
-    return f"entry {index}"
-
-
-def _field_name(loc: tuple) -> str:
-    head = loc[0] if loc else None
-    if isinstance(head, str) and _KEY_SHOWN.fullmatch(head):
-        return f"field {head}"
-    return "the entry" if not loc else "a field"
-
-
-def _hidden_in(value: object, depth: int = 0) -> bool:
-    """Whether a parsed value, or any string inside it (list items, table keys and values),
-    holds a character a stored file never holds. TOML escapes (``"\\u202e"``) reach the
-    parsed strings without appearing in the raw text."""
-    if isinstance(value, str):
-        return statefile.hidden_character(value) is not None
-    if depth > 32:
-        return True
-    if isinstance(value, dict):
-        return any(_hidden_in(k, depth + 1) or _hidden_in(v, depth + 1)
-                   for k, v in value.items())
-    if isinstance(value, list):
-        return any(_hidden_in(v, depth + 1) for v in value)
-    return False
-
-
-def _hidden_field(raw: dict) -> Optional[str]:
-    """The name of the first field of a parsed entry with a hidden character, or None."""
-    for key, value in raw.items():
-        if _hidden_in(key):
-            return "a field name"
-        if _hidden_in(value):
-            return _field_name((key,))
-    return None
-
-
-def _cap_problems(problems: list) -> tuple:
-    if len(problems) <= MAX_PROBLEMS:
-        return tuple(problems)
-    return tuple(problems[:MAX_PROBLEMS]) + (f"and {len(problems) - MAX_PROBLEMS} more "
-                                             "problems",)
-
-
 def check_operator_text(text: str, shipped_ids=()) -> OperatorCheck:
     """Check an operator file's text. Never raises; each problem names the entry (by
     position, and id when it has a valid one) and the field."""
-    if not isinstance(text, str):
-        return OperatorCheck(problems=("the text is not a string",))
-    if len(text) > OPERATOR_MAX_BYTES or len(text.encode("utf-8")) > OPERATOR_MAX_BYTES:
-        return OperatorCheck(problems=(f"the text is larger than {OPERATOR_MAX_BYTES} bytes",))
-    hidden = statefile.hidden_character(text)
-    if hidden is not None:
-        return OperatorCheck(problems=(
-            f"line {hidden[0]}, column {hidden[1]}: a control or invisible character (only "
-            "newline and tab are allowed)",))
-    try:
-        doc = tomllib.loads(text)
-    except tomllib.TOMLDecodeError as exc:
-        return OperatorCheck(problems=(f"not valid TOML: {str(exc)[:_PROBLEM_CHARS]}",))
-    except ValueError:
-        # The parser's own limits, such as a number of thousands of digits.
-        return OperatorCheck(problems=("not valid TOML: a value the parser refuses",))
-    except RecursionError:
-        return OperatorCheck(problems=("not valid TOML: nested too deeply",))
-    problems: list[str] = []
-    for key in doc:
-        if key != "indicators":
-            shown = f" ({key})" if _KEY_SHOWN.fullmatch(key) else ""
-            problems.append(f"a key or table other than [[indicators]]{shown}; the file holds "
-                            "only [[indicators]] entries")
+    doc, problems = operatorfile.parse(text, OPERATOR_MAX_BYTES)
+    if doc is None:
+        return OperatorCheck(problems=problems)
+    problems = operatorfile.other_keys(doc, "indicators")
     items = doc.get("indicators", [])
     if not isinstance(items, list):
         problems.append("indicators is not a list of [[indicators]] tables")
-        return OperatorCheck(problems=_cap_problems(problems))
+        return OperatorCheck(problems=operatorfile.cap_problems(problems))
     if len(items) > OPERATOR_MAX_ENTRIES:
         problems.append(f"more than {OPERATOR_MAX_ENTRIES} entries ({len(items)})")
-        return OperatorCheck(problems=_cap_problems(problems))
+        return OperatorCheck(problems=operatorfile.cap_problems(problems))
     entries: list[Indicator] = []
     left_out: list[str] = []
     first: dict[str, int] = {}
     for index, raw in enumerate(items, 1):
-        where = _where(index, raw)
+        where = operatorfile.where(index, raw)
         if not isinstance(raw, dict):
             problems.append(f"{where}: not a table")
             continue
-        hidden_field = _hidden_field(raw)
+        hidden_field = operatorfile.hidden_field(raw)
         if hidden_field is not None:
-            left_out.append(f"{where}: {hidden_field}: a control or invisible character "
-                            "(only newline and tab are allowed)")
+            left_out.append(f"{where}: {hidden_field}: {operatorfile.HIDDEN}")
             continue
         try:
             ind = Indicator.model_validate(raw)
         except ValidationError as exc:
             for err in exc.errors(include_url=False, include_input=False,
                                   include_context=False)[:10]:
-                msg = statefile.shown(str(err.get("msg", "not valid")))[:_PROBLEM_CHARS]
-                problems.append(f"{where}: {_field_name(tuple(err.get('loc', ())))}: {msg}")
+                msg = statefile.shown(str(err.get("msg", "not valid")))[
+                    :operatorfile.PROBLEM_CHARS]
+                problems.append(f"{where}: "
+                                f"{operatorfile.field_name(tuple(err.get('loc', ())))}: {msg}")
             continue
         except (ValueError, TypeError, RecursionError) as exc:
             problems.append(f"{where}: not valid ({type(exc).__name__})")
@@ -556,8 +478,9 @@ def check_operator_text(text: str, shipped_ids=()) -> OperatorCheck:
         ind._origin = "operator"
         entries.append(ind)
     if problems:
-        return OperatorCheck(problems=_cap_problems(problems), left_out=tuple(left_out))
-    return OperatorCheck(entries=tuple(entries), left_out=_cap_problems(left_out))
+        return OperatorCheck(problems=operatorfile.cap_problems(problems),
+                             left_out=tuple(left_out))
+    return OperatorCheck(entries=tuple(entries), left_out=operatorfile.cap_problems(left_out))
 
 
 def save_problems(text: str, shipped_ids=()) -> list[str]:
@@ -567,42 +490,10 @@ def save_problems(text: str, shipped_ids=()) -> list[str]:
     return list(found.problems) + list(found.left_out)
 
 
-@dataclass(frozen=True)
-class OperatorState:
-    """The operator file as read. ``status``: ``none`` (no file), ``loaded``, ``unreadable``
-    (there, but cannot be read: ``reason`` names the error) or ``refused`` (read, content
-    refused: ``problems`` says why). A loaded file's ``problems`` name the entries left out.
-    ``text`` is the file's text for display (characters a stored file never holds replaced,
-    cut at the cap: ``cut``), None for ``none`` and ``unreadable``; ``sha256`` is of the
-    bytes read."""
-    status: str = "none"
-    entries: tuple = ()
-    problems: tuple = ()
-    text: Optional[str] = None
-    sha256: Optional[str] = None
-    cut: bool = False
-    reason: str = ""
-
-
 def read_operator(state_dir, shipped_ids=()) -> OperatorState:
     """The operator file in ``state_dir``, checked against ``shipped_ids``. Never raises."""
-    try:
-        found = statefile.read(operator_path(state_dir), OPERATOR_MAX_BYTES)
-    except statefile.Unreadable as exc:
-        return OperatorState("unreadable", reason=str(exc)[:60])
-    if found is None:
-        return OperatorState()
-    shown = statefile.shown(found.raw[:OPERATOR_MAX_BYTES].decode("utf-8", "replace"))
-    base = {"text": shown, "sha256": found.sha256, "cut": found.over}
-    if found.over:
-        return OperatorState("refused", problems=(
-            f"the file is larger than {OPERATOR_MAX_BYTES} bytes",), **base)
-    if found.text is None:
-        return OperatorState("refused", problems=("the file is not UTF-8 text",), **base)
-    checked = check_operator_text(found.text, shipped_ids)
-    if checked.problems:
-        return OperatorState("refused", problems=checked.problems, **base)
-    return OperatorState("loaded", entries=checked.entries, problems=checked.left_out, **base)
+    return operatorfile.read(operator_path(state_dir), OPERATOR_MAX_BYTES,
+                             lambda text: check_operator_text(text, shipped_ids))
 
 
 def log_operator(state: OperatorState) -> None:
@@ -647,26 +538,17 @@ def load_all(cp, state_dir, repo_root: Path = REPO_ROOT) -> Optional[IndicatorSe
     return merge(shipped, operator)
 
 
-_UNSET = object()
-
-
-class LiveIndicators:
+class LiveIndicators(operatorfile.LiveFile):
     """The console's indicators: the configured shipped set (None when ``[indicators]`` is
     off), the shipped set the Rules screen lists (also when off), and the operator file,
     read again when its signature changes. A file that cannot be read is read again at the
     next ``refresh``. Thread-safe. Test it with ``is not None``, never by its truth."""
 
-    live = True
-
     def __init__(self, configured: Optional[IndicatorSet], listing, state_dir) -> None:
+        super().__init__(state_dir)
         self.configured = configured
         self._listing = listing             # an IndicatorSet, or a callable returning one
-        self.state_dir = Path(state_dir) if state_dir is not None else None
-        self.generation = 0
-        self._operator = OperatorState()
         self._current = configured
-        self._sig: object = _UNSET
-        self._lock = threading.Lock()
         self.refresh()
 
     def listing(self) -> IndicatorSet:
@@ -686,40 +568,20 @@ class LiveIndicators:
             self._listing = self.configured or IndicatorSet()
         return self._listing
 
-    def refresh(self, force: bool = False) -> bool:
-        """Read the operator file again when it changed (or ``force``). True when the
-        entries in force changed."""
-        if self.state_dir is None:
-            return False
-        with self._lock:
-            sig = statefile.signature(operator_path(self.state_dir))
-            if not force and self._sig is not _UNSET and sig == self._sig:
-                return False
-            if sig is None:
-                state = OperatorState()
-            else:
-                ids = set(self._listing_locked().by_id)
-                if self.configured is not None:
-                    ids |= set(self.configured.by_id)
-                state = read_operator(self.state_dir, ids)
-            # A file that cannot be read is tried again at the next refresh.
-            self._sig = _UNSET if state.status == "unreadable" else sig
-            old = self._operator
-            if (state.status, state.problems, state.reason) != \
-                    (old.status, old.problems, old.reason):
-                log_operator(state)
-            changed = [e.model_dump() for e in state.entries] != \
-                [e.model_dump() for e in old.entries]
-            self._operator = state
-            self._current = merge(self.configured, state) \
-                if self.configured is not None else None
-            if changed:
-                self.generation += 1
-            return changed
+    def path(self) -> Path:
+        return operator_path(self.state_dir)
 
-    @property
-    def operator(self) -> OperatorState:
-        return self._operator
+    def _read(self) -> OperatorState:
+        ids = set(self._listing_locked().by_id)
+        if self.configured is not None:
+            ids |= set(self.configured.by_id)
+        return read_operator(self.state_dir, ids)
+
+    def _log(self, state: OperatorState) -> None:
+        log_operator(state)
+
+    def _take(self, state: OperatorState) -> None:
+        self._current = merge(self.configured, state) if self.configured is not None else None
 
     @property
     def current(self) -> Optional[IndicatorSet]:
