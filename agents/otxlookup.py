@@ -38,8 +38,9 @@ pulses are kept, the newest first. A non-JSON or oversized answer, or one that r
 key, is not kept; that item waits before it is tried again (an hour, doubling up to the
 TTL) and the run goes on.
 
-The answer file (``<state-dir>/otx_lookup.json``, 0600, written atomically, at most
-``MAX_ENTRIES`` items and ``MAX_FILE_BYTES``, the oldest checks dropped first)::
+The answer file (``<state-dir>/otx_lookup.json``, or ``lookup_file`` when two processes with
+different state directories share it; 0600, written atomically, at most ``MAX_ENTRIES``
+items and ``MAX_FILE_BYTES``, the oldest checks dropped first)::
 
     {"version": 1, "day": "2026-12-05", "day_count": 3, "last_run": "...Z",
      "backoff_until": null, "backoff_minutes": 0,
@@ -138,7 +139,11 @@ class BadAnswer(ValueError):
     """One answer refused. The message is fixed text."""
 
 
-def answer_path(state_dir) -> Path:
+def answer_path(state_dir, settings: Optional[OtxSettings] = None) -> Path:
+    """``lookup_file`` when it is set (a file two processes with different state
+    directories both reach), else ``otx_lookup.json`` in ``state_dir``."""
+    if settings is not None and settings.lookup_file:
+        return Path(settings.lookup_file)
     return Path(state_dir) / ANSWER_FILE
 
 
@@ -241,12 +246,16 @@ def parse_answer(body: bytes, secret: str = "") -> dict:
     info = info if isinstance(info, dict) else {}
     raw = info.get("pulses")
     raw = raw if isinstance(raw, list) else []
+    if secret and secret.encode() in body:
+        # Anywhere in the answer, so a clipped field never keeps a part of the key.
+        raise BadAnswer("the answer repeats the API key")
     pulses = [p for p in (_pulse(x) for x in raw[:MAX_PULSES_READ]) if p is not None]
     # Newest first; a pulse without a creation time last.
     pulses.sort(key=lambda p: p["created"], reverse=True)
     count = info.get("count")
-    count = count if _is_count(count, MAX_COUNT) else min(len(raw), MAX_COUNT)
-    count = max(count, len(pulses))
+    # Without a count, the pulses that were read and kept: entries of another shape are
+    # not counted.
+    count = max(count if _is_count(count, MAX_COUNT) else 0, len(pulses))
     pulses = pulses[:MAX_PULSES]
     if secret and any(secret in s for p in pulses for s in _strings(p)):
         raise BadAnswer("the answer repeats the API key")
@@ -470,7 +479,7 @@ def reader_from_config(config, state_dir) -> Optional[OtxReader]:
         return None
     if not settings.enabled or settings.lookup == "off":
         return None
-    return OtxReader(answer_path(state_dir), settings.lookup_authors)
+    return OtxReader(answer_path(state_dir, settings), settings.lookup_authors)
 
 
 # ---- the wanted items ----------------------------------------------------------------------
@@ -572,7 +581,7 @@ def run_lookup(settings: OtxSettings, state_dir, items: Iterable[tuple[str, str]
     if dry_run:
         return _run_lookup(settings, state_dir, items, dry_run=True, **args)
     try:
-        lock = _lookup_lock(answer_path(Path(state_dir)))
+        lock = _lookup_lock(answer_path(state_dir, settings))
         held = lock.__enter__()
     except OSError as exc:
         return {"status": "error",
@@ -590,7 +599,7 @@ def _run_lookup(settings: OtxSettings, state_dir, items, *, networks: list, know
                 now: Optional[datetime.datetime], base_url: str) -> dict:
     now = now or datetime.datetime.now(UTC)
     state_dir = Path(state_dir)
-    path = answer_path(state_dir)
+    path = answer_path(state_dir, settings)
     state = load_answers(path)
     summary: dict = {"looked_up": 0, "found": 0, "none": 0, "refused": 0}
 
@@ -757,7 +766,7 @@ def probe(settings: OtxSettings, state_dir, item: str, networks: list, *, known=
     if why is not None:
         return {"status": "refused", "error": f"not looked up: {why}"}
     now = now or datetime.datetime.now(UTC)
-    path = answer_path(Path(state_dir))
+    path = answer_path(state_dir, settings)
     try:
         lock = _lookup_lock(path)
         held = lock.__enter__()
@@ -813,7 +822,7 @@ def probe(settings: OtxSettings, state_dir, item: str, networks: list, *, known=
 def status(settings: OtxSettings, state_dir, now: Optional[datetime.datetime] = None) -> dict:
     """Counts by answer, the day's lookups, the last run and the back-off. Never the key."""
     now = now or datetime.datetime.now(UTC)
-    state = load_answers(answer_path(state_dir))
+    state = load_answers(answer_path(state_dir, settings))
     entries = list(state["entries"].items())
     today = now.astimezone(UTC).date().isoformat()
     until, last = state["backoff_until"], state["last_run"]

@@ -1015,11 +1015,16 @@ stale_hours = 48
 # Pulse lookup (off by default; python -m agents otx lookup [--force] [--test <address>] or
 # otx status). The process with egress asks OTX which pulses name each candidate address
 # and, with lookup_hashes, each candidate upload hash, and keeps the answers in
-# otx_lookup.json in the state directory. Each request sends one address or hash and the
+# otx_lookup.json in the state directory. With the lookup on, the candidates carry upload
+# hashes when hashes or lookup_hashes is on; the submission still sends hashes only with
+# hashes = true. Each request sends one address or hash and the
 # key, nothing else. The actor assessment shows the answers; nothing else reads them.
-# false: off. read: this process only reads otx_lookup.json (the agents container on AWS,
-# which has no egress and no key). true: this process also asks OTX (needs the key).
+# false: off. read: this process only reads the answers (a process without egress or key).
+# true: this process also asks OTX (needs the key).
 #lookup = false
+# Default: otx_lookup.json in the state directory. Set one path in both configs when the
+# asking and the reading process have different state directories.
+#lookup_file = /shared/otx_lookup.json
 #lookup_hashes = true
 # Lookups per run and per UTC day; an answer (with or without pulses) is reused this many
 # days.

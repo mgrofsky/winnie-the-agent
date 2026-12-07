@@ -88,7 +88,8 @@ INTERNETDB_ORIGIN = "internetdb"
 OTX_ORIGIN = "otx"
 THREAT_ORIGINS = (BAZAAR_ORIGIN, INTERNETDB_ORIGIN, OTX_ORIGIN)
 OTX_HASHES_MAX = 50               # upload hashes of one source asked of the OTX reader
-OTX_TEXT_MAX = 40                 # a pulse name or author inside a row
+OTX_TEXT_MAX = 36                 # a pulse name, author or adversary inside a row
+OTX_FAMILY_MAX = 28               # a malware family name inside a row
 # Rows of these origins are shown but never put into a model prompt: InternetDB answers
 # hold attacker-influenced host names and stay out of every prompt.
 NOT_PROMPTED = (INTERNETDB_ORIGIN,)
@@ -360,8 +361,8 @@ def _otx_rows(address: Optional[dict], files: list, authors) -> list[Optional[Ro
     rows: list[Optional[Row]] = []
     group, pulse = _otx_group(address, authors)
     if group:
-        rows.append(_row("prior_activity", f"OTX pulse by {pulse['author']} names the "
-                         f"adversary {group}", OTX_ORIGIN, group=group))
+        rows.append(_row("prior_activity", f"OTX pulse by {pulse['author']} names {group}",
+                         OTX_ORIGIN, group=group))
     def pulses_name(n: int) -> str:
         return "OTX: " + _count(n, "pulse") + (" names" if n == 1 else " name")
 
@@ -374,7 +375,7 @@ def _otx_rows(address: Optional[dict], files: list, authors) -> list[Optional[Ro
                          + _count(len(files), "uploaded file")
                          + _newest([p for a in files for p in a["pulses"]]), OTX_ORIGIN))
     pulses = [p for a in ([address] if address else []) + files for p in a["pulses"]]
-    families = _unique(clean_text(f, OTX_TEXT_MAX) for p in pulses
+    families = _unique(clean_text(f, OTX_FAMILY_MAX) for p in pulses
                        for f in p.get("malware_families", ()))
     if families:
         rows.append(_row("prior_activity", "OTX pulses name malware families "

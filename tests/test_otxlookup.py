@@ -221,7 +221,8 @@ def test_every_field_missing_or_of_the_wrong_type_is_skipped():
               "created": "not a date"},
              {"name": "no id"}, {"id": "short"}, {"id": PID[3] + "\n"}, "a string", 5, None]
     got = otxlookup.parse_answer(json.dumps({"pulse_info": {"pulses": weird}}).encode())
-    assert got["status"] == "found" and got["count"] == len(weird)
+    # Without a count field, only the pulses kept are counted.
+    assert got["status"] == "found" and got["count"] == 3
     by_id = {p["id"]: p for p in got["pulses"]}
     assert set(by_id) == {PID[0], PID[1], PID[2]}
     assert by_id[PID[0]] == {"id": PID[0], "name": "", "author": "", "adversary": "",
@@ -267,10 +268,20 @@ def test_a_deeply_nested_or_non_json_answer_is_refused():
     assert got["pulses"][0]["name"] == "" and got["pulses"][0]["tags"] == []
 
 
+def test_a_list_of_junk_without_a_count_is_nothing_known():
+    body = json.dumps({"pulse_info": {"pulses": ["x"] * 50 + [None, 3, {"id": "bad"}]}})
+    assert otxlookup.parse_answer(body.encode()) == {"status": "none", "count": 0,
+                                                      "pulses": []}
+
+
 def test_an_answer_that_repeats_the_key_is_refused(tmp_path, key):
     with pytest.raises(otxlookup.BadAnswer) as exc:
         otxlookup.parse_answer(ok(pulse(name="x " + KEY))[1], KEY)
     assert KEY not in str(exc.value)
+    # Anywhere in the answer, even in a field that is not kept or would be clipped.
+    for p in (pulse(description=KEY), pulse(tags=["t" * 20 + KEY])):
+        with pytest.raises(otxlookup.BadAnswer):
+            otxlookup.parse_answer(ok(p)[1], KEY)
     out = look(tmp_path, [A, B], Fake(by_item=lambda v: ok(pulse(adversary=KEY)) if v == A
                                       else ok(pulse(1, tags=[KEY[:30]]))))
     # Part of the key is not the key; the whole key anywhere refuses the answer.
@@ -347,6 +358,69 @@ def test_the_run_reads_the_candidates_and_applies_the_exclusions_again(tmp_path,
     otxlookup.run(settings(lookup_hashes=False), tmp_path / "st2", path, [], transport=fake,
                   resolver=resolver, now=NOW)
     assert [c["url"].split("/")[-2] for c in fake.calls] == [A, B, C]
+
+
+def source_rec(ip, rid, **kw):
+    base = dict(kind="session", id=rid, protocol="ssh", src_ip=ip, last_seen=NOW.isoformat(),
+                intent="RECONNAISSANCE", stage="DISCOVERY", skill="AUTOMATED",
+                judgement="MALICIOUS", narrative="x", auth_successes=1)
+    base.update(kw)
+    return TriageRecord(**base)
+
+
+def sidecar(directory, n, src):
+    sha = hashlib.sha256(b"pipeline upload %d" % n).hexdigest()
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / f"u{n}.bin.json").write_text(json.dumps(
+        {"sha256": sha, "src": src, "size": 10, "stored_at": NOW.isoformat()}))
+    return sha
+
+
+def test_from_records_to_requests_only_proven_active_sources_are_asked(tmp_path, key):
+    from agents.triage import load_records
+
+    E, F, G = "198.51.100.20", "198.51.100.21", "198.51.100.22"
+    reports, quarantine = tmp_path / "reports", tmp_path / "q"
+    for r in (source_rec(A, "a"), source_rec(B, "b", unverified_source=True),
+              source_rec(C, "c", auth_successes=0), source_rec(E, "e", judgement="BENIGN"),
+              source_rec(F, "f"), source_rec(G, "g", src_ip=OWN)):
+        write_record(r, reports)
+    own_hash = sidecar(quarantine, 0, A)
+    for n, src in enumerate((B, C, E, F), start=1):
+        sidecar(quarantine, n, src)
+    known = knownsources.from_entries([("lab", F)])
+    networks = [ipaddress.ip_network(OWN)]
+    s = settings(hashes=False, lookup="read")
+    path = tmp_path / "bl" / otx.CANDIDATES_FILE
+    otx.write_candidates(s, load_records(reports, known), networks, path,
+                         uploads_dir=quarantine, cap=1000, now=NOW)
+    fake = Fake(NONE)
+    otxlookup.run(settings(hashes=False), tmp_path / "st", path, networks, known=known,
+                  transport=fake, resolver=resolver, now=NOW)
+    assert [c["url"].split("/")[-2] for c in fake.calls] == [A, own_hash]
+    # The submission's own hashes setting decides what it sends: no hash with hashes off.
+    sub = otx.run_submit(settings(hashes=False, dry_run=False), path, tmp_path / "st",
+                         networks, cli_dry_run=True, now=NOW)
+    assert sub["skipped"]["hashes_off"] == 1 and sub["would_send"] == 1
+    # With the lookup off, the candidates carry no hash, as before.
+    otx.write_candidates(settings(hashes=False, lookup="off"), load_records(reports, known),
+                         networks, path, uploads_dir=quarantine, cap=1000, now=NOW)
+    assert own_hash not in path.read_text() and A in path.read_text()
+
+
+def test_a_shared_lookup_file_is_written_by_one_process_and_read_by_another(tmp_path, key):
+    shared = tmp_path / "shared" / "otx_lookup.json"
+    asker = settings(lookup_file=str(shared))
+    look(tmp_path / "exporter", [A], Fake(ok(pulse())), s=asker)
+    assert shared.exists() and not (tmp_path / "exporter" / otxlookup.ANSWER_FILE).exists()
+    cp = cfg(f"[{otx.SECTION}]\nenabled = true\nlookup = read\nlookup_file = {shared}\n")
+    reader = otxlookup.reader_from_config(cp, tmp_path / "agents")
+    assert reader.address(A)["count"] == 1
+    st = otxlookup.status(otx.OtxSettings.from_config(cp), tmp_path / "agents", now=NOW)
+    assert st["answers"]["found"] == 1
+    with pytest.raises(otx.ConfigError):
+        otx.OtxSettings.from_config(cfg(f"[{otx.SECTION}]\nenabled = true\nlookup = read\n"
+                                        "lookup_file = relative.json\n"))
 
 
 def test_a_known_or_excluded_item_passed_directly_is_never_asked(tmp_path, key):
@@ -531,7 +605,7 @@ def test_a_trusted_author_on_the_address_names_a_group(tmp_path):
     ev, against = actor.build_evidence(A, [rec()], otx=reader)
     named = [r for r in ev if r.group]
     assert [(r.text, r.group, r.origin) for r in named] == [
-        ("OTX pulse by AlienVault names the adversary Example Group", "Example Group", "otx")]
+        ("OTX pulse by AlienVault names Example Group", "Example Group", "otx")]
     assert ev.index(named[0]) < ev.index(otx_rows(ev)[1])
     assert not otx_rows(against)
     assert actor.rules_assessment([rec()], ev).assessment == "tracked_group"
@@ -572,6 +646,25 @@ def test_a_pulse_on_an_upload_never_names_a_group(tmp_path):
     assert [r.text for r in otx_rows(against)] == [
         'An OTX pulse names "Example Group" for an uploaded file; a visitor chooses what it '
         "uploads"]
+
+
+def test_rows_at_the_largest_sizes_keep_their_quotes(tmp_path):
+    long = "N" * 300
+    files = [FileEntry(at="2026-11-01T10:05:00+00:00", op="write", name=f"f{n}",
+                       sha256=hashlib.sha256(b"big %d" % n).hexdigest()) for n in range(60)]
+    big = ok(pulse(0, name=long, author_name="A" * 64, adversary="G" * 64,
+                   malware_families=[f"{n}" + "F" * 70 for n in range(5)],
+                   attack_ids=[f"T{1000 + n}.{n:03d}" for n in range(10)]), count=10 ** 6)
+    entries = {A: big, **{f.sha256: big for f in files}}
+    reader = stored(tmp_path, entries, authors=("A" * 64,))
+    ev, against = actor.build_evidence(A, [rec(files=files[:30]), rec("c2", files=files[30:])],
+                                       otx=reader)
+    rows = otx_rows(ev) + otx_rows(against)
+    assert len(rows) == 6
+    for r in rows:
+        assert len(r.text) < actor.ROW_TEXT_MAX, r.text
+        assert r.text.count('"') % 2 == 0, r.text
+    assert next(r for r in rows if r.group).text.endswith("G" * 64)
 
 
 def test_ipv6_sources_get_no_address_rows(tmp_path):

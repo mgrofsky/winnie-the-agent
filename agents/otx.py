@@ -182,8 +182,8 @@ LOOKUP_AUTHORS_MAX = 20
 _AUTHOR_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 KNOWN_KEYS = {"enabled", "submit", "dry_run", "hashes", "secret_env", "secret_file",
               "pulse_name", "description", "tags", "tlp", "public", "candidates_file",
-              "addresses_file", "lookup", "lookup_hashes", "lookup_authors", *DEFAULTS,
-              *LOOKUP_DEFAULTS}
+              "addresses_file", "lookup", "lookup_hashes", "lookup_authors", "lookup_file",
+              *DEFAULTS, *LOOKUP_DEFAULTS}
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _PULSE_ID_RE = re.compile(r"^[0-9A-Za-z]{24}$")
@@ -230,6 +230,8 @@ class OtxSettings:
     lookup_max_per_run: int = LOOKUP_DEFAULTS["lookup_max_per_run"]
     lookup_max_per_day: int = LOOKUP_DEFAULTS["lookup_max_per_day"]
     lookup_ttl_days: int = LOOKUP_DEFAULTS["lookup_ttl_days"]
+    # The answer file; default otx_lookup.json in the state directory.
+    lookup_file: Optional[str] = None
 
     @property
     def candidate_hashes(self) -> bool:
@@ -274,7 +276,7 @@ class OtxSettings:
         except HttpConfigError as exc:
             raise ConfigError(str(exc)) from None
         files = {}
-        for name in ("secret_file", "candidates_file", "addresses_file"):
+        for name in ("secret_file", "candidates_file", "addresses_file", "lookup_file"):
             value = sec.get(name, "").strip() or None
             if value is not None and (not os.path.isabs(value) or len(value) > 4096):
                 raise ConfigError(f"{name} must be an absolute path")

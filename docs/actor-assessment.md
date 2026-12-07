@@ -37,7 +37,7 @@ group, `rule` on a rule match row and `baseline: true` on a baseline row. The te
 in code from record fields, at most 160 characters. Visitor-supplied strings (announced
 clients, reverse DNS names) are cleaned of control characters, clipped to 60 characters and
 quoted. Third-party strings from OTX pulses (names, authors, adversaries, malware families)
-are cleaned, clipped to 40 characters and quoted the same way. Each category holds at most eight
+are cleaned, clipped to 36 characters (malware families to 28) and quoted the same way. Each category holds at most eight
 rows; past that, the last row says how many were left out. Counts that grow while a source
 stays active (records, days, sessions, commands) are written as ranges such as "5 to 19".
 

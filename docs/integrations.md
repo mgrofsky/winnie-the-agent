@@ -72,7 +72,8 @@ the `X-OTX-API-KEY` header. The address or hash and the key, nothing else. The h
 fixed in code. No redirect is followed. Each request has a 15 second deadline and a 1 MiB
 answer cap. At most `lookup_max_per_run` requests a run and `lookup_max_per_day` a UTC day.
 A 429, a 5xx, a redirect, a refused key, a timeout or a network failure ends the run's
-lookups and backs off for 15 minutes, doubling up to a day.
+lookups and backs off for 15 minutes, doubling up to a day. Each run adds one `otx_lookup`
+event with the counts to the export's event file.
 
 **What is kept.** OTX does not document the shape of this answer. Winnie reads
 `pulse_info.count` and `pulse_info.pulses`, and from each pulse `id`, `name`,
@@ -82,14 +83,26 @@ For each item it keeps the pulse count and at most five pulses, newest first, ea
 `{id, name, author, adversary, tags, malware_families, attack_ids, tlp, created}`: strings
 cleaned of control characters and clipped, at most five tags and five families, at most ten
 ATT&CK technique ids, pulse ids of 24 letters or digits. Answers live in
-`<state-dir>/otx_lookup.json` (owner only, at most 2,000 items and 4 MiB). An answer, with
-pulses or without, is reused for `lookup_ttl_days`. A malformed or oversized answer is not
-kept, and that item is tried again after an hour, then after twice as long each time.
+`<state-dir>/otx_lookup.json`, or the file `lookup_file` names (owner only, at most 2,000
+items and 4 MiB, the oldest checks dropped first). An answer, with pulses or without, is
+reused for `lookup_ttl_days`; it is asked again while the item is still a candidate, and is
+shown until a newer answer or a newer item replaces it. An answer that is not JSON, is over
+the cap or repeats the key is not kept, and that item is tried again after an hour, then
+after twice as long each time.
+
+**Candidates and hashes.** With the lookup on or `read`, `run-all` writes upload hashes into
+the candidates file when either `hashes` or `lookup_hashes` is on. Each side then takes
+what its own setting allows: the submission sends hashes only with `hashes = true`, and the
+lookup asks about them only with `lookup_hashes = true`.
 
 **Process roles.** `lookup = true` asks OTX and needs the key. `lookup = read` only reads
-`otx_lookup.json`, for a process without egress, such as the agents container on AWS. Both
-need `enabled = true`; with `dry_run = true`, the default, nothing is submitted. On AWS,
-set `lookup = true` in the exporter's config and `lookup = read` in the agents container's.
+the answer file, for a process without egress or key. Both need `enabled = true`; with
+`dry_run = true`, the default, nothing is submitted. When the asking process and the
+reading process have different state directories, set `lookup_file` in both to one path
+that the asking process can write and the reading process can read.
+
+`run-all` runs the actor stage before the exchange stage, so answers from a run's lookups
+show in the assessment on the next run.
 
 **Groups.** Anyone can publish a pulse. A pulse names a tracked group only when it lists
 the source address, its author is in `lookup_authors` and its `adversary` is set. With
