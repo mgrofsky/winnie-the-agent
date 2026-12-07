@@ -178,6 +178,8 @@ def test_a_narrower_edit_saves_and_a_wider_one_asks_first(signed_in, lab):
     # A change typed while the confirmation is open is not what gets saved.
     row.get_by_label("Addresses and ranges of scanner_b").fill("10.20.0.0/16")
     box.get_by_role("button", name="Save").click()
+    # The open confirmation shows the new ranges inside the row, so wait for it to close.
+    expect(confirmation(page)).to_have_count(0)
     expect(entry(page, "scanner_b")).to_contain_text("203.0.113.0/25, 198.51.100.7/32")
     assert [str(n) for n in knownsources.read_console(lab.tree.state)[0][1]] == [
         "203.0.113.0/25", "198.51.100.7/32"]
