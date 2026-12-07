@@ -452,7 +452,9 @@ async def test_known_sources_teach_nothing_and_ask_no_model(wired):
     hooks.learned_replies().flush()
     assert wired.history.asked == [] and wired.store.entries() == []
     out, model, learned_count = await _session(wired, "b1", "198.51.100.40", ["mystery"])
-    assert out[0].reply_step == "known" and model == 0 and learned_count == 0
+    # A known source holds no budget session, so it has no model or learned count at all.
+    assert out[0].reply_step == "known" and model is None and not learned_count
+    assert wired.history.asked == []
 
 
 async def test_learned_reply_ends_with_the_sessions_own_prompt(wired):
