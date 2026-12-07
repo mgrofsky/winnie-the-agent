@@ -147,15 +147,19 @@ connector) do not import it or name its folder, and a test fails if one does. It
 - `python -m agents actors --source 192.0.2.10` prints one source's assessment as text;
   add `--json` for the stored object.
 
-The stage keeps at most `max_sources` files, those of the sources seen most recently, and
-removes the file of a source whose records have all aged out.
+The stage leaves out the records of known sources (`[known_sources]`), as the other stages
+do. It keeps at most `max_sources` files, those of the sources seen most recently, and
+removes the file of a source with no record left: one whose records have all aged out or
+whose addresses are all known.
 
 ## In the console
 
 The record page has an **Actor assessment** section for the record's source: label,
 confidence, basis, the six categories each with its rows or "none", then Against. Rows the
 assessment rests on are marked. On the Records screen the label sits beside the source, and the
-**Actor** filter group (`actor=<key>`) lists each label with its record count. With
+**Actor** filter group (`actor=<key>`) lists each label with its record count. A known
+source's record, and a source whose address is a planted value, show no assessment and are
+not counted, whether or not the Known sources control shows known sources. With
 `[actor] enabled = false` the console reads no assessment and every answer is as without one.
 
 See [configuration](configuration.md) for `[actor]`.

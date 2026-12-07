@@ -495,6 +495,79 @@ def test_listener_entry_point_wires_source_state_and_budget_mode(tmp_path, monke
     assert ctx.budget.mode("198.51.100.81") == "normal"
 
 
+def test_a_mode_set_before_a_source_was_named_known_no_longer_applies(tmp_path, monkeypatch):
+    from configparser import ConfigParser
+
+    from agents import hooks
+    from listeners.__main__ import build_context
+
+    state = tmp_path / "source_state.json"
+    monkeypatch.setenv("WINNIE_SOURCE_STATE", str(state))
+
+    def mutate(st):
+        for ip in ("198.51.100.80", "198.51.100.81"):
+            e = ss.new_entry(ip, datetime.datetime.now(datetime.timezone.utc), 24)
+            st.entries[e.key] = e.model_copy(update={"budget_mode": "shallow", "tarpit_ms": 250})
+        return st
+
+    ss.update(state, tmp_path / "st", mutate)
+    cp = ConfigParser()
+    cp["honeypot"] = {"log_file": str(tmp_path / "events.jsonl")}
+    cp["listeners"] = {"bind_host": "127.0.0.1", "quarantine_dir": str(tmp_path / "q")}
+    cp["known_sources"] = {"scanner": "198.51.100.80"}
+    try:
+        ctx = build_context(cp, tmp_path, None, data_dir=str(tmp_path / "data"))
+        assert ctx.source("198.51.100.80") is None and hooks.source_entry("198.51.100.80") is None
+        assert ctx.tarpit_seconds("198.51.100.80") == 0
+        assert ctx.budget.mode("198.51.100.80") == "normal"
+        # The control: an ordinary source keeps its mode.
+        assert ctx.tarpit_seconds("198.51.100.81") == 0.25
+        assert ctx.budget.mode("198.51.100.81") == "shallow"
+    finally:
+        hooks.reset()
+
+
+def test_a_known_ipv6_address_is_exempt_from_a_mode_its_64_holds(tmp_path, monkeypatch):
+    """A shallow mode set on a /64 before one of its addresses was named known: the known
+    /128 is answered as before, and the rest of the /64 keeps the mode."""
+    from configparser import ConfigParser
+
+    from agents import hooks
+    from agents.budget import ip_key
+    from listeners.__main__ import build_context
+
+    known_ip, neighbour = "2001:db8:1:2::9", "2001:db8:1:2::10"
+    state = tmp_path / "source_state.json"
+    monkeypatch.setenv("WINNIE_SOURCE_STATE", str(state))
+
+    def mutate(st):
+        e = ss.new_entry(ip_key(neighbour), datetime.datetime.now(datetime.timezone.utc), 24)
+        st.entries[e.key] = e.model_copy(update={"budget_mode": "shallow"})
+        return st
+
+    ss.update(state, tmp_path / "st", mutate)
+    assert ip_key(known_ip) == ip_key(neighbour)          # one /64, one entry
+    cp = ConfigParser()
+    cp["honeypot"] = {"log_file": str(tmp_path / "events.jsonl")}
+    cp["listeners"] = {"bind_host": "127.0.0.1", "quarantine_dir": str(tmp_path / "q")}
+    cp["known_sources"] = {"probe": known_ip}
+    try:
+        ctx = build_context(cp, tmp_path, None, data_dir=str(tmp_path / "data"))
+        budget = ctx.budget
+        # The /64 key alone still reads the mode: the budget must ask with the address.
+        assert budget.mode(ip_key(known_ip)) == "shallow"
+        assert budget.count_command("s-known", known_ip) is None
+        assert budget.model_cap("s-known", known_ip) == budget.config.max_model_commands_per_session
+        assert budget.count_command("s-near", neighbour) == "shallow_source"
+        # An opened session reads its own address too.
+        assert budget.session_open("o-known", known_ip) is None
+        assert budget.count_command("o-known", known_ip) is None
+        assert budget.session_open("o-near", neighbour) is None
+        assert budget.count_command("o-near", neighbour) == "shallow_source"
+    finally:
+        hooks.reset()
+
+
 def test_planted_token_lookup_cost_does_not_grow_with_sources(tmp_path):
     import time
 

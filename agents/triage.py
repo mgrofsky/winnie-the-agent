@@ -2392,8 +2392,13 @@ def run_triage(log_path: os.PathLike | str, reports_dir: os.PathLike | str, llm:
                feeds: Optional[FeedLookupFn] = None,
                bazaar: Optional[BazaarLookupFn] = None,
                rule_matches=None,
-               end_offset: Optional[int] = None) -> dict:
+               end_offset: Optional[int] = None,
+               known=None) -> dict:
     """Triage what finished since the last run.
+
+    With ``known`` (``agents.knownsources.KnownSources``), lines from a known source are
+    read past (``sessions.parse_log``): no record, model call, ledger evidence, analysis or
+    lookup comes of them, and the cursor still moves past them (``known_lines``).
 
     With ``end_offset`` (``agents.rulematch.triage_bound``: how far the rule match stage
     has finished), only lines that start before it are read, so no record is written before
@@ -2451,7 +2456,7 @@ def run_triage(log_path: os.PathLike | str, reports_dir: os.PathLike | str, llm:
     before = Cursor.sample(log_path)              # the file this run is about to read
     parsed = parse_log(log_path, window_minutes=window_minutes,
                        start_offset=cursor.start_offset(log_path), ledger=ledger,
-                       end_offset=end_offset)
+                       end_offset=end_offset, known=known)
     # Held: complete lines past the bound were left for a later run.
     held = end_offset is not None and (before is None or before.end > parsed.end_offset)
     held_bytes = max(0, before.end - parsed.end_offset) if held and before is not None else 0
@@ -2615,7 +2620,8 @@ def run_triage(log_path: os.PathLike | str, reports_dir: os.PathLike | str, llm:
             "analyses_reused": reused,
             "malformed_lines": parsed.malformed, "model_stopped": stop_reason,
             "bytes_read": parsed.end_offset - parsed.start_offset, "records_removed": removed,
-            "pending_bytes": pending_bytes, "held_bytes": held_bytes}
+            "pending_bytes": pending_bytes, "held_bytes": held_bytes,
+            **({"known_lines": parsed.known_lines} if parsed.known_lines else {})}
 
 
 def _lookup_source(c: Campaign) -> str:
@@ -2642,7 +2648,7 @@ def behaviour_report(log_path: os.PathLike | str, rules: Optional[RuleSet],
                      window_minutes: int = 60,
                      indicators: Optional[IndicatorSet] = None,
                      rdns: Optional[PtrLookup] = None,
-                     sample: int = 5) -> dict:
+                     sample: int = 5, known=None) -> dict:
     """The behaviour rules and indicators evaluated over a whole log, read only: a triage
     dry run with no model, no record cap, and a fresh cursor and ledger in a temporary
     directory that is removed afterwards. Per enabled rule: matched records, matched sources
@@ -2694,7 +2700,8 @@ def behaviour_report(log_path: os.PathLike | str, rules: Optional[RuleSet],
                          window_minutes=window_minutes, state_dir=Path(tmp) / "state",
                          max_records_per_run=1 << 62, retention_days=0, rules=rules,
                          indicators=indicators, rdns=rdns, on_record=seen,
-                         ledger=chain.Ledger(bounded=False), record_events=events)
+                         ledger=chain.Ledger(bounded=False), record_events=events,
+                         known=known)
     all_sources: set = set()
     total_events = 0
     for record in seen_records:
@@ -2745,14 +2752,34 @@ def behaviour_report(log_path: os.PathLike | str, rules: Optional[RuleSet],
 
 # ---- digest -------------------------------------------------------------------------------
 
-def load_records(reports_dir: os.PathLike | str) -> list[TriageRecord]:
+def known_entry(record: TriageRecord, known) -> Optional[str]:
+    """The ``[known_sources]`` entry that holds a record's source, or None: its address,
+    or for a campaign grouped by IPv6 /64, any of the individual addresses kept for it."""
+    if not known:
+        return None
+    name = known.entry_for(record.src_ip)
+    if name is None:
+        for address in record.src_addresses:
+            name = known.entry_for(address)
+            if name is not None:
+                break
+    return name
+
+
+def load_records(reports_dir: os.PathLike | str, known=None) -> list[TriageRecord]:
+    """Every stored record. With ``known`` (``agents.knownsources.KnownSources``), records
+    of a known source (``known_entry``) are left out, such as those written before the
+    entry was added."""
     out = []
     for sub in ("sessions", "campaigns"):
         for p in sorted((Path(reports_dir) / sub).glob("*.json")):
             try:
-                out.append(TriageRecord.model_validate_json(p.read_text(encoding="utf-8")))
+                record = TriageRecord.model_validate_json(p.read_text(encoding="utf-8"))
             except (OSError, ValidationError, ValueError, RecursionError):
                 log.warning("skipping invalid record %s", p.name)
+                continue
+            if known_entry(record, known) is None:
+                out.append(record)
     return out
 
 
@@ -2830,16 +2857,17 @@ def _day_of(r: TriageRecord) -> Optional[str]:
 
 def digest(reports_dir: os.PathLike | str, day: Optional[str] = None, dry_run: bool = False,
            geo: Optional[GeoLookupFn] = None,
-           kinds: Optional[Mapping[str, str]] = None, titles=None) -> str:
+           kinds: Optional[Mapping[str, str]] = None, titles=None, known=None) -> str:
     """The day's Markdown digest. With ``geo``, a record written without a place gets one
     looked up now for its "Who" line (stored places are used as they are). ``kinds`` maps
     behaviour rule ids to kinds, as ``RuleSet.kinds`` gives them, for older records.
-    ``titles`` (``ruletitles.TitlePolicy``) hides the rule titles of the sources it names."""
+    ``titles`` (``ruletitles.TitlePolicy``) hides the rule titles of the sources it names.
+    Records of a ``known`` source are left out."""
     from agents import ruletitles
 
     reports_dir = Path(reports_dir)
     day = day or datetime.datetime.now(datetime.timezone.utc).date().isoformat()
-    all_records = [ruletitles.hide_record(r, titles) for r in load_records(reports_dir)]
+    all_records = [ruletitles.hide_record(r, titles) for r in load_records(reports_dir, known)]
     records = [with_geo(r, geo) for r in all_records if _day_of(r) == day]
     by_j = Counter(r.judgement.value for r in records)
     by_p = Counter(r.protocol for r in records)

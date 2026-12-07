@@ -209,6 +209,18 @@ answers with indices only. A session's login name also appears in its triage tra
   addresses and `never_act_on` ranges get no per-source action of any tier. This prevents
   an attacker from spoofing a victim's address into a blocklist or a tarpit. Gates are
   checked again at approval time.
+- **Known sources.** Addresses in `[known_sources]` are added to the `never_act_on`
+  ranges, so they get no per-source action and are never shared or looked up. Their
+  events are also left out of triage, rule matching, the match loop, the tuner, the
+  ledgers and statistics, detection drafts, the event export and the digest, and they
+  cause no model call: the SSH and Telnet shells answer them from the deterministic shell,
+  and the other traps from their no-model replies, with nothing learned or cached. The traps
+  still answer and log them. A UDP source address can be forged, so an attacker can send
+  packets that appear to come from a known address; those packets are logged and otherwise
+  ignored, like the scanner's own. A record counts as known when any of its addresses is
+  known, and no action targets an IPv6 /64 that holds a known address, so one known /128
+  shelters its whole /64. The console reads the section and offers no way to change it;
+  only the config file does.
 - **Output used elsewhere.** Addresses reach enforcement only through an approved enforce
   action. Everything the sensor writes (blocklist candidates, the approved blocklist, Sigma
   drafts, exported events) is evidence from a host that talks to attackers, and a system

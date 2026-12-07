@@ -1388,6 +1388,18 @@ td .badge.fw { margin-inline-start: var(--s2); }
   color: var(--text);
 }
 
+/* The "Known sources" control beside a screen's filters, and a known source's row tag. */
+.known-toggle {
+  margin-top: var(--s2);
+}
+
+.known-toggle[hidden] { display: none; }
+
+.tag-known {
+  margin-left: var(--s2);
+  color: var(--text-muted);
+}
+
 .field input[type="text"] {
   width: 11em;
 }

@@ -444,6 +444,19 @@ async def test_third_session_teaches_and_the_next_gets_no_model_call(wired):
     assert turns[-1].content == "mystery output\r\n" + PROMPT
 
 
+async def test_known_sources_teach_nothing_and_ask_no_model(wired):
+    from agents import knownsources
+
+    hooks.set_known(knownsources.from_entries([("lab", "192.0.2.0/24, 198.51.100.0/24")]))
+    await _teach(wired)
+    hooks.learned_replies().flush()
+    assert wired.history.asked == [] and wired.store.entries() == []
+    out, model, learned_count = await _session(wired, "b1", "198.51.100.40", ["mystery"])
+    # A known source holds no budget session, so it has no model or learned count at all.
+    assert out[0].reply_step == "known" and model is None and not learned_count
+    assert wired.history.asked == []
+
+
 async def test_learned_reply_ends_with_the_sessions_own_prompt(wired):
     await _teach(wired)
     hooks._session_prompts.clear()

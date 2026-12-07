@@ -345,6 +345,21 @@ def test_an_uploaded_file_is_scanned_once_and_stored(tmp_path):
     assert [m["rule_id"] for m in found[sha]] == ["Example_Dropper"]
 
 
+def test_a_known_sources_upload_is_neither_scanned_by_line_nor_by_sweep(tmp_path):
+    from agents import knownsources
+
+    log, state, q = _stage(tmp_path)
+    known_sha = put_capture(q, MATCHING, src=SRC)
+    plain_sha = put_capture(q, MATCHING + b"# other\n", src=OTHER)
+    write_log(log, ftp_upload(ip=SRC, sha=known_sha))
+    settings = _settings(q, known=knownsources.from_entries([("scanner", SRC)]))
+    out = rulematch.run(settings, state, log, rules=_no_sigma(), yara_rules=ruleset(DROPPER),
+                        now=LATER)
+    assert out["known_lines"] >= 1 and out["yara"]["files_scanned"] == 1
+    assert [(r[4], r[6]) for r in _yara_rows(state)] == [(plain_sha, OTHER)]
+    assert known_sha not in {s for s, _ in _scans(state)}
+
+
 def test_a_changed_rule_set_scans_again_and_replaces_the_rows(tmp_path):
     log, state, q = _stage(tmp_path)
     sha = put_capture(q, MATCHING)

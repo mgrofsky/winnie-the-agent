@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from agents import actor, ruletitles, triage
+from agents import actor, knownsources, ruletitles, triage
 from agents.ui.api import Api
 from tests import ui_fixture
 
@@ -118,6 +118,35 @@ def test_a_masked_source_shows_no_assessment_anywhere(tree):
     # The control: an ordinary source keeps its label.
     _, other = api.get("/api/records", {"src": plain})
     assert all("actor" in i for i in other["items"])
+
+
+def test_a_known_source_shows_no_assessment_and_is_counted_out(tree):
+    assessed(tree)          # with no known sources: a stored file for 198.51.100.77 is left
+    known_ip = "198.51.100.77"
+    key = actor.load_one(tree.reports, known_ip).assessment
+    plain = Api(tree.api_paths(), cache_seconds=0)
+    _, before = plain.get("/api/records", {"per": "200"})
+    control = next(i["src_ip"] for i in before["items"] if "actor" in i and i["src_ip"] != known_ip)
+    own = sum(1 for i in before["items"] if i["src_ip"] == known_ip)
+    counts = {f["key"]: f["records"] for f in before["facets"]["actors"]}
+    api = Api(tree.api_paths(), cache_seconds=0,
+              known_sources=knownsources.from_entries([("lab", known_ip)]))
+    for show in ("0", "1"):
+        _, page = api.get("/api/records", {"per": "200", "known": show})
+        facet = {f["key"]: f["records"] for f in page["facets"].get("actors", [])}
+        assert facet.get(key, 0) == counts[key] - own, show
+        _, picked = api.get("/api/records", {"actor": key, "known": show})
+        assert picked["total"] == counts[key] - own
+        assert all(i["src_ip"] != known_ip for i in picked["items"])
+        mine = [i for i in page["items"] if i["src_ip"] == known_ip]
+        assert all("actor" not in i for i in mine)
+        assert bool(mine) == (show == "1")
+        # The control: an ordinary source keeps its label.
+        assert all("actor" in i for i in page["items"] if i["src_ip"] == control)
+    rid = next(i["id"] for i in before["items"] if i["src_ip"] == known_ip)
+    assert api.get(f"/api/records/{rid}", {})[1].get("actor") is None
+    cid = next(i["id"] for i in before["items"] if i["src_ip"] == control)
+    assert api.get(f"/api/records/{cid}", {})[1]["actor"]["source"] == control
 
 
 def test_a_bad_file_is_left_out(tree):

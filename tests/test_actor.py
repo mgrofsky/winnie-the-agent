@@ -560,6 +560,38 @@ def test_files_are_bounded_and_aged_out(tmp_path):
     assert [p.name for p in (tmp_path / "actors").iterdir()] == ["192.0.2.10.json"]
 
 
+def test_known_sources_are_left_out_and_their_files_removed(tmp_path):
+    from agents import knownsources
+
+    write(tmp_path, rec("c1"), rec("c2", src="198.51.100.7"),
+          rec("s1", src="2001:db8:1:2::5", kind="session"),
+          rec("s2", src="2001:db8:1:2::7", kind="session"))
+    actor.run_actors(tmp_path, settings(), None, now=NOW)
+    assert len(list((tmp_path / "actors").iterdir())) == 3
+    known = knownsources.from_entries([("lab", "198.51.100.7"), ("lab6", "2001:db8:1:2::5")])
+    out = actor.run_actors(tmp_path, settings(), None, now=NOW, known=known)
+    assert out["removed"] == 1 and out["sources"] == 2
+    assert actor.load_one(tmp_path, "198.51.100.7") is None
+    # The control: an ordinary source keeps its file.
+    assert actor.load_one(tmp_path, "192.0.2.10").records == 1
+    # One known address does not remove the /64 that other addresses share.
+    assert actor.load_one(tmp_path, "2001:db8:1:2::/64").records == 1
+
+
+def test_the_stage_reads_known_sources_from_the_config(tmp_path):
+    from agents.__main__ import main
+
+    write(tmp_path, rec("c1"), rec("c2", src="198.51.100.7"))
+    ini = tmp_path / "c.ini"
+    ini.write_text("[known_sources]\nlab = 198.51.100.7\n")
+    assert main(["actors", "--reports-dir", str(tmp_path), "--state-dir", str(tmp_path / "st"),
+                 "--config", str(ini), "--no-llm"]) == 0
+    assert sorted(p.name for p in (tmp_path / "actors").iterdir()) == ["192.0.2.10.json"]
+    ini.write_text("[known_sources]\nlab = not an address\n")
+    assert main(["actors", "--reports-dir", str(tmp_path), "--state-dir", str(tmp_path / "st"),
+                 "--config", str(ini), "--no-llm"]) == 2
+
+
 def test_a_tampered_file_is_not_read(tmp_path):
     write(tmp_path, rec("c1"))
     actor.run_actors(tmp_path, settings(), None, now=NOW)
@@ -633,7 +665,7 @@ def test_cli_prints_one_assessment(tmp_path, capsys):
 # ---- display only --------------------------------------------------------------------------
 
 ACTING = ("respond", "tuner", "detect", "stix", "otx", "ship", "playbooks", "matchloop",
-          "triage", "sightings", "tracked", "source_state")
+          "triage", "sightings", "tracked", "source_state", "knownsources")
 CONNECTORS = tuple(sorted(f"connectors/{p.stem}" for p in
                           (ROOT / "agents" / "connectors").glob("*.py")))
 

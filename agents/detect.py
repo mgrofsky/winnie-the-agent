@@ -737,13 +737,14 @@ def run_detect(reports_dir: os.PathLike | str, detections_dir: os.PathLike | str
                llm: Optional[JsonLLM] = None, dry_run: bool = False,
                now: Optional[datetime.datetime] = None,
                expiry_days: float = DEFAULT_EXPIRY_DAYS,
-               access_expiry_days: float = DEFAULT_ACCESS_EXPIRY_DAYS) -> dict:
-    """Draft Sigma rules (see ``write_drafts``) and rewrite the blocklist candidates."""
+               access_expiry_days: float = DEFAULT_ACCESS_EXPIRY_DAYS, known=None) -> dict:
+    """Draft Sigma rules (see ``write_drafts``) and rewrite the blocklist candidates.
+    Records of a ``known`` source (``agents.knownsources``) are left out of both."""
     now = now or datetime.datetime.now(datetime.timezone.utc)
     if now.tzinfo is None:
         now = now.replace(tzinfo=datetime.timezone.utc)
     day = now.astimezone(datetime.timezone.utc).date()
-    records = load_records(reports_dir)
+    records = load_records(reports_dir, known)
     drafts = build_drafts(records, llm, day=day,
                           known_text=None if dry_run else known_text(detections_dir))
     expired: list[str] = []

@@ -428,8 +428,10 @@ def _record_event(state_dir: Path, event: dict) -> None:
 
 def run_ship(settings: ShipSettings, log_path, state_dir, *, seed: Optional[str],
              sensor: str, dry_run: bool = False, client_factory=None,
-             now: Optional[datetime.datetime] = None) -> dict:
+             now: Optional[datetime.datetime] = None, known=None) -> dict:
     """Ship complete log lines past the cursor, at most ``max_objects_per_run`` objects.
+    Lines from a ``known`` source (``agents.knownsources.KnownSources``) are never shipped;
+    the cursor moves past them (``skipped_known``).
 
     Never raises for S3 failures: the error is recorded as an event, logged and returned
     in the summary, and the cursor stays at the last object that was stored.
@@ -507,6 +509,10 @@ def run_ship(settings: ShipSettings, log_path, state_dir, *, seed: Optional[str]
             batch.end = end
             continue
         if not rec:
+            batch.end = end
+            continue
+        if known and known.holds(rec.get("src_ip")):
+            summary["skipped_known"] = summary.get("skipped_known", 0) + 1
             batch.end = end
             continue
         line = _encode(rec, settings, key)

@@ -819,6 +819,30 @@ async def test_scenario_can_turn_the_page_model_off():
     assert llm.calls == 0 and unknown_events(ctx, "/maintenance")[0]["route"] == "not_found"
 
 
+async def test_a_known_source_never_writes_the_shared_page_cache():
+    from agents import knownsources
+
+    llm = PageLLM(GOOD_PAGE)
+    ctx, servers, port = await start_server(json_llm=llm)
+    try:
+        ctx.known = knownsources.from_entries([("scanner", "127.0.0.1")])
+        for _ in range(2):
+            status, _, _ = await req(port, "GET", "/maintenance")
+            assert status == 404
+        assert llm.calls == 0 and len(http.page_cache(ctx)) == 0
+        ctx.known = None                       # an ordinary visitor next: the model page
+        status, _, body = await req(port, "GET", "/maintenance")
+        assert status == 200 and b"<h1>Maintenance</h1>" in body and llm.calls == 1
+        ctx.known = knownsources.from_entries([("scanner", "127.0.0.1")])
+        status, _, body = await req(port, "GET", "/maintenance")   # a cached page is read
+        assert status == 200 and b"<h1>Maintenance</h1>" in body and llm.calls == 1
+        await settle()
+    finally:
+        await stop(servers)
+    assert [d["rung"] for d in unknown_events(ctx, "/maintenance")] == \
+        ["fallback", "fallback", "llm", "llm"]
+
+
 async def test_page_cache_is_bounded(monkeypatch):
     monkeypatch.setattr(http, "MAX_PAGE_CACHE", 2)
     llm = PageLLM(GOOD_PAGE)

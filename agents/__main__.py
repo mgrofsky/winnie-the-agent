@@ -133,6 +133,7 @@ def _ui(args, cp: ConfigParser, base: Path, *, data_dir: Path, reports: Path, st
         detections: Path, overlay: Path, source_state: Path, log_path: Optional[str]) -> dict:
     """Serve the operator console until interrupted. The token is never read from the
     config file: ``WINNIE_UI_TOKEN`` or a fresh one (``serve`` logs the sign-in link)."""
+    from agents import knownsources
     from agents.budget import BudgetConfig
     from agents.respond import RespondSettings
     from agents.ui.activity import DEFAULT_MAX_ENTRIES, MAX_ENTRIES, MIN_ENTRIES
@@ -255,7 +256,9 @@ def _ui(args, cp: ConfigParser, base: Path, *, data_dir: Path, reports: Path, st
               feed_settings=feed_settings, feed_settings_error=feed_error,
               suricata_show_titles=suricata_titles, suricata_on=suricata_on,
               rules_on=rules_on, shipped_rules=shipped_rules,
-              actor_enabled=actor_enabled(cp))
+              actor_enabled=actor_enabled(cp),
+              # _run has refused a malformed [known_sources] before the console starts.
+              known_sources=knownsources.load(cp)[0])
     try:
         serve(settings, api)
     except (ValueError, OSError) as exc:
@@ -363,7 +366,7 @@ def _behaviours(cp: ConfigParser, log_path: Optional[str], sample: int = 5,
                 rules_path: Optional[str] = None, state: Optional[Path] = None) -> dict:
     """``behaviours``: the configured behaviour rules and indicators evaluated over the log,
     read only (no model, no records, and nothing written to the state directory), with each
-    record's identity counted per class. Reverse DNS stays off unless ``use_rdns`` (its
+    record's identity counted per class; known sources (``[known_sources]``) are left out. Reverse DNS stays off unless ``use_rdns`` (its
     cache is then kept in memory). The report, as JSON, is printed under ``text``. Rules
     inactive until their data file is in place are listed under ``inactive_rules``; they
     are not an error. With ``validate`` and no log, only the rule files are checked: a
@@ -403,7 +406,11 @@ def _behaviours(cp: ConfigParser, log_path: Optional[str], sample: int = 5,
         return {"error": "[behaviours] enabled is off"}
     indicators = rulechoices.apply_indicators(indicators_from_config(cp), choices)
     rdns = rdns_from_config(cp, None, force=True) if use_rdns else None
-    report = behaviour_report(log_path, rules, indicators=indicators, rdns=rdns, sample=sample)
+    from agents import knownsources
+
+    # _run has refused a malformed [known_sources] before this command runs.
+    report = behaviour_report(log_path, rules, indicators=indicators, rdns=rdns, sample=sample,
+                              known=knownsources.load(cp)[0])
     report["rule_errors"] = rules.errors
     report["inactive_rules"] = rules.inactive
     report["indicator_errors"] = indicators.errors if indicators is not None else []
@@ -537,6 +544,45 @@ def _netclass(cp: ConfigParser, validate: bool = False) -> dict:
     return out
 
 
+def _known(cp: ConfigParser, target: Optional[str], address: Optional[str]) -> dict:
+    """``known``: the ``[known_sources]`` entries with their network counts; ``known check
+    <address>``: the entry that holds an address, or that none does. Reads only."""
+    from agents import knownsources
+
+    try:
+        known = knownsources.from_config(cp)
+    except knownsources.ConfigError as exc:
+        return {"error": str(exc)}
+    if target is None:
+        entries = known.summary()
+        lines = [f"{e['name']}: {e['networks']} address(es) or range(s)" for e in entries]
+        return {"entries": entries,
+                "text": "\n".join(lines) if lines else "no known sources ([known_sources] "
+                                                        "is empty or absent)"}
+    if target != "check":
+        return {"error": "known takes no argument, or check <address>"}
+    text = (address or "").strip()
+    if not text or len(text) > knownsources.MAX_ADDRESS_CHARS:
+        return {"error": "known check: give one IPv4 or IPv6 address"}
+    import ipaddress
+
+    try:
+        ipaddress.ip_address(text.split("%", 1)[0])
+    except ValueError:
+        return {"error": "known check: not an IPv4 or IPv6 address"}
+    name = known.entry_for(text)
+    return {"address": text, "entry": name,
+            "text": f"{text}: known source '{name}'" if name
+            else f"{text}: not a known source"}
+
+
+# Commands whose work reads sources: a malformed [known_sources] stops them, as a bad
+# [respond] never_act_on does, rather than judge, act on or share a known source.
+_KNOWN_REQUIRED = ("triage", "respond", "digest", "tune", "detect", "ship", "run-all",
+                   "queue", "approve", "reject", "unblock", "enforce", "ui", "stix",
+                   "behaviours", "bazaar", "rules", "match", "actors")
+
+
 def _match_loop(cp, *, state: Path, reports: Path, data_dir, log_path, source_state,
                 rules_settings, respond_settings, respond_enabled: bool) -> dict:
     """``match --follow``: run the match loop until SIGTERM or SIGINT. See
@@ -643,16 +689,17 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
                                             "enforce", "playbooks", "ui", "stix", "learned",
                                             "analyses", "behaviours", "netclass",
                                             "wordlists", "feeds", "bazaar", "rules",
-                                            "match", "actors"])
+                                            "match", "known", "actors"])
     parser.add_argument("target", nargs="?", help="approval id for approve / reject; address "
                                                   "or network for unblock; address for "
                                                   "enforce; fetch or verify for wordlists; "
                                                   "fetch, status or test for feeds; lookup "
                                                   "or status for bazaar; match or status "
-                                                  "for rules")
+                                                  "for rules; check for known")
     parser.add_argument("item", nargs="?", help="feeds fetch / test: the feed id; bazaar "
                                                 "lookup: one SHA-256; approve / reject: "
-                                                "another approval id")
+                                                "another approval id; known check: an "
+                                                "address")
     parser.add_argument("more", nargs="*", help="approve / reject: more approval ids")
     parser.add_argument("--force", action="store_true",
                         help="feeds fetch: fetch even when a feed is not due; bazaar lookup: "
@@ -736,7 +783,8 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
     filters = [f"--{name} {value}" for name, value in (
         ("playbook", args.playbook), ("action", args.action), ("source", args.source))
         if value is not None and not (name == "source" and args.command == "actors")]
-    stray = ([args.item] if args.item is not None and args.command not in ("feeds", "bazaar")
+    stray = ([args.item] if args.item is not None and args.command not in ("feeds", "bazaar",
+                                                                          "known")
              and not decide else []) + \
         (["--force"] if args.force and args.command not in ("feeds", "bazaar") else []) + \
         (list(args.more) if not decide else []) + (filters if not decide else [])
@@ -757,6 +805,19 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
     if cfg_error:
         results["config_error"] = cfg_error
         log.error("%s; continuing with defaults", cfg_error)
+    if args.command == "known":
+        results["known"] = _known(cp, args.target, args.item)
+        return results
+    from agents import knownsources
+
+    try:
+        known = knownsources.from_config(cp)
+    except knownsources.ConfigError as exc:
+        known = knownsources.NONE
+        if args.command in _KNOWN_REQUIRED:
+            results[args.command] = {"error": str(exc)}
+            log.error("%s", exc)
+            return results
     agents_cfg = cp["agents"] if "agents" in cp else {}
     data_dir = runtime.data_dir(cp, base, args.data_dir)
     reports = Path(args.reports_dir) if args.reports_dir else REPO_ROOT / "reports"
@@ -934,7 +995,8 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
         try:
             res = ship.run_ship(settings, log_path, state,
                                 seed=runtime.sensor_seed(cp, data_dir, create=False),
-                                sensor=ship.sensor_label(cp), dry_run=args.dry_run)
+                                sensor=ship.sensor_label(cp), dry_run=args.dry_run,
+                                known=known)
         except Exception as exc:  # noqa: BLE001 - the export never stops the other stages
             res = {"error": f"{type(exc).__name__}: {str(exc)[:200]}"}
             log.error("ship failed: %s", res["error"])
@@ -956,7 +1018,8 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
                 except ValueError:
                     blocklist_file = None
                 results["tracked_export"] = tracked.run_export(
-                    exp, tracked_target(reports, blocklist_file), state, dry_run=args.dry_run)
+                    exp, tracked_target(reports, blocklist_file), state, dry_run=args.dry_run,
+                    known=known)
         except tracked.ConfigError as exc:
             results["tracked_export"] = {"error": f"[{tracked.SECTION}]: {exc}"}
             log.error("%s", results["tracked_export"]["error"])
@@ -1051,7 +1114,7 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
             path = otx.candidates_path(settings, tracked_target(reports, blocklist_file).parent)
             if args.command == "run-all":
                 out["candidates"] = otx.write_candidates(
-                    settings, load_records(reports), networks, path,
+                    settings, load_records(reports, known), networks, path,
                     uploads_dir=otx.quarantine_dir(cp, base, args.data_dir),
                     cap=otx.max_file_bytes(cp), dry_run=args.dry_run)
                 if "error" in out["candidates"]:
@@ -1089,7 +1152,7 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
                 results["internetdb"] = _internetdb_delivered(settings, networks)
                 return
             results["internetdb"] = internetdb.run_lookup(
-                settings, load_records(reports), networks, state, dry_run=args.dry_run)
+                settings, load_records(reports, known), networks, state, dry_run=args.dry_run)
         except internetdb.ConfigError as exc:
             results["internetdb"] = {"error": f"[{internetdb.SECTION}]: {exc}"}
             log.error("%s", results["internetdb"]["error"])
@@ -1108,7 +1171,8 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
         wanted = dl.wanted_path(settings, tracked_target(reports, _settings().blocklist_file)
                                 .parent)
         if args.command == "run-all":
-            out["wanted"] = dl.write_wanted(settings, load_records(reports), networks, wanted,
+            out["wanted"] = dl.write_wanted(settings, load_records(reports, known), networks,
+                                            wanted,
                                             dry_run=args.dry_run)
         try:
             exchange = dl.ExchangeSettings.from_config(cp)
@@ -1152,7 +1216,7 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
                 log.error("stix: %s", failed["error"])
                 return
             results["stix"] = stix.run_export(
-                settings, load_records(reports), reports, state, networks,
+                settings, load_records(reports, known), reports, state, networks,
                 uploads_dir=otx.quarantine_dir(cp, base, args.data_dir),
                 upload_cap=otx.max_file_bytes(cp),
                 ttl_days=respond_settings.blocklist_ttl_days, dry_run=args.dry_run)
@@ -1448,7 +1512,7 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
                         analyses_store=_analyses_store(cp, state, llm),
                         rdns=rdns_from_config(cp, state), feeds=_feed_matcher(),
                         bazaar=_bazaar_reader(), rule_matches=_rule_reader(),
-                        end_offset=_triage_bound())
+                        end_offset=_triage_bound(), known=known)
 
                 stage("triage", _triage)
         if args.command == "actors" or (args.command == "run-all" and _actors_on(cp)):
@@ -1457,7 +1521,7 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
 
                 settings = actor.ActorSettings.from_config(cp)
                 return actor.run_actors(reports, settings, llm if settings.model else None,
-                                        titles=_titles(), dry_run=args.dry_run)
+                                        titles=_titles(), dry_run=args.dry_run, known=known)
 
             stage("actors", _actors)
         if args.command in ("respond", "run-all") and \
@@ -1472,7 +1536,7 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
                     connectors=None if args.dry_run else _connectors(),
                     scenario_name=scenario.scenario.name if scenario is not None else None,
                     seed=seed, dry_run=args.dry_run, settings=_settings(), sensor=_sensor(),
-                    titles=_titles())
+                    titles=_titles(), known=known)
                 if args.dry_run:
                     print(json.dumps(res, indent=2, default=str))
                 return {"runs": len(res["runs"]), "skipped": len(res["skipped"]),
@@ -1489,7 +1553,7 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
 
             def _digest():
                 text = digest(reports, day=args.day, dry_run=args.dry_run, geo=_geo(),
-                              kinds=_rule_kinds(cp), titles=_titles())
+                              kinds=_rule_kinds(cp), titles=_titles(), known=known)
                 if args.dry_run or args.command == "digest":
                     print(text)
                 return "printed" if args.dry_run else "written"
@@ -1501,7 +1565,7 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
             def _tune():
                 res = tune(overlay, reports, state_dir=state / "tuner", llm=llm, dry_run=args.dry_run,
                            max_changes=max_changes, scenario=scenario, config_path=config_path,
-                           git_commit=args.git_commit)
+                           git_commit=args.git_commit, known=known)
                 if args.dry_run:
                     print(res.diff or "(no changes)")
                 return {"changes": [c.describe() for c in res.changes], "rejected": res.rejected,
@@ -1516,7 +1580,8 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
             stage("detect", lambda: run_detect(
                 reports, detections, llm, dry_run=args.dry_run,
                 expiry_days=agents_cfg.get("blocklist_expiry_days", 14),
-                access_expiry_days=agents_cfg.get("blocklist_access_expiry_days", 30)))
+                access_expiry_days=agents_cfg.get("blocklist_access_expiry_days", 30),
+                known=known))
         if args.command == "run-all":
             _ship_stage(always=False)
             _exchange_stage()
@@ -1566,7 +1631,7 @@ def log_rotation_status(results: dict, *, log_path, state, readers, local=None,
 def main(argv=None) -> int:
     results = run(argv)
     for name in ("learned", "analyses", "behaviours", "wordlists", "feeds", "bazaar", "rules",
-                 "approvals", "actors"):
+                 "approvals", "known", "actors"):
         item = results.get(name)
         if isinstance(item, dict) and "text" in item:
             print(item.pop("text"))

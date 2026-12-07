@@ -134,11 +134,24 @@ def event_log_state(path: Optional[os.PathLike | str]) -> tuple[str, Optional[st
 
 def respond_settings(config: Optional[ConfigParser]):
     """``RespondSettings`` from ``[respond]`` (defaults without the section). Raises
-    ValueError for a bad value."""
+    ValueError for a bad value.
+
+    The one place ``[known_sources]`` joins ``never_act_on``: its networks are added to that
+    list, so every path that keeps ``never_act_on`` out of actions, sharing and lookups
+    keeps known sources out too. A malformed ``[known_sources]`` raises ValueError
+    (``agents.knownsources.ConfigError``), as a bad ``never_act_on`` does."""
+    import dataclasses
+
+    from agents import knownsources
     from agents.respond import RespondSettings
 
-    return RespondSettings.from_config(config["respond"] if config is not None
-                                       and "respond" in config else {})
+    settings = RespondSettings.from_config(config["respond"] if config is not None
+                                           and "respond" in config else {})
+    known = knownsources.from_config(config)
+    if not known:
+        return settings
+    return dataclasses.replace(settings, never_act_on=settings.never_act_on + tuple(
+        str(n) for n in known.networks()))
 
 
 def respond_connectors(config: ConfigParser, state_dir: os.PathLike | str):

@@ -426,11 +426,12 @@ def tune(overlay_path: os.PathLike | str, reports_dir: os.PathLike | str,
          dry_run: bool = False, max_changes: int = DEFAULT_MAX_CHANGES, scenario=None,
          config_path: Optional[os.PathLike | str] = None, git_commit: bool = False,
          proposed: Optional[list] = None, now: Optional[datetime.datetime] = None,
-         lookback_days: int = DEFAULT_LOOKBACK_DAYS) -> TuneResult:
+         lookback_days: int = DEFAULT_LOOKBACK_DAYS, known=None) -> TuneResult:
     """Generate, fence and apply at most ``max_changes`` changes to the overlay.
 
     ``proposed`` replaces candidate generation (tests feed hostile changes through it).
     ``scenario`` (LoadedScenario) supplies existing accounts, users and lures; read-only.
+    Records of a ``known`` source (``agents.knownsources``) are no evidence.
     """
     overlay_path = Path(overlay_path)
     reports_dir = Path(reports_dir)
@@ -470,7 +471,7 @@ def tune(overlay_path: os.PathLike | str, reports_dir: os.PathLike | str,
     allowed = lure_candidates(users)
 
     if proposed is None:
-        records = load_records(reports_dir)
+        records = load_records(reports_dir, known)
         ev = gather_evidence(records, allowed, since)
         proposed = model_rank(llm, candidates(ev, overlay, existing, scen_lures, tuner_state,
                                               since, allowed))

@@ -789,10 +789,13 @@ def _reused(prev: Assessment, evidence: list[Row], against: list[Row], rules: An
 
 def run_actors(reports_dir: os.PathLike | str, settings: ActorSettings,
                llm: Optional[JsonLLM] = None, titles: Optional[ruletitles.TitlePolicy] = None,
-               now: Optional[datetime.datetime] = None, dry_run: bool = False) -> dict:
+               now: Optional[datetime.datetime] = None, dry_run: bool = False,
+               known=None) -> dict:
     """Assess every source of the kept records and write one file per source under
-    ``<reports>/actors``. Files of sources with no kept record, and past ``max_sources``
-    (the sources seen longest ago), are removed. With ``settings.model`` and ``llm``, at
+    ``<reports>/actors``. Records of a known source (``known``, an
+    ``agents.knownsources.KnownSources``) are left out, as ``triage.load_records`` leaves
+    them out. Files of sources with no record left, and past ``max_sources`` (the sources
+    seen longest ago), are removed. With ``settings.model`` and ``llm``, at
     most ``max_calls_per_run`` model calls are made, the sources that went furthest first;
     a stored answer for the same rows is reused without a call. ``LLMUnavailable`` stops
     model work for the run and leaves the rules answer in place."""
@@ -803,7 +806,8 @@ def run_actors(reports_dir: os.PathLike | str, settings: ActorSettings,
     if not settings.enabled:
         out["status"] = "disabled"
         return out
-    records = [ruletitles.hide_record(r, titles) for r in triage.load_records(reports_dir)]
+    records = [ruletitles.hide_record(r, titles)
+               for r in triage.load_records(reports_dir, known=known)]
     groups = by_source(records)
     newest = sorted(groups, key=lambda s: (max((r.last_seen or r.first_seen or "")
                                                 for r in groups[s]), s), reverse=True)

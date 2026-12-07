@@ -146,10 +146,26 @@ def _fail(state_dir: Path, summary: dict, error: str, now: datetime.datetime) ->
     return summary
 
 
+def without_known(body: bytes, known) -> tuple[bytes, int]:
+    """``body`` (a checked tracked export) without the entries whose address overlaps a
+    ``[known_sources]`` network (an entry tracked before the source was named), and how
+    many were left out. Unchanged when none is."""
+    if not known:
+        return body, 0
+    doc = json.loads(body.decode("utf-8"))
+    kept = [e for e in doc["entries"] if known.entry_overlapping(e["address"]) is None]
+    removed = len(doc["entries"]) - len(kept)
+    if not removed:
+        return body, 0
+    doc["entries"] = kept
+    return (json.dumps(doc, indent=2) + "\n").encode("utf-8"), removed
+
+
 def run_export(settings: ExportSettings, default_file, state_dir, *, dry_run: bool = False,
                client_factory=None, transport=None, resolver=None,
-               now: Optional[datetime.datetime] = None) -> dict:
-    """Send the local tracked export if it changed since the last stored copy. Never raises
+               now: Optional[datetime.datetime] = None, known=None) -> dict:
+    """Send the local tracked export if it changed since the last stored copy. Entries of a
+    ``known`` source (``agents.knownsources``) are left out of what is sent. Never raises
     for transport failures."""
     if not settings.enabled:
         return {"status": "disabled"}
@@ -170,9 +186,13 @@ def run_export(settings: ExportSettings, default_file, state_dir, *, dry_run: bo
         return _fail(state_dir, summary, "the tracked export is larger than "
                      f"{MAX_DOCUMENT_BYTES} bytes", now)
     try:
+        check_document(body)
+        body, left_out = without_known(body, known)
         summary["entries"], digest = check_document(body)
     except (ValueError, UnicodeDecodeError, RecursionError):
         return _fail(state_dir, summary, "the local file is not a tracked export", now)
+    if left_out:
+        summary["known_left_out"] = left_out
     summary["bytes"] = len(body)
     last = _read_state(state_dir)
     try:
