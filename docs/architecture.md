@@ -539,8 +539,8 @@ that held its source when it was written:
 The lookup reads the store file only. A feed past its expiry does not match, and no address
 match names a `[respond] never_act_on` network or the sensor's own address (`[listeners]
 ftp_pasv_address`). Feed matches are shown on the record and in the console, and address
-matches also in the digest. In the console each feed is a signal (`feed.<feed id>`) in the
-Records Signals filter, whether it held the source or a captured upload's hash; the record
+matches also in the digest. In the console each feed is an option (`feed.<feed id>`) in the
+Records Feeds filter, whether it held the source or a captured upload's hash; the record
 page's Files table names the hash feeds beside each matched hash. They never feed `judgement`, blocklists, playbooks, OTX, STIX or
 sightings. The keys are written only when there is a match, so other records and file entries
 are stored as before.

@@ -48,6 +48,10 @@ def test_a_feed_match_is_a_signal_counted_in_the_facet_and_filterable(api, tree)
     narrowed = ok(api, "/api/records", judgement="benign", per=200)["facets"]["signals"]
     assert [(f["id"], f["records"]) for f in narrowed if f["type"] == "feed"] == [
         ("feed.example-drop", 1)]
+    # The Feeds filter's own value selects the same records.
+    body = ok(api, "/api/records", feed="feed.example-extra", per=200)
+    assert [i["id"] for i in body["items"]] == [ids["feed_a"]] and body["total"] == 1
+    assert ok(api, "/api/records", indicator="feed.example-extra")["total"] == 0
 
 
 def test_feed_signal_ids_have_the_signal_form_for_every_feed_id():
@@ -152,8 +156,9 @@ def test_a_malwarebazaar_family_is_a_feed_signal_and_listed_on_its_file(api, tre
     facets = ok(api, "/api/records")["facets"]["signals"]
     assert {"id": "malware.examplebot-mirai-like-v2-1", "label": "Examplebot (Mirai-like) v2.1",
             "type": "feed", "records": 1} in facets
-    body = ok(api, "/api/records", signal="malware.examplebot-mirai-like-v2-1", per=200)
-    assert [i["id"] for i in body["items"]] == [ids["file_a"]]
+    for key in ("signal", "feed"):
+        body = ok(api, "/api/records", **{key: "malware.examplebot-mirai-like-v2-1"}, per=200)
+        assert [i["id"] for i in body["items"]] == [ids["file_a"]]
     first, second, gone = ok(api, f"/api/records/{ids['file_a']}")["record"]["files"]
     assert (first["family"], first["first_seen"], first["file_type"]) == (
         "Examplebot (Mirai-like) v2.1", "2026-11-30", "elf")
