@@ -218,6 +218,7 @@ def _ui(args, cp: ConfigParser, base: Path, *, data_dir: Path, reports: Path, st
         rules_on = rulematch.RulesSettings.from_config(cp, state, detections).enabled
     except Exception:  # noqa: BLE001 - an unreadable [rules] counts as rule matching off
         rules_on = False
+    from agents.actor import enabled as actor_enabled
 
     def shipped_rules():
         # The configured shipped rules, listed even when their section is off.
@@ -253,7 +254,8 @@ def _ui(args, cp: ConfigParser, base: Path, *, data_dir: Path, reports: Path, st
               map_home=map_home, map_label=map_label, rule_kinds=_rule_kinds(cp),
               feed_settings=feed_settings, feed_settings_error=feed_error,
               suricata_show_titles=suricata_titles, suricata_on=suricata_on,
-              rules_on=rules_on, shipped_rules=shipped_rules)
+              rules_on=rules_on, shipped_rules=shipped_rules,
+              actor_enabled=actor_enabled(cp))
     try:
         serve(settings, api)
     except (ValueError, OSError) as exc:
