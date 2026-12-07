@@ -450,6 +450,17 @@ snapshot_keep_days = 7
 retention_days = 30
 size_alarm_mb = 500
 
+# Addresses you own that reach the sensor, such as a vulnerability scanner or a monitoring
+# probe. The traps answer and log them as usual, with no model call; triage, rule matching,
+# responses, the tuner, statistics, exports and lookups leave them out, and the console
+# hides them unless its "Known sources" control is on. Each entry is a short name (lowercase
+# letters, digits, - and _) and a comma-separated list of IPv4 or IPv6 addresses and CIDR
+# ranges, at most /8 wide for IPv4 and /16 for IPv6. Every entry is also added to [respond]
+# never_act_on. Check an address with: python -m agents known check <address>
+[known_sources]
+#scanner = 192.0.2.10, 198.51.100.0/28
+#uptime_probe = 2001:db8:10::/64
+
 # Operator console (python -m agents ui): a small web UI on loopback, reached through an SSH
 # or SSM tunnel. The sign-in token comes from WINNIE_UI_TOKEN or is generated at start and
 # logged once as a sign-in link; it is never read from this file.

@@ -232,6 +232,46 @@ Everything runs without any model configured:
   use still mark a session `MALICIOUS`.
 - The tuner ranks candidates by frequency; detect uses its default titles.
 
+## Known sources
+
+A scanner or monitoring probe the operator runs against the sensor is a known source. The
+traps answer it and log its events; triage, responses, the tuner, statistics, exports and
+lookups leave it out, and the console hides it unless asked (see
+[configuration.md](configuration.md#known-sources)).
+
+### Adding a scanner
+
+1. Add an entry to `[known_sources]` in `SSH/config.ini`, with the scanner's addresses or
+   ranges:
+
+       [known_sources]
+       scanner = 192.0.2.10, 198.51.100.0/28
+
+2. Check the entry with the agents' command line. It reads the config and changes nothing.
+   Each command prints a JSON summary, then the line shown here:
+
+       python -m agents known
+       scanner: 2 address(es) or range(s)
+
+       python -m agents known check 198.51.100.5
+       198.51.100.5: known source 'scanner'
+
+       python -m agents known check 203.0.113.9
+       203.0.113.9: not a known source
+
+3. Restart the services so the traps and the console read the new section. The agents read
+   it at the start of each run.
+
+Records written before the entry was added are left out from then on as well. A malformed
+section stops the agent commands with an error that names the entry; fix it and run
+`python -m agents known` again.
+
+### In the console
+
+Records, the overview, Activity and the Map hide known sources by default and leave them
+out of their totals. The "Known sources" checkbox beside the filters shows them, each
+tagged with its entry name. The checkbox appears only when the section has entries.
+
 ## Model server trap
 
 `listeners/llm.py` (protocol `llm`) looks like an unprotected model server: Ollama by
