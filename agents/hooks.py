@@ -458,8 +458,10 @@ def source_entry(ip: str):
     return _source_view.get(ip)
 
 
-def source_mode(key: str) -> str:
-    entry = source_entry(key)
+def source_mode(address: str) -> str:
+    """The budget mode for a session's own address (the budget's ``mode_provider``). The
+    known check runs on that address, so a known /128 is exempt from a mode its /64 holds."""
+    entry = source_entry(address)
     return entry.budget_mode if entry is not None else "normal"
 
 
