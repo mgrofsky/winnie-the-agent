@@ -128,6 +128,8 @@
     feedRemove: "/api/feeds/remove",
     feedTest: "/api/feeds/test",
     settings: "/api/settings",
+    knownSave: "/api/settings/known/save",
+    knownRemove: "/api/settings/known/remove",
   };
 
   const JUDGEMENTS = ["BENIGN", "SUSPICIOUS", "MALICIOUS"];
@@ -434,6 +436,8 @@
       const err = new ApiError(resp.status, message);
       // A refused field, for an inline message: only names from the form's fixed list.
       if (data && FEED_FORM_FIELDS.includes(data.field)) err.field = data.field;
+      // A known sources change that adds addresses, sent before it was confirmed.
+      if (data && data.needs_confirmation === true) err.needsConfirmation = true;
       throw err;
     }
     if (liveRead) {
@@ -454,7 +458,7 @@
   // ---- known sources ----------------------------------------------------------------------
 
   // The one "Known sources" control, drawn beside a screen's filters. It is shown only when
-  // [known_sources] has entries; the console reads that setting and never changes it.
+  // there are known sources ([known_sources] in config.ini or the Settings screen's entries).
   function knownControl() {
     const box = el("input", { attrs: { type: "checkbox", name: "known" } });
     box.checked = state.knownShown;
@@ -472,7 +476,7 @@
     const names = state.knownEntries;
     label.hidden = names.length === 0;
     label.title = names.length
-      ? "Show the addresses [known_sources] names (" + names.join(", ") + "). They are hidden and counted out by default."
+      ? "Show the known sources' addresses (" + names.join(", ") + "). They are hidden and counted out by default."
       : "";
   }
 
@@ -6580,25 +6584,210 @@
 
   function viewSettings(route, main) {
     setTitle("Settings");
-    // One bordered section per part; later parts sit beside Configuration.
+    // One bordered section per part.
     const parts = el("div", { cls: "stack settings-parts" });
+    const known = section("Known sources");
+    const knownList = el("div", "known-list");
+    const knownStatus = el("div", { attrs: { "aria-live": "polite" } });
+    const knownForm = el("div", "known-form-slot");
+    known.body.append(knownList, knownStatus, knownForm);
     const config = section("Configuration");
-    parts.append(config.node);
+    parts.append(known.node, config.node);
     main.append(pageHead("Settings"),
-      intro("How this sensor is set up. Configuration lists config.ini as this console read it when it " +
-        "started; a value is shown only for keys that hold no secret, path or address."),
-      el("p", { cls: "readonly-line", text: "These settings are changed in config.ini, not here. The SSH " +
+      intro("How this sensor is set up. Known sources lists the addresses Winnie leaves out of judging, " +
+        "responding and sharing; entries added here can be edited here. Configuration lists config.ini as " +
+        "this console read it when it started; a value is shown only for keys that hold no secret, path or address."),
+      el("p", { cls: "readonly-line", text: "Configuration is changed in config.ini, not here. The SSH " +
         "trap, the listeners, the match loop and this console read it when they start, so a change to " +
         "their sections needs a restart of that process; the scheduled agents run reads it again at each run." }),
       parts);
+    const ctx = { formDrawn: false };
+    ctx.say = (level, ...kids) => knownStatus.replaceChildren(notice(level, ...kids));
+    ctx.reload = () => fill(knownList, () => apiGet(API.settings),
+      (data) => drawKnownSources(obj(obj(data).known_sources), ctx, knownForm), true);
     return {
       refresh: (kind) => {
-        // The answer is what the console read at start; it changes only with a restart.
-        if (kind === "poll") return Promise.resolve(true);
-        return fill(config.body, () => apiGet(API.settings),
-          (data) => drawConfiguration(obj(obj(data).configuration)), kind !== "initial");
+        // Configuration is what the console read at start and changes only with a restart;
+        // the known sources follow their file, except while an entry is being edited or a
+        // confirmation is open.
+        if (kind === "poll") {
+          if (knownList.querySelector("form") || state.confirm) return Promise.resolve(true);
+          return ctx.reload();
+        }
+        const load = apiGet(API.settings);
+        return Promise.all([
+          fill(knownList, () => load, (data) => drawKnownSources(obj(obj(data).known_sources), ctx, knownForm),
+            kind !== "initial"),
+          fill(config.body, () => load, (data) => drawConfiguration(obj(obj(data).configuration)),
+            kind !== "initial")]).then((done) => done.every(Boolean));
       },
     };
+  }
+
+  // ---- settings: known sources --------------------------------------------------------------
+
+  const KNOWN_CONFIRM_TEXT = "Winnie stops judging, responding to and sharing these addresses. What they " +
+    "send while the entry exists is never triaged, also after the entry is removed.";
+
+  // Splits a form's addresses the way the server does: one per line or comma separated.
+  function knownItems(text) {
+    return str(text).split(/[,\r\n]/).map((s) => s.trim()).filter(Boolean);
+  }
+
+  // The list, each entry with its addresses and ranges; Edit and Remove for the console's own
+  // entries when this console may change them. The Add form is drawn once, beside the list,
+  // so typing survives a refresh.
+  function drawKnownSources(k, ctx, formSlot) {
+    const out = [];
+    const writable = k.writable === true;
+    out.push(el("p", { cls: "muted known-effect", text: k.published === true
+      ? "A change takes effect at once for this console's decisions and views, within a minute for the " +
+        "match loop, and at the next scheduled run for the pipeline. The traps honor it after that run."
+      : "A change takes effect at once for this console's decisions and views, within a minute for the " +
+        "match loop, and at the next scheduled run for the pipeline. No overlay is configured, so the " +
+        "traps honor the entries in config.ini only." }));
+    if (str(k.problem)) {
+      out.push(notice("bad", "The console's known sources file is refused: ",
+        el("span", { cls: "wrap", text: str(k.problem) }),
+        ". Only the entries in config.ini are in force, and the agents refuse to run until it is fixed. " +
+        "Saving an entry here replaces the file."));
+    }
+    const entries = arr(k.entries).map(obj).filter((e) => str(e.name));
+    if (!entries.length) {
+      out.push(el("p", { cls: "muted", text: "No known sources." }));
+    } else {
+      out.push(table([{ label: "Entry" }, { label: "From" }, { label: "Addresses and ranges" }, { label: "" }],
+        entries.map((e) => {
+          const nets = arr(e.networks).map(str);
+          const fromConfig = e.from === "config";
+          const cell = el("div", "known-cell", el("span", { cls: "mono wrap", text: nets.join(", ") }));
+          const actions = !fromConfig && writable ? el("div", "known-actions",
+            button("Edit", () => knownEditForm(e.name, nets, cell, ctx), "btn-small"),
+            button("Remove", (ev) => removeKnown(e.name, nets, ev.currentTarget, ctx), "btn-small")) : null;
+          return { cells: [mono(e.name),
+            el("span", { cls: "tag", text: fromConfig ? "from config.ini" : "console" }),
+            cell, actions] };
+        }), { short: true }));
+    }
+    if (!writable) {
+      out.push(el("p", { cls: "readonly-line", text: state.session.actions === true
+        ? "The known sources file cannot be changed from here (see the console log)."
+        : "This console is read-only ([ui] actions is off): entries are added in config.ini." }));
+    }
+    if (writable && !ctx.formDrawn) {
+      formSlot.replaceChildren(knownAddForm(ctx, k.limits));
+      ctx.formDrawn = true;
+    } else if (!writable) {
+      formSlot.replaceChildren();
+      ctx.formDrawn = false;
+    }
+    return out;
+  }
+
+  function knownHint(limits) {
+    const l = obj(limits);
+    return "One per line or comma separated, up to " + num(l.networks || 256) + ". The widest range is /" +
+      num(l.widest_ipv4 || 16) + " for IPv4 and /" + num(l.widest_ipv6 || 48) +
+      " for IPv6; a wider range goes in [known_sources] in config.ini.";
+  }
+
+  function knownAddForm(ctx, limits) {
+    const name = el("input", { attrs: { type: "text", id: "known-form-name", name: "name", autocomplete: "off",
+      spellcheck: "false", maxlength: "32" } });
+    const nets = el("textarea", { attrs: { id: "known-form-networks", name: "networks", rows: "3",
+      spellcheck: "false", maxlength: "17000" } });
+    const status = el("div", { attrs: { "aria-live": "polite" } });
+    const submit = el("button", { cls: "btn btn-primary", attrs: { type: "submit" }, text: "Add entry" });
+    const form = el("form", { cls: "known-form", attrs: { "aria-label": "Add a known source" } },
+      el("h3", { text: "Add a known source" }),
+      el("div", "field", el("label", { attrs: { for: "known-form-name" }, text: "Name" }), name,
+        el("span", { cls: "faint field-hint", text: "Lower-case letters, digits, - and _; up to 32 characters" })),
+      el("div", "field", el("label", { attrs: { for: "known-form-networks" }, text: "Addresses and ranges" }), nets,
+        el("span", { cls: "faint field-hint", text: knownHint(limits) })),
+      el("div", "confirm-buttons", submit), status);
+    form.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      status.replaceChildren();
+      const items = knownItems(nets.value);
+      const body = { name: name.value.trim(), networks: nets.value, mode: "add", confirmed: true };
+      openConfirm(submit, {
+        title: "Add the known source " + body.name + "?",
+        rows: [["Addresses and ranges", plural(items.length, "item", "items")]],
+        note: KNOWN_CONFIRM_TEXT,
+        confirmLabel: "Add",
+        onConfirm: async () => {
+          try {
+            await apiPost(API.knownSave, body);
+            status.replaceChildren(notice("ok", "Added " + body.name + "."));
+            form.reset();
+            await ctx.reload();
+          } catch (err) {
+            if (err.status === 401) return;
+            status.replaceChildren(notice("bad", "The entry was not added: ", el("span", { cls: "wrap", text: err.message })));
+          }
+        },
+      });
+    });
+    return form;
+  }
+
+  function knownEditForm(entry, nets, cell, ctx) {
+    if (cell.querySelector("form")) return;
+    const area = el("textarea", { attrs: { name: "networks", rows: "3", spellcheck: "false", maxlength: "17000",
+      "aria-label": "Addresses and ranges of " + str(entry) } });
+    area.value = nets.join("\n");
+    const status = el("div", { attrs: { "aria-live": "polite" } });
+    const save = el("button", { cls: "btn btn-small btn-primary", attrs: { type: "submit" }, text: "Save" });
+    const form = el("form", "known-edit", area,
+      el("div", "confirm-buttons", save, button("Cancel", () => form.remove(), "btn-small")), status);
+    const send = async (confirmed) => {
+      try {
+        await apiPost(API.knownSave, { name: entry, networks: area.value, mode: "replace", confirmed: confirmed });
+        ctx.say("ok", "Saved " + entry + ".");
+        await ctx.reload();
+      } catch (err) {
+        if (err.status === 401) return;
+        if (err.needsConfirmation === true && !confirmed) {
+          openConfirm(save, {
+            title: "Widen the known source " + entry + "?",
+            rows: [["Addresses and ranges", plural(knownItems(area.value).length, "item", "items")]],
+            note: KNOWN_CONFIRM_TEXT,
+            confirmLabel: "Save",
+            onConfirm: () => send(true),
+          });
+          return;
+        }
+        status.replaceChildren(notice("bad", "The entry was not saved: ", el("span", { cls: "wrap", text: err.message })));
+      }
+    };
+    form.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      status.replaceChildren();
+      send(false);
+    });
+    cell.append(form);
+    area.focus();
+  }
+
+  function removeKnown(entry, nets, after, ctx) {
+    openConfirm(after, {
+      title: "Remove the known source " + entry + "?",
+      rows: [["Addresses and ranges", plural(nets.length, "item", "items")]],
+      note: "Winnie judges, responds to and shares these addresses again from the next run. What they sent " +
+        "while the entry existed stays untriaged.",
+      confirmLabel: "Remove",
+      danger: true,
+      onConfirm: async () => {
+        try {
+          await apiPost(API.knownRemove, { name: entry });
+          ctx.say("ok", "Removed " + entry + ".");
+        } catch (err) {
+          if (err.status === 401) return;
+          ctx.say("bad", "Removing " + entry + " was refused: ", el("span", { cls: "wrap", text: err.message }));
+        }
+        await ctx.reload();
+      },
+    });
   }
 
   function drawConfiguration(c) {

@@ -2394,6 +2394,56 @@ body.map-display:has(.sidebar) { display: block; }
   overflow-wrap: anywhere;
 }
 
+/* Settings: the Known sources part. */
+.known-effect {
+  margin: 0 0 var(--s3);
+}
+
+.known-list table {
+  table-layout: fixed;
+}
+
+.known-list th:nth-child(1),
+.known-list td:nth-child(1) {
+  width: 18%;
+  overflow-wrap: anywhere;
+}
+
+.known-list th:nth-child(2),
+.known-list td:nth-child(2) {
+  width: 16%;
+}
+
+.known-list th:nth-child(4),
+.known-list td:nth-child(4) {
+  width: 18%;
+}
+
+.known-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+
+.known-edit,
+.known-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  margin-top: var(--s3);
+}
+
+.known-form h3 {
+  margin: 0;
+}
+
+.known-edit textarea,
+.known-form textarea {
+  width: 100%;
+  max-width: 36em;
+  font-family: var(--font-mono);
+}
+
 .feed-samples {
   margin-top: var(--s2);
 }

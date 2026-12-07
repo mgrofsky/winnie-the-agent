@@ -39,7 +39,7 @@ On a remote host, reach it with `ssh -L 8480:127.0.0.1:8480 <host>`. Sign-in, ac
 | `8` | Map | [operations.md](operations.md#map) |
 | `9` | Feeds: threat feeds and rule sources, with the "Show rule titles" switch | [operations.md](operations.md#the-feeds-screen) |
 | `0` | Rules: the shipped rules, a switch for each, "Also covered by", and turning off what a rule source covers | [operations.md](operations.md#rules) |
-| none | Settings: `config.ini` as the console read it | [Settings](#settings) |
+| none | Settings: known sources, and `config.ini` as the console read it | [Settings](#settings) |
 
 A record page shows the **Actor assessment** of the record's source, and the Records screen
 shows each source's label and an **Actor** filter group; see
@@ -51,9 +51,41 @@ and [operations.md](operations.md#rules).
 
 ## Settings
 
-Settings sits in the System group of the navigation. Its Configuration part lists every
-section and key of `config.ini` as the console read it when it started, grouped by section,
-with the documentation page for each section that has one.
+Settings sits in the System group of the navigation. It has two parts: Known sources and
+Configuration.
+
+### Known sources
+
+The Known sources part lists every known source with its name and its addresses and
+ranges. Entries from `[known_sources]` are marked "from config.ini" and are changed only
+there. Entries added here are stored in `known_sources.toml` in the state folder (see
+[configuration.md](configuration.md#console-entries)) and have Edit and Remove.
+
+- **Add.** A name and the addresses and ranges, one per line or comma separated, `/16` or
+  narrower for IPv4 and `/48` or narrower for IPv6. A wider range goes in `config.ini`.
+- **Confirmation.** Adding an entry, or an edit that covers an address the entry did not,
+  asks first: Winnie stops judging, responding to and sharing these addresses, and what
+  they send while the entry exists is never triaged, also after the entry is removed.
+  Removing an entry asks too.
+- **When it takes effect.** The part says it: at once for the console's decisions and
+  views, within a minute for the match loop, at the next scheduled run for the pipeline,
+  and after that run for the traps. Without a configured overlay the traps honor the
+  `config.ini` entries only, and the part says so.
+- **A refused file.** A file the console cannot use is named with its reason; the
+  `config.ini` entries stay in force, and saving an entry replaces the file.
+
+`POST /api/settings/known/save` adds an entry (`mode` `add`) or replaces one (`replace`),
+with the fields `name`, `networks` (text), `mode` and `confirmed`; a change that adds
+addresses without `confirmed: true` is answered 409 with `needs_confirmation`.
+`POST /api/settings/known/remove` takes `name`. Both need actions on, as every console
+write does, and write an audit record to `reports/response/` (`*-known-*.json`: who, when,
+the action, the entry name, and the addresses and ranges before and after) before the file.
+
+### Configuration
+
+The Configuration part lists every section and key of `config.ini` as the console read it
+when it started, grouped by section, with the documentation page for each section that has
+one.
 
 - A value is shown for keys that hold no secret, path or address, such as ports, limits and
   switches. Every other key shows "set" or "not set". What is never shown is in
@@ -65,10 +97,11 @@ with the documentation page for each section that has one.
 - A file that cannot be read, or a section the console could not use, is named with the
   reason; the console then runs on the defaults for it.
 
-Settings are changed in `config.ini`. The SSH trap, the listeners, the match loop and the
-console read it when they start, so a change to their sections takes effect after a restart
-of that process. The scheduled agents run reads it again at each run. GET `/api/settings`
-serves the part to a signed-in session; the console has no route that writes `config.ini`.
+Configuration is changed in `config.ini`. The SSH trap, the listeners, the match loop and
+the console read it when they start, so a change to their sections takes effect after a
+restart of that process. The scheduled agents run reads it again at each run. GET
+`/api/settings` serves both parts to a signed-in session; the console has no route that
+writes `config.ini`.
 
 ## Feeds: adding a feed
 

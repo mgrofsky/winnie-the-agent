@@ -266,14 +266,34 @@ Records written before the entry was added are left out from then on as well. A 
 section stops the agent commands with an error that names the entry; fix it and run
 `python -m agents known` again.
 
+### Adding a scanner from the console
+
+With actions on (`[ui] actions = true` or `--actions`), the Settings screen's Known sources
+part adds an entry without a restart:
+
+1. Open Settings, type a name and the scanner's addresses or ranges (one per line or comma
+   separated; `/16` or narrower for IPv4, `/48` for IPv6), and choose Add entry.
+2. Read the confirmation and choose Add. The entry is stored in `known_sources.toml` in the
+   state folder, and an audit record is written to `reports/response/` first.
+3. Check it: `python -m agents known check <address>` names the entry.
+
+The console's decisions and views follow at once, the match loop within a minute, and the
+pipeline at its next run, which also publishes the entry to the traps (see
+[configuration.md](configuration.md#console-entries)). Edit widens or narrows an entry; a
+change that adds addresses asks for the same confirmation. Remove takes the entry out.
+Entries from `config.ini` are listed and changed only there.
+
 ### After adding an entry
 
 - A block placed on the source before the entry stays in place. Lift it with
-  `python -m agents unblock <address-or-network>`.
-- Approvals queued for the source before the entry are refused when decided. Close them
-  with `python -m agents reject --all --source <address> --by <name>`.
+  `python -m agents unblock <address-or-network>` or the Blocklist screen.
+- Approvals queued for the source before the entry are refused when decided, in the
+  console as on the command line, from the moment the entry is saved. Close them with
+  `python -m agents reject --all --source <address> --by <name>`.
 - A tarpit, shallow or deepen mode set for the source earlier no longer applies.
 - The tracked export leaves the source's entries out.
+- What the source sent while the entry existed is never triaged, also after the entry is
+  removed.
 
 ### In the console
 
@@ -281,7 +301,7 @@ Records, the overview, Activity, the Map, the approval queue and its count, the 
 the Decoy screen's sources and the honeytoken hit counts hide known sources by default and
 leave them out of their totals. The "Known sources" checkbox on each of these screens shows
 them, each tagged with its entry name; tick it to find an approval or a block made before
-the entry. The checkbox appears only when the section has entries.
+the entry. The checkbox appears only when there are known sources.
 
 ## Model server trap
 

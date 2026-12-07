@@ -219,8 +219,23 @@ answers with indices only. A session's login name also appears in its triage tra
   packets that appear to come from a known address; those packets are logged and otherwise
   ignored, like the scanner's own. A record counts as known when any of its addresses is
   known, and no action targets an IPv6 /64 that holds a known address, so one known /128
-  shelters its whole /64. The console reads the section and offers no way to change it;
-  only the config file does.
+  shelters its whole /64. The console lists the section and never changes it; it keeps
+  entries of its own (below).
+- **Known sources from the console.** The Settings screen exempts addresses from judging,
+  responding and sharing as `[known_sources]` does, through the same single union every
+  stage reads. Only a signed-in session of a console with actions on can add, edit or
+  remove an entry, through the same Origin, session and CSRF checks as every console write;
+  a read-only console refuses. Its widest range is narrower than the section's (`/16` for
+  IPv4, `/48` for IPv6, checked after an IPv4-mapped range is unmapped), so one entry cannot
+  exempt a large network; a wider range takes an edit of `config.ini`. A change that adds
+  addresses is applied only after the operator confirms it. Each change writes an audit
+  record to `reports/response/` first (who, when, the action, the entry name, and the
+  addresses and ranges before and after); a record that cannot be written stops the change.
+  Nothing sends `reports/response/` off the sensor. The console cannot change or remove a
+  `config.ini` entry, reuse its name, or change any other setting. The file is read and
+  written without following a link, atomically and owner-only; a malformed file stops the
+  agents with an error that names the file and no value, and makes no ordinary source
+  known.
 - **Output used elsewhere.** Addresses reach enforcement only through an approved enforce
   action. Everything the sensor writes (blocklist candidates, the approved blocklist, Sigma
   drafts, exported events) is evidence from a host that talks to attackers, and a system
@@ -827,7 +842,10 @@ proxy needs only the token.
 The Settings screen's Configuration part (`GET /api/settings`, `agents/ui/settingsscreen.py`)
 lists `config.ini` as the console read it at start. It is built once, from the console's own
 parsed copy, and served through the same GET checks and sanitising boundary as every other
-answer. It reads no environment variable and has no write route.
+answer. It reads no environment variable and has no write route. The Known sources part
+beside it lists every known source with its addresses and ranges and writes only the
+console's own entries (see [Response and outbound rules](#response-and-outbound-rules)
+above).
 
 - **Values from an allowlist.** A value is shown only for a (section, key) pair on a fixed
   list in the code: ports, limits, switches, model names and similar. Every other key, and

@@ -173,8 +173,13 @@ def _ui(args, cp: ConfigParser, base: Path, *, data_dir: Path, reports: Path, st
     # message that names no configured value.
     problems: dict[str, str] = {}
     defaults_used = "a value is not valid, so it uses the defaults (see the console log)"
+    # The known sources the console hides and refuses to act on: [known_sources] and the
+    # console's own file, re-read when the file changes. A malformed file leaves the
+    # config.ini entries in force; the Settings screen shows the problem.
+    known = knownsources.for_console(cp, state)
     try:
-        respond_settings = runtime.respond_settings(cp)
+        respond_settings = RespondSettings.from_config(cp["respond"] if "respond" in cp
+                                                       else {})
     except ValueError as exc:
         log.warning("%s; the console uses the [respond] defaults", str(exc)[:200])
         respond_settings = RespondSettings()
@@ -263,7 +268,8 @@ def _ui(args, cp: ConfigParser, base: Path, *, data_dir: Path, reports: Path, st
               # Decisions use what approve / reject / unblock use, re-read per decision so
               # a bad [respond] refuses them rather than acting on the defaults above.
               operator=operator,
-              respond_settings=lambda: runtime.respond_settings(cp),
+              # The known sources too: the union as it is on disk at each decision.
+              respond_settings=lambda: runtime.respond_settings(cp, state),
               connectors=lambda: runtime.respond_connectors(cp, state),
               sensor=sensor_label(cp), sightings=sightings, geo=geo,
               shodan=internetdb_reader(cp, state), indicators=indicators_from_config(cp),
@@ -273,7 +279,9 @@ def _ui(args, cp: ConfigParser, base: Path, *, data_dir: Path, reports: Path, st
               rules_on=rules_on, shipped_rules=shipped_rules,
               actor_enabled=actor_enabled(cp),
               # _run has refused a malformed [known_sources] before the console starts.
-              known_sources=knownsources.load(cp)[0],
+              known_sources=known,
+              known_published=knownsources.published_path(cp, base, args.overlay)
+              is not None,
               actions=settings.actions, configuration=configuration)
     try:
         serve(settings, api)
@@ -424,9 +432,9 @@ def _behaviours(cp: ConfigParser, log_path: Optional[str], sample: int = 5,
     rdns = rdns_from_config(cp, None, force=True) if use_rdns else None
     from agents import knownsources
 
-    # _run has refused a malformed [known_sources] before this command runs.
+    # _run has refused malformed known sources before this command runs.
     report = behaviour_report(log_path, rules, indicators=indicators, rdns=rdns, sample=sample,
-                              known=knownsources.load(cp)[0])
+                              known=knownsources.union(cp, state))
     report["rule_errors"] = rules.errors
     report["inactive_rules"] = rules.inactive
     report["indicator_errors"] = indicators.errors if indicators is not None else []
@@ -560,13 +568,15 @@ def _netclass(cp: ConfigParser, validate: bool = False) -> dict:
     return out
 
 
-def _known(cp: ConfigParser, target: Optional[str], address: Optional[str]) -> dict:
-    """``known``: the ``[known_sources]`` entries with their network counts; ``known check
-    <address>``: the entry that holds an address, or that none does. Reads only."""
+def _known(cp: ConfigParser, state: Path, target: Optional[str],
+           address: Optional[str]) -> dict:
+    """``known``: the known sources (``[known_sources]`` and the console's entries) with
+    their network counts; ``known check <address>``: the entry that holds an address, or
+    that none does. Reads only."""
     from agents import knownsources
 
     try:
-        known = knownsources.from_config(cp)
+        known = knownsources.union(cp, state)
     except knownsources.ConfigError as exc:
         return {"error": str(exc)}
     if target is None:
@@ -574,7 +584,7 @@ def _known(cp: ConfigParser, target: Optional[str], address: Optional[str]) -> d
         lines = [f"{e['name']}: {e['networks']} address(es) or range(s)" for e in entries]
         return {"entries": entries,
                 "text": "\n".join(lines) if lines else "no known sources ([known_sources] "
-                                                        "is empty or absent)"}
+                                                        "and the console list are empty)"}
     if target != "check":
         return {"error": "known takes no argument, or check <address>"}
     text = (address or "").strip()
@@ -597,6 +607,10 @@ def _known(cp: ConfigParser, target: Optional[str], address: Optional[str]) -> d
 _KNOWN_REQUIRED = ("triage", "respond", "digest", "tune", "detect", "ship", "run-all",
                    "queue", "approve", "reject", "unblock", "enforce", "ui", "stix",
                    "behaviours", "bazaar", "rules", "match", "actors")
+# Pipeline commands: each publishes the console's known sources for the traps
+# (``knownsources.publish_console``) once it has read them.
+_PUBLISHES_KNOWN = ("run-all", "triage", "respond", "digest", "tune", "detect", "ship",
+                    "stix", "rules", "actors")
 
 
 def _match_loop(cp, *, state: Path, reports: Path, data_dir, log_path, source_state,
@@ -626,10 +640,14 @@ def _match_loop(cp, *, state: Path, reports: Path, data_dir, log_path, source_st
         log.warning("match loop: no sensor seed (%s); plant_token steps wait for the hourly "
                     "run", type(exc).__name__)
         seed = None
+    from agents import knownsources
+
     loop = matchloop.MatchLoop(settings, loop_settings, state, log_path,
                                source_state_file=source_state_path(source_state),
                                reports_dir=reports, respond_settings=rs,
-                               respond_enabled=respond_enabled, seed=seed)
+                               respond_enabled=respond_enabled, seed=seed,
+                               known_now=lambda: (knownsources.union(cp, state),
+                                                  respond_settings()))
     log.info("match loop started: every %g s at most, idle up to %g s",
              loop_settings.follow_interval_s, loop_settings.follow_max_idle_s)
     try:
@@ -821,25 +839,36 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
     if cfg_error:
         results["config_error"] = cfg_error
         log.error("%s; continuing with defaults", cfg_error)
-    if args.command == "known":
-        results["known"] = _known(cp, args.target, args.item)
-        return results
-    from agents import knownsources
-
-    try:
-        known = knownsources.from_config(cp)
-    except knownsources.ConfigError as exc:
-        known = knownsources.NONE
-        if args.command in _KNOWN_REQUIRED:
-            results[args.command] = {"error": str(exc)}
-            log.error("%s", exc)
-            return results
     agents_cfg = cp["agents"] if "agents" in cp else {}
     data_dir = runtime.data_dir(cp, base, args.data_dir)
     reports = Path(args.reports_dir) if args.reports_dir else REPO_ROOT / "reports"
     state = Path(args.state_dir) if args.state_dir else reports / "state"
     detections = Path(args.detections_dir) if args.detections_dir else REPO_ROOT / "detections"
     overlay = runtime.overlay_path(cp, base, args.overlay)
+    if args.command == "known":
+        results["known"] = _known(cp, state, args.target, args.item)
+        return results
+    from agents import knownsources
+
+    # Every known source, [known_sources] and the console's entries, read fresh by each
+    # run. A malformed section stops every command that reads sources; a malformed
+    # console file stops them too, except the console, which shows the problem and can
+    # replace the file.
+    try:
+        known = knownsources.union(cp, state)
+    except knownsources.ConfigError as exc:
+        known = knownsources.NONE
+        section_bad = knownsources.parts(cp, state).config_error is not None
+        if args.command in _KNOWN_REQUIRED and (section_bad or args.command != "ui"):
+            results[args.command] = {"error": str(exc)}
+            log.error("%s", exc)
+            return results
+    if args.command in _PUBLISHES_KNOWN and not args.dry_run:
+        published = knownsources.publish_console(cp, state, base, args.overlay)
+        if published is not None:
+            results["known_sources_published"] = published
+        if published is not None and "error" in published:
+            log.error("known sources not published for the traps: %s", published["error"])
     config_path = Path(args.config) if args.config else REPO_ROOT / "SSH" / "config.ini"
     log_path = args.log or (str(_resolve(base, cp["honeypot"].get("log_file", "ssh_log.log")))
                             if "honeypot" in cp else None)
@@ -861,7 +890,7 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
             local=local_readers(export_on), config_error=cfg_error)
 
     def _settings():
-        return runtime.respond_settings(cp)
+        return runtime.respond_settings(cp, state)
 
     def _connectors():
         return runtime.respond_connectors(cp, state)

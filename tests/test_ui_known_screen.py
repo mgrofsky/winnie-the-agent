@@ -1,0 +1,383 @@
+"""The Settings screen's Known sources part: the list, adding, editing and removing the
+console's own entries (``<state>/known_sources.toml``), the audit record of each change,
+the refusals, and the console's own views and decisions following a change at once."""
+
+from __future__ import annotations
+
+import datetime
+import json
+import os
+import stat
+import threading
+from configparser import ConfigParser
+
+import pytest
+from test_ui_api_feeds_screen import OPERATOR, serve, snapshot  # noqa: F401
+from ui_fixture import FakeGeo, build_tree, map_lines
+
+from agents import knownsources, runtime
+from agents.ui import knownscreen
+from agents.ui.api import Api
+
+NOW = datetime.datetime(2026, 11, 20, 12, 0, tzinfo=datetime.timezone.utc)
+KNOWN_IP = "198.51.100.7"          # session A's source in the fixture tree
+CONFIG = knownsources.from_entries([("lab", "192.0.2.0/28")])
+
+
+@pytest.fixture
+def tree(tmp_path):
+    return build_tree(tmp_path / "tree")
+
+
+def make_api(tree, known=CONFIG, **kw):
+    kw.setdefault("cache_seconds", 0)
+    kw.setdefault("actions", True)
+    return Api(tree.api_paths(), operator=OPERATOR, now=lambda: NOW, known_sources=known, **kw)
+
+
+def settings(api) -> dict:
+    status, body = api.get("/api/settings", {})
+    assert status == 200, body
+    return body["known_sources"]
+
+
+def console_file(tree):
+    return knownsources.console_path(tree.state)
+
+
+def audit(tree) -> list[dict]:
+    paths = sorted((tree.reports / "response").glob("*-known-*.json"),
+                   key=lambda p: p.stat().st_mtime_ns)
+    return [json.loads(p.read_text()) for p in paths]
+
+
+def save(api, name="scanner", networks="198.51.100.7\n203.0.113.0/24", mode="add",
+         confirmed=True, **extra):
+    return api.post("/api/settings/known/save", {"name": name, "networks": networks, "mode": mode,
+                                                 "confirmed": confirmed, **extra})
+
+
+# ---- the list ------------------------------------------------------------------------------
+
+def test_the_list_shows_both_lists_and_what_takes_effect_when(tree):
+    knownsources.write_console(tree.state, (knownsources.console_entry(
+        "scanner", ["198.51.100.7", "2001:db8:5::/48"]),))
+    body = settings(make_api(tree, known_published=True))
+    assert body["entries"] == [
+        {"name": "lab", "networks": ["192.0.2.0/28"], "from": "config"},
+        {"name": "scanner", "networks": ["198.51.100.7/32", "2001:db8:5::/48"],
+         "from": "console"}]
+    assert body["problem"] is None and body["writable"] is True and body["published"] is True
+    assert body["limits"] == {"entries": 64, "networks": 256, "widest_ipv4": 16,
+                              "widest_ipv6": 48}
+    assert settings(make_api(tree))["published"] is False
+    assert settings(make_api(tree, actions=False))["writable"] is False
+
+
+def test_with_no_file_the_list_holds_config_entries_and_nothing_is_written(tree):
+    before = snapshot(tree.root)
+    body = settings(make_api(tree))
+    assert [e["from"] for e in body["entries"]] == ["config"]
+    assert snapshot(tree.root) == before
+
+
+# ---- adding, editing, removing -------------------------------------------------------------
+
+def test_an_add_writes_the_file_and_an_audit_record_first(tree):
+    api = make_api(tree)
+    status, body = save(api)
+    assert (status, body) == (200, {"ok": True, "name": "scanner",
+                                    "networks": ["198.51.100.7/32", "203.0.113.0/24"],
+                                    "changed": True})
+    path = console_file(tree)
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert knownsources.read_console(tree.state)[0][0] == "scanner"
+    (record,) = audit(tree)
+    assert record["timestamp"] == NOW.isoformat(timespec="seconds")
+    assert record["known_source"] == {"action": "add", "name": "scanner", "before": None,
+                                      "after": ["198.51.100.7/32", "203.0.113.0/24"],
+                                      "by": "ui:" + OPERATOR}
+    assert settings(api)["entries"][-1]["name"] == "scanner"
+    assert save(api)[0] == 409                                  # exists: edit it instead
+    assert len(audit(tree)) == 1
+
+
+def test_an_add_or_widening_waits_for_the_confirmation(tree):
+    api = make_api(tree)
+    status, body = save(api, confirmed=False)
+    assert status == 409 and body["needs_confirmation"] is True
+    assert "never triaged" in body["error"] and "after the entry is removed" in body["error"]
+    assert not console_file(tree).exists() and audit(tree) == []
+    assert save(api)[0] == 200
+    # Narrowing needs no confirmation; widening does.
+    assert save(api, networks="198.51.100.7", mode="replace", confirmed=False)[0] == 200
+    status, body = save(api, networks="198.51.100.0/24", mode="replace", confirmed=False)
+    assert status == 409 and body["needs_confirmation"] is True
+    assert save(api, networks="198.51.100.0/24", mode="replace")[0] == 200
+    assert [(a["known_source"]["action"], a["known_source"]["before"],
+             a["known_source"]["after"]) for a in audit(tree)] == [
+        ("add", None, ["198.51.100.7/32", "203.0.113.0/24"]),
+        ("replace", ["198.51.100.7/32", "203.0.113.0/24"], ["198.51.100.7/32"]),
+        ("replace", ["198.51.100.7/32"], ["198.51.100.0/24"])]
+    # The same list again changes nothing.
+    assert save(api, networks="198.51.100.0/24", mode="replace")[1]["changed"] is False
+    assert len(audit(tree)) == 3
+
+
+def test_a_removal_is_audited_and_leaves_the_others(tree):
+    api = make_api(tree)
+    save(api)
+    save(api, name="monitor", networks="2001:db8:7::/48")
+    assert api.post("/api/settings/known/remove", {"name": "scanner"}) == (
+        200, {"ok": True, "name": "scanner", "removed": True})
+    assert [n for n, _ in knownsources.read_console(tree.state)] == ["monitor"]
+    assert audit(tree)[-1]["known_source"] == {
+        "action": "remove", "name": "scanner",
+        "before": ["198.51.100.7/32", "203.0.113.0/24"], "after": None, "by": "ui:" + OPERATOR}
+    assert api.post("/api/settings/known/remove", {"name": "scanner"})[0] == 404
+    assert api.post("/api/settings/known/remove", {"name": "monitor"})[0] == 200
+    assert knownsources.read_console(tree.state) == ()
+
+
+def test_config_entries_are_never_changed_here(tree):
+    api = make_api(tree)
+    for status, body in (save(api, name="lab", networks="192.0.2.0/28"),
+                         save(api, name="lab", networks="192.0.2.0/28", mode="replace"),
+                         api.post("/api/settings/known/remove", {"name": "lab"})):
+        assert status == 409 and "config.ini" in body["error"]
+    assert not console_file(tree).exists() and audit(tree) == []
+
+
+@pytest.mark.parametrize("payload,field", [
+    ({"name": "Bad Name", "networks": "198.51.100.7"}, "name"),
+    ({"name": "x" * 33, "networks": "198.51.100.7"}, "name"),
+    ({"name": "scanner", "networks": "not-an-address"}, "networks"),
+    ({"name": "scanner", "networks": "198.51.100.7/24"}, "networks"),        # host bits
+    ({"name": "scanner", "networks": "10.0.0.0/15"}, "networks"),            # too wide here
+    ({"name": "scanner", "networks": "2001:db8::/47"}, "networks"),
+    ({"name": "scanner", "networks": "::ffff:10.0.0.0/104"}, "networks"),    # an IPv4 /8
+    ({"name": "scanner", "networks": "\n".join(f"203.0.113.{i}" for i in range(256))
+      + "\n198.51.100.1"}, "networks"),                                     # 257 items
+    ({"name": "scanner", "networks": ""}, "networks"),
+    ({"name": "scanner", "networks": ["198.51.100.7"]}, "networks"),
+    ({"name": "scanner", "networks": "198.51.100.7", "extra": 1}, None),
+    ({"name": "scanner", "networks": "198.51.100.7", "mode": "upsert"}, "mode"),
+    ({"name": "scanner", "networks": "198.51.100.7", "confirmed": "yes"}, "confirmed"),
+])
+def test_each_refusal_writes_nothing(tree, payload, field):
+    api = make_api(tree)
+    status, body = api.post("/api/settings/known/save", {"confirmed": True, **payload})
+    assert status == 400, body
+    assert body.get("field") == field
+    for value in ("not-an-address", "10.0.0.0", "2001:db8::", "::ffff:"):
+        assert value not in body["error"]
+    assert not console_file(tree).exists() and audit(tree) == []
+
+
+def test_a_too_wide_range_says_to_use_config_ini(tree):
+    status, body = save(make_api(tree), networks="10.0.0.0/15")
+    assert status == 400 and "/16" in body["error"] and "config.ini" in body["error"]
+
+
+def test_entries_are_counted_with_config_ini(tree, monkeypatch):
+    monkeypatch.setattr(knownsources, "MAX_ENTRIES", 3)
+    api = make_api(tree)
+    assert save(api, name="one", networks="203.0.113.1")[0] == 200
+    assert save(api, name="two", networks="203.0.113.2")[0] == 200
+    status, body = save(api, name="three", networks="203.0.113.3")
+    assert status == 400 and "more than 3 entries" in body["error"]
+    assert len(audit(tree)) == 2
+
+
+def test_replacing_a_missing_entry_is_not_found(tree):
+    assert save(make_api(tree), mode="replace")[0] == 404
+    assert not console_file(tree).exists()
+
+
+# ---- the file on disk ----------------------------------------------------------------------
+
+def test_a_refused_file_is_shown_and_a_save_replaces_it(tree):
+    console_file(tree).parent.mkdir(parents=True, exist_ok=True)
+    console_file(tree).write_text('[known_sources]\nscanner = ["10.0.0.0/4"]\n')
+    api = make_api(tree)
+    body = settings(api)
+    assert body["problem"] and knownsources.CONSOLE_FILE in body["problem"]
+    assert "10.0.0.0" not in body["problem"]
+    assert [e["from"] for e in body["entries"]] == ["config"] and body["writable"] is True
+    # The console's views use config.ini's entries; its decisions refuse.
+    assert not api.known_sources.holds("10.1.2.3")
+    with pytest.raises(ValueError):
+        runtime.respond_settings(ConfigParser(), tree.state)
+    assert save(api, networks="198.51.100.7")[0] == 200
+    assert settings(api)["problem"] is None
+    (record,) = audit(tree)
+    assert record["known_source"]["before"] is None
+    assert knownsources.CONSOLE_FILE in record["known_source"]["replaced_unreadable_file"]
+
+
+def test_a_link_in_place_of_the_file_or_its_lock_is_refused(tree, tmp_path):
+    other = tmp_path / "elsewhere.toml"
+    other.write_text("[known_sources]\n")
+    console_file(tree).parent.mkdir(parents=True, exist_ok=True)
+    console_file(tree).symlink_to(other)
+    api = make_api(tree)
+    body = settings(api)
+    assert body["writable"] is False and body["problem"]
+    assert save(api)[0] == 409
+    assert api.post("/api/settings/known/remove", {"name": "scanner"})[0] in (404, 409)
+    assert other.read_text() == "[known_sources]\n" and audit(tree) == []
+    console_file(tree).unlink()
+    lock = console_file(tree).with_name(knownsources.CONSOLE_FILE + ".lock")
+    lock.unlink(missing_ok=True)
+    lock.symlink_to(tmp_path / "lock-elsewhere")
+    assert save(api)[0] == 409
+    assert not console_file(tree).exists() and not (tmp_path / "lock-elsewhere").exists()
+    assert audit(tree) == []
+
+
+def test_two_consoles_writing_at_once_lose_no_entry(tree):
+    apis = [make_api(tree), make_api(tree)]
+    errors = []
+
+    def add(i):
+        status, body = save(apis[i % 2], name=f"e{i}", networks=f"203.0.113.{i}")
+        if status != 200:
+            errors.append(body)
+
+    threads = [threading.Thread(target=add, args=(i,)) for i in range(20)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []
+    assert sorted(n for n, _ in knownsources.read_console(tree.state)) == sorted(
+        f"e{i}" for i in range(20))
+    assert len(audit(tree)) == 20
+
+
+def test_a_name_config_ini_takes_later_is_a_problem_until_one_is_removed(tree):
+    api = make_api(tree, known=knownsources.NONE)
+    save(api, name="lab", networks="203.0.113.5")
+    later = make_api(tree)                          # config.ini now has "lab" too
+    body = settings(later)
+    assert "config.ini" in body["problem"]
+    cp = ConfigParser()
+    cp.read_string("[known_sources]\nlab = 192.0.2.0/28\n")
+    with pytest.raises(knownsources.ConfigError):
+        knownsources.union(cp, tree.state)
+    # The console entry of that name cannot be removed here (the name is config.ini's);
+    # it is removed by hand or from config.ini.
+    assert later.post("/api/settings/known/remove", {"name": "lab"})[0] == 409
+
+
+# ---- the console follows a change ------------------------------------------------------------
+
+def _with_lines(tree):
+    with open(tree.log, "a", encoding="utf-8") as f:
+        for line in map_lines(tree.now - datetime.timedelta(seconds=40), 40,
+                              sources=[KNOWN_IP, "203.0.113.10", "203.0.113.11"]):
+            f.write(json.dumps(line) + "\n")
+
+
+def _srcs(items, key="src_ip"):
+    return {i.get(key) for i in items}
+
+
+def test_the_console_hides_a_source_at_once_after_a_save(tree):
+    _with_lines(tree)
+    api = Api(tree.api_paths(), cache_seconds=3600, now=lambda: tree.now, geo=FakeGeo(),
+              operator=OPERATOR, actions=True)
+    records = api.get("/api/records", {"per": "200"})[1]
+    assert KNOWN_IP in _srcs(records["items"]) and "known_sources" not in records
+    activity = api.get("/api/activity", {"window": "7d"})[1]
+    assert KNOWN_IP in _srcs(activity["items"], "src")
+    overview = api.get("/api/overview", {})[1]
+    assert save(api, networks=KNOWN_IP)[0] == 200
+    records = api.get("/api/records", {"per": "200"})[1]
+    assert KNOWN_IP not in _srcs(records["items"])
+    assert records["known_sources"] == {"entries": ["scanner"], "shown": False}
+    assert KNOWN_IP not in _srcs(api.get("/api/activity", {"window": "7d"})[1]["items"], "src")
+    after = api.get("/api/overview", {})[1]
+    assert after["totals"]["records"] < overview["totals"]["records"]
+    shown = api.get("/api/records", {"per": "200", "known": "1"})[1]
+    assert any(i.get("known_source") == "scanner" for i in shown["items"])
+    # Removed again, the source is back.
+    assert api.post("/api/settings/known/remove", {"name": "scanner"})[0] == 200
+    assert KNOWN_IP in _srcs(api.get("/api/records", {"per": "200"})[1]["items"])
+
+
+def test_the_console_follows_a_file_changed_elsewhere(tree):
+    api = Api(tree.api_paths(), cache_seconds=3600, now=lambda: tree.now)
+    assert KNOWN_IP in _srcs(api.get("/api/records", {"per": "200"})[1]["items"])
+    knownsources.write_console(tree.state, (knownsources.console_entry("scanner", [KNOWN_IP]),))
+    assert KNOWN_IP not in _srcs(api.get("/api/records", {"per": "200"})[1]["items"])
+    os.unlink(console_file(tree))
+    assert KNOWN_IP in _srcs(api.get("/api/records", {"per": "200"})[1]["items"])
+
+
+def test_a_queued_item_is_refused_once_its_source_is_added_with_no_restart(tree):
+    cp = ConfigParser()
+    api = make_api(tree, known=knownsources.NONE,
+                   respond_settings=lambda: runtime.respond_settings(cp, tree.state))
+    aid = tree.ids["pending"]
+    item = {i["approval"]["id"]: i for i in api.get(
+        "/api/queue", {"all": "1", "per": "200"})[1]["items"]}[aid]
+    subject = item["approval"]["subject"]
+    assert save(api, name="owned", networks=subject)[0] == 200
+    # Hidden now, as a known source's item; shown on request, and refused when approved.
+    assert aid not in json.dumps(api.get("/api/queue", {"all": "1", "per": "200"})[1])
+    item = {i["approval"]["id"]: i for i in api.get(
+        "/api/queue", {"all": "1", "per": "200", "known": "1"})[1]["items"]}[aid]
+    assert item["known_source"] == "owned"
+    status, body = api.post(f"/api/queue/{aid}/approve", {"view_hash": item["view_hash"]})
+    assert status == 200 and body["approval"]["result"]["ok"] is False
+    assert body["approval"]["result"]["status"].startswith("refused: ")
+    blocklist = tree.reports / "blocklist" / "approved.txt"
+    assert not blocklist.exists() or subject not in blocklist.read_text()
+
+
+# ---- permissions -------------------------------------------------------------------------
+
+WRITES = (("/api/settings/known/save", {"name": "scanner", "networks": "198.51.100.7",
+                                        "confirmed": True}),
+          ("/api/settings/known/remove", {"name": "scanner"}))
+
+
+def test_every_known_write_is_refused_by_a_read_only_server(tree, serve):  # noqa: F811
+    c = serve(make_api(tree), actions=False)
+    before = snapshot(tree.root)
+    for target, payload in WRITES:
+        assert c.post(target, payload) == (403, {"error": "read-only"})
+    assert snapshot(tree.root) == before
+
+
+def test_every_known_write_needs_the_cookie_and_the_csrf_header(tree, serve):  # noqa: F811
+    c = serve(make_api(tree))
+    before = snapshot(tree.root)
+    for target, payload in WRITES:
+        assert c.post(target, payload, cookie=False) == (401, {"error": "not signed in"})
+        assert c.post(target, payload, csrf=False) == (403, {"error": "bad csrf token"})
+    assert snapshot(tree.root) == before
+    assert c.post(*WRITES[0])[0] == 200
+
+
+def test_an_oversized_body_is_refused_before_it_is_read(tree, serve):  # noqa: F811
+    c = serve(make_api(tree))
+    big = {"name": "scanner", "networks": "198.51.100.7," * 2000, "confirmed": True}
+    status, _, _ = c.request("POST", "/api/settings/known/save", headers={
+        "Origin": f"http://{c.host}", "Content-Type": "application/json",
+        "X-Winnie-CSRF": c.csrf()}, body=json.dumps(big).encode())
+    assert status == 413
+    status, _, _ = c.request("POST", "/api/settings/known/remove", headers={
+        "Origin": f"http://{c.host}", "Content-Type": "application/json",
+        "X-Winnie-CSRF": c.csrf()}, body=json.dumps({"name": "x" * 2000}).encode())
+    assert status == 413
+    assert not console_file(tree).exists()
+    # The largest entry the form takes fits.
+    full = "\n".join(f"2001:db8:{i:x}:ffff:ffff:ffff:ffff:ff00/120" for i in range(256))
+    assert c.post("/api/settings/known/save", {"name": "wide", "networks": full,
+                                               "confirmed": True})[0] == 200
+
+
+def test_the_module_states_the_confirmation_text():
+    assert "never triaged" in knownscreen.CONFIRM

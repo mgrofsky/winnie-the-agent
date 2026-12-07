@@ -364,7 +364,8 @@ class MatchLoop:
                  now: Callable[[], datetime.datetime] = lambda: datetime.datetime.now(UTC),
                  sleep: Callable[[float], None] = time.sleep,
                  stage: Optional[Callable] = None, load_rules: Optional[Callable] = None,
-                 apply_hook: Optional[Callable] = None) -> None:
+                 apply_hook: Optional[Callable] = None,
+                 known_now: Optional[Callable] = None) -> None:
         from agents.respond import RespondSettings
 
         self.rules_settings = rules_settings
@@ -382,6 +383,10 @@ class MatchLoop:
         self._stage = stage
         self._load_rules = load_rules
         self._apply_hook = apply_hook
+        # Returns (known sources, RespondSettings) as they are on disk now
+        # (``knownsources.union`` and ``runtime.respond_settings``); called with each reload
+        # of the rules, so an entry added in the console takes effect without a restart.
+        self._known_now = known_now
         self.stop_requested = False
         self.stop_reason: Optional[str] = None
         self._rules = None
@@ -466,12 +471,27 @@ class MatchLoop:
 
     # ---- one turn ----
 
+    def _known_reload(self) -> None:
+        """Take the known sources as they are now, for the stage (``rules_settings.known``)
+        and the gate (``networks``). Raises when they cannot be read, which fails the turn:
+        the loop never acts on a list it could not read."""
+        if self._known_now is None:
+            return
+        known, respond_settings = self._known_now()
+        if known.entries != getattr(self.rules_settings.known, "entries", ()):
+            log.info("match loop: the known sources changed (%d entries)", len(known.entries))
+        self.rules_settings = dataclasses.replace(self.rules_settings, known=known)
+        self.respond_settings = respond_settings
+        self.networks = respond_settings.networks()
+
     def _rules_now(self, now: datetime.datetime):
         t = self.clock()
         if self._loaded_at is None or t - self._loaded_at >= RULES_RELOAD_S:
             from agents import sigmamatch
             from agents.playbooks import load_playbooks, loop_decidable
 
+            if self._loaded_at is not None:
+                self._known_reload()
             load = self._load_rules or (lambda n: sigmamatch.load(
                 self.rules_settings.feeds, self.rules_settings.limits, now=n))
             self._rules = load(now)

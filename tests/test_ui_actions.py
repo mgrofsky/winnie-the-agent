@@ -181,7 +181,7 @@ def test_never_act_on_gives_the_same_refusal_as_the_cli(tmp_path):
     cp = ConfigParser()
     cp.read(cfg)
     ui_tree, cli_tree = build_tree(tmp_path / "ui"), build_tree(tmp_path / "cli")
-    api = make_api(ui_tree, respond_settings=lambda: runtime.respond_settings(cp))
+    api = make_api(ui_tree, respond_settings=lambda: runtime.respond_settings(cp, ui_tree.state))
     status, body = decide(api, ui_tree.ids["pending"], "approve")
     assert status == 200
     ui_result = body["approval"]["result"]
@@ -524,7 +524,7 @@ def test_bulk_approve_refuses_an_item_that_needs_a_connector(tree):
 def test_bulk_approve_that_runs_and_fails_is_counted_failed(tree):
     cfg = ConfigParser()
     cfg.read_string("[respond]\nnever_act_on = 198.51.100.16/28\n")
-    api = make_api(tree, respond_settings=lambda: runtime.respond_settings(cfg))
+    api = make_api(tree, respond_settings=lambda: runtime.respond_settings(cfg, tree.state))
     status, body = bulk(api, "approve", [tree.ids["pending"]])
     assert status == 200 and body["counts"]["failed"] == 1
     assert body["results"][0]["approval"]["result"]["status"].startswith("refused: ")

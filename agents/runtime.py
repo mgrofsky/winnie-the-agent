@@ -66,6 +66,16 @@ def overlay_path(config: Optional[ConfigParser] = None, base_dir: Optional[os.Pa
     return REPO_ROOT / "decoy" / "overlay.json"
 
 
+def overlay_configured(config: Optional[ConfigParser] = None,
+                       override: Optional[os.PathLike | str] = None) -> bool:
+    """Whether an overlay path is set (``--overlay``, ``WINNIE_OVERLAY`` or ``[scenario]
+    overlay``) rather than the repository default. The console's known sources are
+    published beside a configured overlay only."""
+    if override or os.environ.get(OVERLAY_ENV):
+        return True
+    return bool(str(_section(config, "scenario").get("overlay", "") or "").strip())
+
+
 def load_or_create_seed(directory: os.PathLike | str, create: bool = True) -> Optional[str]:
     """Read the sensor seed, creating a random one (mode 0600) on first use.
 
@@ -132,13 +142,15 @@ def event_log_state(path: Optional[os.PathLike | str]) -> tuple[str, Optional[st
     return "ok", None
 
 
-def respond_settings(config: Optional[ConfigParser]):
+def respond_settings(config: Optional[ConfigParser], state_dir: os.PathLike | str):
     """``RespondSettings`` from ``[respond]`` (defaults without the section). Raises
     ValueError for a bad value.
 
-    The one place ``[known_sources]`` joins ``never_act_on``: its networks are added to that
-    list, so every path that keeps ``never_act_on`` out of actions, sharing and lookups
-    keeps known sources out too. A malformed ``[known_sources]`` raises ValueError
+    The one place the known sources join ``never_act_on``: the networks of
+    ``[known_sources]`` and of the console entries in ``state_dir``
+    (``agents.knownsources.union``, read now) are added to that list, so every path that
+    keeps ``never_act_on`` out of actions, sharing and lookups keeps known sources out too.
+    A malformed section or console file raises ValueError
     (``agents.knownsources.ConfigError``), as a bad ``never_act_on`` does."""
     import dataclasses
 
@@ -147,7 +159,7 @@ def respond_settings(config: Optional[ConfigParser]):
 
     settings = RespondSettings.from_config(config["respond"] if config is not None
                                            and "respond" in config else {})
-    known = knownsources.from_config(config)
+    known = knownsources.union(config, state_dir)
     if not known:
         return settings
     return dataclasses.replace(settings, never_act_on=settings.never_act_on + tuple(

@@ -225,6 +225,49 @@ def test_source_gates_hold(env, monkeypatch):
     assert env2.entry(sip_ip) is not None
 
 
+def _known_now(env):
+    from agents import knownsources, runtime
+
+    cp = configparser.ConfigParser()
+    return lambda: (knownsources.union(cp, env.state), runtime.respond_settings(cp, env.state))
+
+
+@pytest.mark.parametrize("reload", [True, False])
+def test_a_console_entry_is_gated_within_one_reload(env, reload):
+    """A known source added in the console while the loop runs is left alone from the
+    loop's next rules reload (every ``RULES_RELOAD_S``), with no restart."""
+    from agents import knownsources
+
+    loop = env.loop(known_now=_known_now(env)) if reload else env.loop()
+    assert loop.turn() is False                          # the rules are loaded
+    knownsources.write_console(env.state, (knownsources.console_entry("scanner", [IP]),))
+    env.clock.t += matchloop.RULES_RELOAD_S
+    _append(env.log, _event())
+    loop.turn()
+    if reload:
+        assert env.entry() is None and not ss.load(env.source_state).entries
+        assert loop.rules_settings.known.holds(IP) and loop.networks
+    else:
+        assert env.entry() is not None                  # the control: no reload, no gate
+
+
+def test_known_sources_that_cannot_be_read_fail_the_turn(env):
+    from agents import knownsources
+
+    loop = env.loop(known_now=_known_now(env))
+    loop.turn()
+    knownsources.console_path(env.state).write_text('[known_sources]\nscanner = ["x"]\n')
+    env.clock.t += matchloop.RULES_RELOAD_S
+    _append(env.log, _event())
+    loop.turn()
+    assert env.entry() is None
+    hb = matchloop.read_heartbeat(env.state, env.clock.now())
+    assert hb["consecutive_failures"] == 1 and hb["last_error"] == "ConfigError"
+    knownsources.console_path(env.state).unlink()
+    loop.turn()                                          # read again on the next turn
+    assert env.entry() is not None
+
+
 def test_respond_off_or_a_proxy_means_no_action(env):
     loop = env.loop(respond_enabled=False)
     _append(env.log, _event())

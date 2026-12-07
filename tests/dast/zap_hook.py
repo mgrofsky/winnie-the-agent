@@ -114,6 +114,15 @@ def zap_started(zap, target):
                "Content-Type: application/json\r\nContent-Length: %d\r\n\r\n%s"
                % (base, ids["pending"], host, len(body), body))
     zap.core.send_request(request=request, followredirects="false")
+    # A known sources entry, so the scan reaches the Settings screen's write routes.
+    for route, payload in (("save", {"name": "dast-lab", "networks": "192.0.2.0/24",
+                                     "mode": "add", "confirmed": True}),
+                           ("remove", {"name": "dast-lab"})):
+        body = json.dumps(payload)
+        zap.core.send_request(
+            request=("POST %s/api/settings/known/%s HTTP/1.1\r\nHost: %s\r\n"
+                     "Content-Type: application/json\r\nContent-Length: %d\r\n\r\n%s"
+                     % (base, route, host, len(body), body)), followredirects="false")
 
 
 def _view_hash(zap, base, approval):

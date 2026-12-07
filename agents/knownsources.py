@@ -14,37 +14,72 @@ and leaves a known source out. No stage parses the section itself.
 An IPv4-mapped IPv6 address (``::ffff:192.0.2.10``) matches its IPv4 entry. A range wider
 than /8 (IPv4) or /16 (IPv6) is refused as a likely mistake. Error messages name the key,
 never the configured value.
+
+The console's Settings screen keeps its own entries in ``<state dir>/known_sources.toml``
+(``CONSOLE_FILE``), with the same names, syntax and counts and a narrower widest range
+(/16 for IPv4, /48 for IPv6). ``union`` gives both lists together, and every stage reads
+the entries through it. A malformed file is a configuration error, as a malformed section
+is. A name used in ``config.ini`` is not used again in the file.
+
+The traps cannot see the state folder: each pipeline run publishes the console entries
+(only those) beside the overlay as ``known_sources.json`` (``PUBLISHED_FILE``), and the
+traps read it through ``LiveKnown``, which re-reads a file when it changes.
 """
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import ipaddress
+import json
+import logging
+import os
 import re
+import stat
+import tempfile
 import threading
+import tomllib
 from collections import OrderedDict
 from dataclasses import dataclass, field
-from typing import Iterable, Optional, Union
+from pathlib import Path
+from typing import Callable, Iterable, Optional, Union
+
+from agents.localfile import read_regular
+
+log = logging.getLogger("agents.knownsources")
 
 SECTION = "known_sources"
-MAX_ENTRIES = 64                 # named entries in the section
+MAX_ENTRIES = 64                 # named entries, config.ini and the console together
 MAX_NETWORKS = 256               # addresses and ranges in one entry
 MAX_VALUE_CHARS = 8192           # one entry's raw value
 MAX_ADDRESS_CHARS = 64           # one address or range as written
 MIN_PREFIX = {4: 8, 6: 16}       # the widest range accepted, per IP version
+CONSOLE_MIN_PREFIX = {4: 16, 6: 48}  # the widest range of a console entry
+CONSOLE_FILE = "known_sources.toml"
+PUBLISHED_FILE = "known_sources.json"
+PUBLISHED_VERSION = 1
+# The largest console file or published file: every entry at its largest, with room.
+MAX_FILE_BYTES = 2 * 1024 * 1024
 _NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 _CACHE_MAX = 4096                # addresses remembered by ``entry_for``
 _MISS = object()
 
 Network = Union[ipaddress.IPv4Network, ipaddress.IPv6Network]
+Entries = tuple  # ((name, (network, ...)), ...)
 
 
 class ConfigError(ValueError):
-    """``[known_sources]`` is malformed. Messages never include configured values."""
+    """``[known_sources]`` or the console file is malformed. Messages never include
+    configured values."""
 
 
 def valid_name(name: object) -> bool:
     """True for an entry name: a short id of lowercase letters, digits, ``-`` and ``_``."""
     return isinstance(name, str) and _NAME.fullmatch(name) is not None
+
+
+NAME_RULE = ("an entry name is not a short id (lowercase letters, digits, - and _, up to "
+             "32 characters, starting with a letter or digit)")
 
 
 def _unmapped(net: Network) -> Network:
@@ -56,8 +91,12 @@ def _unmapped(net: Network) -> Network:
     return net
 
 
-def _parse_network(text: str, key: str) -> Network:
+def _parse_network(text: str, key: str, console: bool = False) -> Network:
+    """One address or range. ``console``: the console's narrower widest range applies,
+    checked after an IPv4-mapped range is unmapped."""
     where = f"[{SECTION}] {key}"
+    if not isinstance(text, str):
+        raise ConfigError(f"{where}: an item is not text")
     if len(text) > MAX_ADDRESS_CHARS:
         raise ConfigError(f"{where}: an address or range is longer than "
                           f"{MAX_ADDRESS_CHARS} characters")
@@ -73,6 +112,11 @@ def _parse_network(text: str, key: str) -> Network:
     if net.prefixlen < MIN_PREFIX[net.version]:
         raise ConfigError(f"{where}: a range is wider than /{MIN_PREFIX[net.version]} "
                           f"(IPv{net.version}), which is refused as a likely mistake")
+    if console and net.prefixlen < CONSOLE_MIN_PREFIX[net.version]:
+        raise ConfigError(f"{where}: a range is wider than "
+                          f"/{CONSOLE_MIN_PREFIX[net.version]} (IPv{net.version}), the widest "
+                          "the console takes; put a wider range in [known_sources] in "
+                          "config.ini")
     return net
 
 
@@ -87,14 +131,44 @@ def parse_entry(key: str, value: object) -> tuple[Network, ...]:
     if any(not part for part in items):
         raise ConfigError(f"{where}: an empty item (a value is a comma-separated list of "
                           "addresses and ranges)")
+    return _networks(key, items, console=False)
+
+
+def _networks(key: str, items: list, console: bool) -> tuple[Network, ...]:
+    where = f"[{SECTION}] {key}"
+    if not items:
+        raise ConfigError(f"{where}: no address or range")
     if len(items) > MAX_NETWORKS:
         raise ConfigError(f"{where}: more than {MAX_NETWORKS} addresses and ranges")
     nets: list[Network] = []
+    seen: set = set()
     for part in items:
-        net = _parse_network(part, key)
-        if net not in nets:
+        net = _parse_network(part, key, console)
+        if net not in seen:
+            seen.add(net)
             nets.append(net)
     return tuple(nets)
+
+
+def split_items(text: object) -> list[str]:
+    """The addresses and ranges of a console form field: one per line or comma separated;
+    blank items are left out. Raises ConfigError for text that is too long."""
+    if not isinstance(text, str):
+        raise ConfigError(f"[{SECTION}] the addresses and ranges are not text")
+    if len(text) > MAX_NETWORKS * (MAX_ADDRESS_CHARS + 2):
+        raise ConfigError(f"[{SECTION}] more than {MAX_NETWORKS} addresses and ranges")
+    return [p.strip() for p in re.split(r"[,\r\n]", text) if p.strip()]
+
+
+def console_entry(name: object, items: list) -> tuple[str, tuple[Network, ...]]:
+    """One console entry from its name and its items: the rules of ``[known_sources]`` with
+    the console's widest range. Raises ConfigError naming the entry, never a value."""
+    if not valid_name(name):
+        raise ConfigError(f"[{SECTION}] {NAME_RULE}")
+    if not isinstance(items, list):
+        raise ConfigError(f"[{SECTION}] {name}: the value is not a list of addresses and "
+                          "ranges")
+    return name, _networks(name, items, console=True)
 
 
 def _tables(entries) -> dict[int, tuple[tuple[int, int, dict[int, int]], ...]]:
@@ -218,9 +292,7 @@ def from_entries(pairs: Iterable[tuple[str, object]]) -> KnownSources:
     seen: set[str] = set()
     for key, value in pairs:
         if not valid_name(key):
-            raise ConfigError(f"[{SECTION}] an entry name is not a short id (lowercase "
-                              "letters, digits, - and _, up to 32 characters, starting with "
-                              "a letter or digit)")
+            raise ConfigError(f"[{SECTION}] {NAME_RULE}")
         if key in seen:
             raise ConfigError(f"[{SECTION}] {key}: named twice")
         seen.add(key)
@@ -254,3 +326,401 @@ def load(config) -> tuple[KnownSources, Optional[str]]:
         return from_config(config), None
     except ConfigError as exc:
         return NONE, str(exc)
+
+
+def config_summary(config) -> dict:
+    """``[known_sources]`` alone, for the Settings screen's list of ``config.ini``: each
+    entry's name and count, or the error (which names no value)."""
+    known, error = load(config)
+    return {"entries": known.summary()[:MAX_ENTRIES], "error": error}
+
+
+# ---- the console file ------------------------------------------------------------------------
+
+def console_path(state_dir) -> Path:
+    return Path(state_dir) / CONSOLE_FILE
+
+
+def _console_entries(doc: object) -> Entries:
+    if not isinstance(doc, dict) or set(doc) - {SECTION}:
+        raise ConfigError(f"the file holds only [{SECTION}]")
+    table = doc.get(SECTION, {})
+    if not isinstance(table, dict):
+        raise ConfigError(f"[{SECTION}] is not a table of name = [addresses and ranges]")
+    if len(table) > MAX_ENTRIES:
+        raise ConfigError(f"[{SECTION}] more than {MAX_ENTRIES} entries")
+    return tuple(console_entry(name, items) for name, items in table.items())
+
+
+def parse_console(raw: bytes) -> Entries:
+    """The entries of the console file's bytes. Raises ConfigError (no value quoted)."""
+    if len(raw) > MAX_FILE_BYTES:
+        raise ConfigError(f"the file is larger than {MAX_FILE_BYTES} bytes")
+    try:
+        doc = tomllib.loads(raw.decode("utf-8"))
+    except UnicodeDecodeError:
+        raise ConfigError("the file is not UTF-8") from None
+    except (tomllib.TOMLDecodeError, RecursionError) as exc:
+        raise ConfigError(f"the file is not valid TOML ({type(exc).__name__})") from None
+    return _console_entries(doc)
+
+
+def _read_file(path: Path, what: str, parse: Callable[[bytes], Entries]) -> Entries:
+    """The entries of ``path`` (a regular file, never through a link); none when there is
+    no file. Raises ConfigError naming ``what``, never a value."""
+    try:
+        raw = read_regular(path, MAX_FILE_BYTES)
+    except FileNotFoundError:
+        return ()
+    except OSError as exc:
+        raise ConfigError(f"{what} cannot be read ({type(exc).__name__})") from None
+    try:
+        return parse(raw)
+    except ConfigError as exc:
+        raise ConfigError(f"{what}: {exc}") from None
+
+
+def read_console(state_dir) -> Entries:
+    """The console entries in ``<state dir>/known_sources.toml``; none without the file.
+    Raises ConfigError naming the file."""
+    return _read_file(console_path(state_dir), f"{CONSOLE_FILE} in the state folder",
+                      parse_console)
+
+
+def console_text(entries: Entries) -> str:
+    lines = ["# Known sources added in the console's Settings screen. Each entry is a list",
+             "# of addresses and ranges (/16 or narrower for IPv4, /48 for IPv6). Entries",
+             "# in config.ini are not listed here. Read with [known_sources] in config.ini.",
+             "", f"[{SECTION}]"]
+    for name, nets in entries:
+        lines.append(f"{name} = [{', '.join(json.dumps(str(n)) for n in nets)}]")
+    return "\n".join(lines) + "\n"
+
+
+def target_refused(path: Path) -> Optional[str]:
+    """Why ``path`` cannot be replaced: something other than a regular file is there (a
+    link is never followed or replaced). None when it is a regular file or absent."""
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        return f"cannot be checked ({type(exc).__name__})"
+    if stat.S_ISLNK(st.st_mode):
+        return "is a link"
+    if not stat.S_ISREG(st.st_mode):
+        return "is not a regular file"
+    return None
+
+
+def _write_atomic(path: Path, body: str) -> None:
+    """Replace ``path`` atomically (owner-only, 0600): a temporary file in its folder,
+    flushed and synced, then renamed over it."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(body)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+def write_console(state_dir, entries: Entries) -> None:
+    """Replace the console file with ``entries``. The text is read back before the swap,
+    so a file that would be refused is never written. Raises ConfigError for entries that
+    are refused or a target that is not a regular file, OSError when writing fails."""
+    path = console_path(state_dir)
+    body = console_text(entries)
+    if parse_console(body.encode("utf-8")) != tuple(entries):
+        raise ConfigError("the entries do not survive being written")
+    refused = target_refused(path)
+    if refused:
+        raise ConfigError(f"{CONSOLE_FILE} {refused}")
+    _write_atomic(path, body)
+
+
+@contextlib.contextmanager
+def console_lock(state_dir):
+    """An exclusive lock beside the console file (``known_sources.toml.lock``), opened
+    without following a link, so two consoles never interleave a change."""
+    path = console_path(state_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(str(path.with_name(path.name + ".lock")),
+                 os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    with os.fdopen(fd, "r+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+# ---- the union -------------------------------------------------------------------------------
+
+def combine(config_known: KnownSources, console: Entries) -> KnownSources:
+    """``config.ini``'s entries, then the console's. Raises ConfigError when a console
+    entry reuses a ``config.ini`` name or the two pass ``MAX_ENTRIES`` together."""
+    names = set(config_known.names())
+    for name, _nets in console:
+        if name in names:
+            raise ConfigError(f"{CONSOLE_FILE}: [{SECTION}] {name}: the name is used in "
+                              "config.ini; remove one of the two entries")
+    if len(config_known.entries) + len(console) > MAX_ENTRIES:
+        raise ConfigError(f"[{SECTION}] more than {MAX_ENTRIES} entries in config.ini and "
+                          "the console together")
+    if not console:
+        return config_known
+    return KnownSources(tuple(config_known.entries) + tuple(console))
+
+
+def union(config, state_dir) -> KnownSources:
+    """Every known source: ``[known_sources]`` and the console entries in ``state_dir``.
+    The one way the agents read them. Raises ConfigError for a malformed section or file."""
+    return combine(from_config(config), read_console(state_dir))
+
+
+@dataclass(frozen=True)
+class Parts:
+    """Both lists apart, each with its problem, for the console. Never raises."""
+    config: KnownSources
+    console: Entries
+    config_error: Optional[str]
+    console_error: Optional[str]
+
+
+def parts(config, state_dir) -> Parts:
+    cfg, cfg_error = load(config)
+    try:
+        console = read_console(state_dir)
+        combine(cfg, console)
+        console_error = None
+    except ConfigError as exc:
+        console, console_error = (), str(exc)[:300]
+        try:
+            console = read_console(state_dir)
+        except ConfigError:
+            pass
+    return Parts(cfg, console, cfg_error, console_error)
+
+
+# ---- the published file (the traps) ----------------------------------------------------------
+
+def published_path(config, base_dir=None, override=None) -> Optional[Path]:
+    """Where the console entries are published for the traps: ``known_sources.json``
+    beside the overlay file, when an overlay is configured (``--overlay``,
+    ``WINNIE_OVERLAY`` or ``[scenario] overlay``); None otherwise."""
+    from agents import runtime
+
+    if not runtime.overlay_configured(config, override):
+        return None
+    return runtime.overlay_path(config, base_dir, override).parent / PUBLISHED_FILE
+
+
+def published_text(console: Entries) -> str:
+    doc = {"version": PUBLISHED_VERSION,
+           "entries": [{"name": name, "networks": [str(n) for n in nets]}
+                       for name, nets in console]}
+    return json.dumps(doc, indent=1) + "\n"
+
+
+def parse_published(raw: bytes) -> Entries:
+    if len(raw) > MAX_FILE_BYTES:
+        raise ConfigError(f"the file is larger than {MAX_FILE_BYTES} bytes")
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        raise ConfigError("the file is not JSON") from None
+    if not isinstance(doc, dict) or doc.get("version") != PUBLISHED_VERSION \
+            or set(doc) != {"version", "entries"} or not isinstance(doc["entries"], list):
+        raise ConfigError("the file is not in the expected form")
+    if len(doc["entries"]) > MAX_ENTRIES:
+        raise ConfigError(f"more than {MAX_ENTRIES} entries")
+    out = []
+    seen: set = set()
+    for item in doc["entries"]:
+        if not isinstance(item, dict) or set(item) != {"name", "networks"}:
+            raise ConfigError("an entry is not in the expected form")
+        name, nets = console_entry(item["name"], item["networks"])
+        if name in seen:
+            raise ConfigError(f"[{SECTION}] {name}: named twice")
+        seen.add(name)
+        out.append((name, nets))
+    return tuple(out)
+
+
+def read_published(path) -> Entries:
+    """The entries of a published file. Raises ConfigError (no value quoted); a missing
+    file holds none."""
+    return _read_file(Path(path), PUBLISHED_FILE, parse_published)
+
+
+def publish(path: Path, console: Entries) -> bool:
+    """Write the console entries (only those) to ``path`` for the traps, an empty list
+    when there are none. Nothing is written when the file already says the same. True
+    when the file was written. Raises ConfigError for a target that is not a regular
+    file, OSError when writing fails."""
+    body = published_text(console)
+    if parse_published(body.encode("utf-8")) != tuple(console):
+        raise ConfigError("the entries do not survive being written")
+    refused = target_refused(path)
+    if refused:
+        raise ConfigError(f"{PUBLISHED_FILE} {refused}")
+    try:
+        if read_regular(path, MAX_FILE_BYTES) == body.encode("utf-8"):
+            return False
+    except OSError:
+        pass
+    _write_atomic(path, body)
+    return True
+
+
+def publish_console(config, state_dir, base_dir=None, override=None) -> Optional[dict]:
+    """One pipeline run's publication: the console entries in ``state_dir`` written beside
+    the configured overlay. ``{"status": ...}`` or ``{"error": ...}`` (no value quoted);
+    None when there is nothing to do: no overlay configured, or neither a console file nor
+    a published file (an empty list then keeps nothing alive)."""
+    path = published_path(config, base_dir, override)
+    if path is None:
+        return None
+    if _signature(console_path(state_dir)) is None and _signature(path) is None:
+        return None
+    try:
+        console = read_console(state_dir)
+        combine(from_config(config), console)
+        written = publish(path, console)
+    except ConfigError as exc:
+        return {"error": str(exc)[:300]}
+    except OSError as exc:
+        return {"error": f"{PUBLISHED_FILE} could not be written ({type(exc).__name__})"}
+    return {"status": "written" if written else "unchanged", "entries": len(console)}
+
+
+# ---- a live view -----------------------------------------------------------------------------
+
+def _signature(path: Optional[Path]) -> Optional[tuple]:
+    if path is None:
+        return None
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return None
+    return st.st_mtime_ns, st.st_size, st.st_ino, st.st_mode
+
+
+class LiveKnown:
+    """``config.ini``'s entries and the entries of one file, re-read by ``refresh`` when
+    the file changes (its mtime, size, inode or type). The console reads its own file this
+    way and the traps the published file. A file that is missing (when ``missing_ok``),
+    refused or malformed leaves ``config.ini``'s entries alone in force, with ``error``
+    set and logged once per change, without values. Looks up as ``KnownSources`` does and
+    is safe to share between threads."""
+
+    live = True
+
+    def __init__(self, base: KnownSources, path: Optional[Path],
+                 reader: Callable[[Path], Entries], *, missing_ok: bool = True,
+                 what: str = CONSOLE_FILE) -> None:
+        self.base = base
+        self.path = Path(path) if path is not None else None
+        self.reader = reader
+        self.missing_ok = missing_ok
+        self.what = what
+        self.generation = 0
+        self.error: Optional[str] = None
+        self.file_entries: Entries = ()
+        self._current = base
+        self._sig: object = _MISS
+        self._lock = threading.Lock()
+        self.refresh()
+
+    def refresh(self) -> bool:
+        """Read the file again when it changed. True when the entries in force changed."""
+        if self.path is None:
+            return False
+        with self._lock:
+            sig = _signature(self.path)
+            if sig == self._sig:
+                return False
+            self._sig = sig
+            error = None
+            entries: Entries = ()
+            try:
+                if sig is None and not self.missing_ok:
+                    error = f"{self.what} is not there"
+                else:
+                    entries = self.reader(self.path)
+                    combine(self.base, entries)
+            except ConfigError as exc:
+                error, entries = str(exc)[:300], ()
+            if error != self.error:
+                if error:
+                    log.error("known sources: %s; only [%s] in config.ini is in force",
+                              error, SECTION)
+                elif self.error:
+                    log.info("known sources: %s is read again", self.what)
+            self.error = error
+            new = combine(self.base, entries) if entries else self.base
+            changed = new.entries != self._current.entries
+            self.file_entries = entries
+            self._current = new
+            if changed:
+                self.generation += 1
+            return changed
+
+    @property
+    def current(self) -> KnownSources:
+        return self._current
+
+    @property
+    def entries(self):
+        return self._current.entries
+
+    def __bool__(self) -> bool:
+        return bool(self._current)
+
+    def names(self) -> list[str]:
+        return self._current.names()
+
+    def entry_for(self, address: object) -> Optional[str]:
+        return self._current.entry_for(address)
+
+    def holds(self, address: object) -> bool:
+        return self._current.holds(address)
+
+    def entry_overlapping(self, target: object) -> Optional[str]:
+        return self._current.entry_overlapping(target)
+
+    def networks(self) -> list[Network]:
+        return self._current.networks()
+
+    def summary(self) -> list[dict]:
+        return self._current.summary()
+
+
+def console_view(base: KnownSources, state_dir) -> LiveKnown:
+    """``base`` and the console file in ``state_dir``, re-read on change."""
+    return LiveKnown(base, console_path(state_dir),
+                     lambda p: _read_file(p, f"{CONSOLE_FILE} in the state folder",
+                                          parse_console))
+
+
+def for_console(config, state_dir) -> LiveKnown:
+    """The console's view: ``[known_sources]`` and its own file, re-read on change. A
+    malformed section leaves no entry from it (``_run`` refuses one before the console
+    starts)."""
+    cfg, _error = load(config)
+    return console_view(cfg, state_dir)
+
+
+def for_traps(config, base_dir=None) -> LiveKnown:
+    """The traps' view: ``[known_sources]`` and the published file, re-read on change. A
+    malformed section is logged and leaves its entries out; the published entries still
+    apply. Without a configured overlay only ``config.ini``'s entries apply."""
+    cfg, error = load(config)
+    if error:
+        log.error("%s; no source of [%s] is treated as known", error, SECTION)
+    path = published_path(config, base_dir)
+    return LiveKnown(cfg, path, read_published, missing_ok=False, what=PUBLISHED_FILE)

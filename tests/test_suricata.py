@@ -682,7 +682,7 @@ def test_the_match_loop_takes_no_local_step_against_a_known_source(env):
     (books / "suricata_alert.toml").write_text(PLAYBOOK, encoding="utf-8")
     cp = ConfigParser()
     cp.read_string(f"[known_sources]\nscanner = {IP}\n")
-    loop = _loop(env, books, respond_settings=runtime.respond_settings(cp))
+    loop = _loop(env, books, respond_settings=runtime.respond_settings(cp, env.root / "state"))
     _write(env.log, _redis(), _redis(ip=OTHER, task="r2"))
     _write(env.eve, eve(severity=1, minutes=0.1), eve(severity=1, src=OTHER, minutes=0.1))
     loop.turn()

@@ -288,6 +288,41 @@ def test_hostile_names_and_values_in_config_ini_come_back_as_clean_text(tree):
     assert "192.0.2.10" not in blob
 
 
+@pytest.mark.parametrize("text", [
+    '[known_sources]\n"<script>alert(1)</script>\x1b[31m" = ["198.51.100.1"]\n',
+    '[known_sources]\nscanner = ["<img src=x onerror=1>‮"]\n',
+    '[known_sources]\nscanner = ["198.51.100.1"]\n[x<b>]\ny = 1\n',
+    "\x07\x1b[31m‮ = = <script>\n",
+])
+def test_a_hostile_known_sources_file_comes_back_as_fixed_text(tree, text):
+    from agents import knownsources
+
+    knownsources.console_path(tree.state).write_text(text)
+    api = Api(tree.api_paths(), cache_seconds=0, actions=True)
+    status, body = api.get("/api/settings", {})
+    assert status == 200
+    known = body["known_sources"]
+    assert known["problem"] and known["entries"] == []
+    blob = json.dumps(known, ensure_ascii=False)
+    for bad in ("<script>", "<img", "<b>", "\x07", "\x1b", "‮", "onerror"):
+        assert bad not in blob
+    # A save puts a clean file in its place.
+    status, _ = api.post("/api/settings/known/save", {"name": "scanner",
+                                                      "networks": "198.51.100.1",
+                                                      "confirmed": True})
+    assert status == 200 and api.get("/api/settings", {})[1]["known_sources"]["problem"] is None
+
+
+def test_hostile_known_sources_form_values_are_refused_without_echo(tree):
+    api = Api(tree.api_paths(), cache_seconds=0, actions=True)
+    for name, nets in (("<script>", "198.51.100.1"), ("ok", "<script>alert(1)</script>"),
+                       ("ok", "198.51.100.1\x1b[31m"), ("ok‮", "198.51.100.1")):
+        status, body = api.post("/api/settings/known/save", {"name": name, "networks": nets,
+                                                             "confirmed": True})
+        assert status == 400
+        assert "<script>" not in body["error"] and "\x1b" not in body["error"]
+
+
 def test_oversize_line_in_a_session_range_still_replays(tree, monkeypatch):
     monkeypatch.setattr(logindex, "MAX_LINE_BYTES", 1024)
     with open(tree.log, "a", encoding="utf-8") as f:

@@ -1,5 +1,5 @@
 """The "Known sources" control in Chromium: hidden rows by default, the checkbox shows them
-tagged with the entry name, and the control is absent without [known_sources] entries."""
+tagged with the entry name, and the control is absent without known sources."""
 
 from __future__ import annotations
 
@@ -39,7 +39,7 @@ def test_records_hide_a_known_source_until_the_control_shows_it(signed_in, lab):
     open_section(page, lab.base_url, "#/records")
     control = page.locator("label.known-toggle").first
     expect(control).to_be_visible()
-    expect(control).to_have_attribute("title", "Show the addresses [known_sources] names "
+    expect(control).to_have_attribute("title", "Show the known sources' addresses "
                                                "(scanner). They are hidden and counted out "
                                                "by default.")
     expect(rows(page).filter(has_text=KNOWN_IP)).to_have_count(0)

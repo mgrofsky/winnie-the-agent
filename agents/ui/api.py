@@ -80,7 +80,7 @@ from typing import Callable, Optional
 
 from pydantic import ValidationError
 
-from agents import actor, analyses, identity, ruletitles, triage
+from agents import actor, analyses, identity, knownsources, ruletitles, triage
 from agents.budget import ip_key
 from agents.chain import source_key
 from agents.feeds import FeedsSettings
@@ -132,6 +132,7 @@ from agents.ui import activity, logindex, rollup
 from agents.ui.activity import EventIndex
 from agents.ui import settingsscreen
 from agents.ui.feedscreen import FeedsScreen
+from agents.ui.knownscreen import KnownScreen
 from agents.ui.rulescreen import RulesScreen
 from agents.ui.logindex import DEFAULT_MAX_SESSIONS, RangeTooLarge, SessionIndex
 from scenarios.loader import load_overlay
@@ -1192,10 +1193,15 @@ class Api:
     # (IndicatorSet or None, RuleSet or None, {"indicators": on, "behaviours": on}); None
     # reads the files under ``paths.detections``.
     shipped_rules: Optional[Callable[[], tuple]] = None
-    # ``[known_sources]`` (``agents.knownsources.KnownSources``), read only: their records,
-    # events and sources are left out of every list and total unless a request asks for
-    # them (``known=1``), and then carry the entry name.
+    # The known sources (``agents.knownsources``): their records, events and sources are
+    # left out of every list and total unless a request asks for them (``known=1``), and
+    # then carry the entry name. ``[known_sources]`` (a ``KnownSources``, or the console's
+    # ``LiveKnown`` from ``knownsources.for_console``); the console's own entries in
+    # ``<state>/known_sources.toml`` are read beside it and re-read when the file changes.
     known_sources: Optional[object] = None
+    # Whether a pipeline run publishes the console's entries for the traps (an overlay is
+    # configured); the Settings screen says when the traps honor a change.
+    known_published: bool = False
     # Whether the console runs with actions on (``[ui] actions`` or ``--actions``): the Feeds
     # screen names it when the add form cannot be used.
     actions: bool = False
@@ -1210,10 +1216,16 @@ class Api:
         self._connectors_built = False
         self._connectors_value: object = None
         p = self.paths
+        if not getattr(self.known_sources, "live", False):
+            self.known_sources = knownsources.console_view(
+                self.known_sources or knownsources.NONE, p.state)
+        self._known_seen = self.known_sources.generation
+        self._known_lock = threading.Lock()
         self._records = _DirCache((p.reports / "sessions", p.reports / "campaigns",
                                    actor.folder(p.reports)),
                                   self._load_records, self.cache_seconds, self.clock,
-                                  also=lambda: (self._geo_generation(), self._titles()))
+                                  also=lambda: (self._geo_generation(), self._titles(),
+                                                self.known_sources.generation))
         self._queue = _DirCache((p.state / "approvals",), self._load_queue,
                                 self.cache_seconds, self.clock)
         self.index = SessionIndex(p.log, max_sessions=self.limits.index_sessions,
@@ -1242,7 +1254,13 @@ class Api:
                                   by=self._by, now=self.now, clock=self.clock,
                                   sources_on=self._rule_sources_on,
                                   fresh=self._records.invalidate)
+        self._known_screen = KnownScreen(state=p.state, reports=p.reports,
+                                         known=self.known_sources, by=self._by, now=self.now,
+                                         published=self.known_published, actions=self.actions,
+                                         on_change=self._known_fresh)
         self._post_routes: dict[str, Callable[[dict], tuple[int, object]]] = {
+            "settings/known/save": self._known_screen.save,
+            "settings/known/remove": self._known_screen.remove,
             "rules/switch": self._rules.switch, "rules/bulk_off": self._rules.bulk_off,
             "feeds/switch": self._feeds.switch, "feeds/add": self._feeds.add,
             "feeds/remove": self._feeds.remove, "feeds/test": self._feeds.test,
@@ -1274,12 +1292,35 @@ class Api:
     # -- Routes protocol --
 
     def get(self, path: str, query: dict[str, str]) -> tuple[int, object]:
+        self._known_fresh()
         status, value = self._dispatch(path, query)
         return status, _bounded(value)
 
     def post(self, path: str, body: dict) -> tuple[int, object]:
+        self._known_fresh()
         status, value = self._dispatch_post(path, body)
         return status, _bounded(value)
+
+    def _known_fresh(self) -> None:
+        """Take the console's known sources file again when it changed (a write here, by a
+        second console or by hand), and drop what was built from the old list: the records,
+        the filtered event entries, the facets and the event index with its hourly counts,
+        which are read again."""
+        try:
+            self.known_sources.refresh()
+        except Exception:  # noqa: BLE001 - a check never takes the console down
+            log.exception("known sources check failed")
+            return
+        with self._known_lock:
+            generation = self.known_sources.generation
+            if generation == self._known_seen:
+                return
+            self._known_seen = generation
+            self._records.invalidate()
+            self._hidden_entries = None
+            with self._facets_lock:
+                self._facets = (None, {})
+            self.events.rebuild()
 
     def _dispatch_post(self, path: str, body: dict) -> tuple[int, object]:
         if not path.startswith("/api/"):
@@ -2901,7 +2942,8 @@ class Api:
     def settings_view(self, query: dict[str, str]) -> tuple[int, object]:
         """``GET /api/settings``: the Settings screen (``agents.ui.settingsscreen``). Reads
         only, from what the console read at start."""
-        return 200, {"configuration": self.configuration
+        return 200, {"known_sources": self._known_screen.view(),
+                     "configuration": self.configuration
                      if self.configuration is not None
                      else settingsscreen.configuration(None, "none")}
 

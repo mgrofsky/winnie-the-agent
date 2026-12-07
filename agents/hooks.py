@@ -110,7 +110,7 @@ def init_runtime(config: ConfigParser, config_path: Optional[str], base_dir: str
     set_persona_retries(persona_retries(config))
     set_learned(learned_store(config, _budget.config.state_file),
                 model_fingerprint(config, base_dir))
-    known_from_config(config)
+    known_from_config(config, base_dir)
     _config_path = os.path.abspath(config_path) if config_path else None
     _cli_accounts = dict(cli_accounts or {})
     _overlay_path = str(runtime.overlay_path(config, base_dir))
@@ -130,20 +130,35 @@ def init_runtime(config: ConfigParser, config_path: Optional[str], base_dir: str
         _overlay_mtime = _mtime(_overlay_path)
 
 
-def known_from_config(config: ConfigParser):
-    """Read ``[known_sources]``, install it and return it. A malformed section is logged
-    and leaves no source known: the traps keep running (the agents refuse it)."""
-    known, error = knownsources.load(config)
-    if error:
-        log.error("%s; no source is treated as known", error)
+def known_from_config(config: ConfigParser, base_dir=None):
+    """Read the known sources, install them and return them: ``[known_sources]`` and the
+    console entries the pipeline publishes beside the overlay (``known_sources.json``),
+    re-read when that file changes (``refresh_known``). A malformed section or file is
+    logged without values and leaves its entries out: the traps keep running with what
+    they could read (the agents refuse it)."""
+    known = knownsources.for_traps(config, base_dir)
     set_known(known)
     return known
 
 
 def set_known(known) -> None:
-    """Install the ``[known_sources]`` entries (``agents.knownsources.KnownSources``)."""
+    """Install the known sources (``agents.knownsources.KnownSources`` or ``LiveKnown``)."""
     global _known
     _known = known if known is not None else knownsources.NONE
+
+
+def refresh_known() -> bool:
+    """Re-read the published known sources when the file changed (the periodic overlay
+    check calls this). True when the entries in force changed. Never raises."""
+    refresh = getattr(_known, "refresh", None)
+    if refresh is None:
+        return False
+    try:
+        return bool(refresh())
+    except Exception as exc:  # noqa: BLE001 - a check never stops a trap
+        log.error("known sources: the published file could not be checked (%s)",
+                  type(exc).__name__)
+        return False
 
 
 def known_source(src_ip: Optional[str]) -> Optional[str]:
@@ -520,8 +535,10 @@ def _budget_or_none() -> Optional[Budget]:
 
 
 def get_scenario():
-    """Return the active LoadedScenario, reloading the tuner overlay if it changed."""
+    """Return the active LoadedScenario, reloading the tuner overlay if it changed. The
+    published known sources beside the overlay are checked too (``refresh_known``)."""
     global _scenario, _overlay_mtime
+    refresh_known()
     if _scenario is None or _scenario_args is None:
         return _scenario
     current = _mtime(_scenario_args[2])
@@ -1651,8 +1668,10 @@ def merged_accounts(config_accounts: dict[str, str]) -> dict[str, str]:
 
 
 def reload_accounts_if_changed(current: dict) -> dict:
-    """Re-read SSH accounts when config.ini or the overlay changes (mtime check)."""
+    """Re-read SSH accounts when config.ini or the overlay changes (mtime check). The
+    published known sources are checked on the same beat (``refresh_known``)."""
     global _accounts_mtimes
+    refresh_known()
     if not _config_path and not _overlay_path:
         return current
     mtimes = (_mtime(_config_path), _mtime(_overlay_path))
