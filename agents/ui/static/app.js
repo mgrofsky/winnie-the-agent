@@ -130,6 +130,7 @@
     settings: "/api/settings",
     knownSave: "/api/settings/known/save",
     knownRemove: "/api/settings/known/remove",
+    indicatorsSave: "/api/settings/indicators/save",
   };
 
   const JUDGEMENTS = ["BENIGN", "SUSPICIOUS", "MALICIOUS"];
@@ -445,7 +446,23 @@
           more: Number.isSafeInteger(data.more) && data.more > 0 ? data.more : 0,
           widest: arr(data.widest).map(str).slice(0, 2),
         };
+        // An operator file save: the ids it adds, changes and removes, and the hash of the
+        // text the confirmation is for.
+        if (typeof data.confirm_hash === "string" && /^[0-9a-f]{64}$/.test(data.confirm_hash)) {
+          const more = obj(data.more);
+          const count = (v) => (Number.isSafeInteger(v) && v > 0 ? v : 0);
+          err.fileConfirmation = {
+            hash: data.confirm_hash,
+            added: arr(data.added).map(str).slice(0, 20),
+            changed: arr(data.changed).map(str).slice(0, 20),
+            removed: arr(data.removed).map(str).slice(0, 20),
+            more: { added: count(more.added), changed: count(more.changed), removed: count(more.removed) },
+            replaces: data.replaces_refused_file === true,
+          };
+        }
       }
+      // A refused operator file save: each problem, as text.
+      if (data && Array.isArray(data.problems)) err.problems = data.problems.slice(0, 60).map(str);
       throw err;
     }
     if (liveRead) {
@@ -5839,9 +5856,10 @@
     // Outside the polled part, so a refresh never clears an open preview.
     const bulkBox = section("Turn off shipped rules a rule source covers");
     main.append(pageHead("Shipped rules"),
-      intro("The indicator and behaviour rules that ship with the sensor, with how many records " +
-        "matched each recently and which fetched rules fired on the same records. A switch turns a " +
-        "shipped rule on or off for triage and the behaviours command; the rule file stays in place."),
+      intro("The indicator and behaviour rules that ship with the sensor, and the indicators added in " +
+        "Settings (marked operator), with how many records matched each recently and which fetched rules " +
+        "fired on the same records. A switch turns a rule on or off for triage and the behaviours command; " +
+        "the rule file stays in place."),
       noticeBox);
     if (!actions) {
       main.append(el("p", "readonly-line",
@@ -5920,7 +5938,9 @@
       { label: "On" }, { label: "Recent records", num: true }, { label: "Also covered by" }];
     const rows = items.map((r) => {
       const nameNode = el("strong", { text: str(r.name) || r.id, attrs: { id: ruleDomId(r, "name") } });
-      const cell = el("div", "stack", el("div", null, nameNode, " ", el("span", { cls: "muted mono", text: r.id })),
+      // An indicator from the operator's file (Settings, Indicators) is marked as such.
+      const cell = el("div", "stack", el("div", null, nameNode, " ", el("span", { cls: "muted mono", text: r.id }),
+        r.origin === "operator" ? el("span", { cls: "tag tag-operator", text: "operator" }) : null),
         str(r.inactive) ? el("span", { cls: "faint", text: "Waiting for its data file: " + str(r.inactive) }) : null);
       const sw = el("input", { attrs: { type: "checkbox", role: "switch", "aria-labelledby": ruleDomId(r, "name") } });
       sw.checked = r.on === true;
@@ -6599,11 +6619,16 @@
     const knownStatus = el("div", { attrs: { "aria-live": "polite" } });
     const knownForm = el("div", "known-form-slot");
     known.body.append(knownList, knownStatus, knownForm);
+    const inds = section("Indicators");
+    const indInfo = el("div", "indicator-info");
+    const indForm = el("div", "indicator-form-slot");
+    inds.body.append(indInfo, indForm);
     const config = section("Configuration");
-    parts.append(known.node, config.node);
+    parts.append(known.node, inds.node, config.node);
     main.append(pageHead("Settings"),
       intro("How this sensor is set up. Known sources lists the addresses Winnie leaves out of judging, " +
-        "responding and sharing; entries added here can be edited here. Configuration lists config.ini as " +
+        "responding and sharing; entries added here can be edited here. Indicators holds the operator's own " +
+        "indicators beside the shipped ones. Configuration lists config.ini as " +
         "this console read it when it started; a value is shown only for keys that hold no secret, path or address."),
       el("p", { cls: "readonly-line", text: "Configuration is changed in config.ini, not here. The SSH " +
         "trap, the listeners, the match loop and this console read it when they start, so a change to " +
@@ -6613,23 +6638,166 @@
     ctx.say = (level, ...kids) => knownStatus.replaceChildren(notice(level, ...kids));
     ctx.reload = () => fill(knownList, () => apiGet(API.settings),
       (data) => drawKnownSources(obj(obj(data).known_sources), ctx, knownForm), true);
+    const ictx = { area: null, loaded: null };
+    ictx.reload = () => fill(indInfo, () => apiGet(API.settings),
+      (data) => drawIndicators(obj(obj(data).indicators), ictx, indForm), true);
     return {
       refresh: (kind) => {
         // Configuration is what the console read at start and changes only with a restart;
-        // the known sources follow their file, except while an entry is being edited or a
-        // confirmation is open.
+        // the known sources and the indicators follow their files, except while an entry is
+        // being edited or a confirmation is open. Text typed in the indicator file is kept.
         if (kind === "poll") {
           if (knownList.querySelector("form") || state.confirm) return Promise.resolve(true);
-          return ctx.reload();
+          const load = apiGet(API.settings);
+          return Promise.all([
+            fill(knownList, () => load, (data) => drawKnownSources(obj(obj(data).known_sources), ctx, knownForm), true),
+            fill(indInfo, () => load, (data) => drawIndicators(obj(obj(data).indicators), ictx, indForm), true),
+          ]).then((done) => done.every(Boolean));
         }
         const load = apiGet(API.settings);
         return Promise.all([
           fill(knownList, () => load, (data) => drawKnownSources(obj(obj(data).known_sources), ctx, knownForm),
             kind !== "initial"),
+          fill(indInfo, () => load, (data) => drawIndicators(obj(obj(data).indicators), ictx, indForm),
+            kind !== "initial"),
           fill(config.body, () => load, (data) => drawConfiguration(obj(obj(data).configuration)),
             kind !== "initial")]).then((done) => done.every(Boolean));
       },
     };
+  }
+
+  // ---- settings: indicators -----------------------------------------------------------------
+
+  const INDICATOR_CONFIRM_TEXT = "New records are labelled by these indicators from the next triage run; " +
+    "existing records keep their matches. A research class indicator can label a quiet source " +
+    "\"Research scanner\" in the actor assessment. A playbook that uses indicator_confidence_at_least " +
+    "can be triggered by them.";
+  const INDICATOR_EFFECT = "A change takes effect at the next pipeline run, for the records it writes; " +
+    "existing records keep their matches.";
+  const INDICATOR_FILE_NOTE = {
+    refused: "The operator indicator file is refused as it is on disk, so none of its indicators are used; " +
+      "the shipped ones are. Saving replaces it.",
+    unreadable: "The operator indicator file cannot be read (a link, not a regular file, or a read error), " +
+      "so none of its indicators are used; the shipped ones are. Saving is refused until it is fixed by hand.",
+  };
+
+  // A list of problems, each drawn as text.
+  function problemList(problems) {
+    const items = arr(problems).map(str).filter(Boolean).slice(0, 60);
+    if (!items.length) return null;
+    return el("ul", "indicator-problems", ...items.map((p) => el("li", { cls: "wrap", text: p })));
+  }
+
+  // The counts, the file's state and its problems, redrawn on each refresh; the text area is
+  // drawn once, beside them, so typing survives a refresh.
+  function drawIndicators(p, ctx, formSlot) {
+    const out = [];
+    const shipped = Number.isSafeInteger(p.shipped) ? p.shipped : 0;
+    const operator = Number.isSafeInteger(p.operator) ? p.operator : 0;
+    out.push(el("p", { cls: "indicator-counts", text: p.enabled === false
+      ? "[indicators] is off in config.ini: neither the " + plural(shipped, "shipped indicator", "shipped indicators") +
+        " nor the operator's are used."
+      : "Loaded: " + plural(shipped, "shipped indicator", "shipped indicators") + " and " +
+        plural(operator, "operator indicator", "operator indicators") + "." }));
+    out.push(el("p", { cls: "muted known-effect", text: INDICATOR_EFFECT }));
+    out.push(el("p", { cls: "muted" }, "Entries use the format of the shipped files, described in ",
+      el("span", { cls: "mono", text: "detections/README.md" }), " (Operator indicators). Shipped files are never changed here."));
+    const note = lookup(INDICATOR_FILE_NOTE, p.file, null);
+    if (note) {
+      out.push(notice("bad", note, p.file === "unreadable" && str(p.reason) ? " (" + str(p.reason) + ")" : null,
+        problemList(p.problems)));
+    } else if (arr(p.problems).length) {
+      out.push(notice("warn", "Entries left out of the file:", problemList(p.problems)));
+    }
+    if (p.cut === true) {
+      out.push(notice("warn", "The file is larger than the console takes; only its start is shown."));
+    }
+    const writable = p.writable === true;
+    if (!writable) {
+      out.push(el("p", { cls: "readonly-line", text: state.session.actions === true
+        ? "The operator indicator file cannot be changed from here until it can be read."
+        : "This console is read-only ([ui] actions is off): edit indicators.toml in the state folder by hand." }));
+    }
+    if (!ctx.area) {
+      formSlot.replaceChildren(indicatorForm(ctx, p));
+    }
+    // The text area follows the file unless the operator has typed in it.
+    const text = str(p.text);
+    if (ctx.loaded === null || ctx.area.value === ctx.loaded) {
+      ctx.area.value = text;
+      ctx.loaded = text;
+    }
+    ctx.area.readOnly = !writable;
+    ctx.save.hidden = !writable;
+    return out;
+  }
+
+  function indicatorForm(ctx, p) {
+    const limits = obj(p.limits);
+    const area = el("textarea", { attrs: { id: "indicator-text", name: "text", rows: "16", spellcheck: "false",
+      autocomplete: "off", wrap: "off" } });
+    const status = el("div", { attrs: { "aria-live": "polite" } });
+    const save = el("button", { cls: "btn btn-primary", attrs: { type: "submit" }, text: "Save" });
+    const buttons = el("div", "confirm-buttons", save);
+    const example = el("details", "indicator-example",
+      el("summary", { text: "Example to start from" }),
+      el("pre", { cls: "mono", text: str(p.example) }));
+    const form = el("form", { cls: "indicator-form", attrs: { "aria-label": "Operator indicators" } },
+      el("label", { attrs: { for: "indicator-text" }, text: "indicators.toml in the state folder" }),
+      el("span", { cls: "faint field-hint", text: "TOML [[indicators]] entries; up to " +
+        num(limits.entries || 200) + " entries and " + num(Math.round((limits.bytes || 262144) / 1024)) +
+        " KiB. An empty text removes the file." }),
+      area, buttons, status, example);
+    ctx.area = area;
+    ctx.save = save;
+    ctx.status = status;
+    // The text is taken once, at submit: the confirmed save sends exactly the text the
+    // confirmation is for, with its hash, whatever the field holds by then.
+    const send = async (text, hash) => {
+      try {
+        const body = { text: text, confirmed: hash !== null };
+        if (hash !== null) body.confirm_hash = hash;
+        const res = obj(await apiPost(API.indicatorsSave, body));
+        status.replaceChildren(notice("ok", res.changed === false ? "No change: the file already holds this text."
+          : res.removed === true ? "Removed the operator indicator file." : "Saved the operator indicators."));
+        ctx.loaded = null;
+        await ctx.reload();
+      } catch (err) {
+        if (err.status === 401) return;
+        if (err.fileConfirmation && hash === null) {
+          const c = err.fileConfirmation;
+          openConfirm(buttons, {
+            title: c.replaces ? "Replace the refused indicator file?" : "Save the operator indicators?",
+            rows: indicatorConfirmRows(c),
+            note: (c.replaces ? "The file on disk is refused; this text replaces it. " : "") + INDICATOR_CONFIRM_TEXT,
+            confirmLabel: "Save",
+            onConfirm: () => send(text, c.hash),
+          });
+          return;
+        }
+        status.replaceChildren(notice("bad", "The indicators were not saved: ",
+          el("span", { cls: "wrap", text: err.message }), problemList(err.problems)));
+      }
+    };
+    form.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      status.replaceChildren();
+      send(area.value, null);
+    });
+    return form;
+  }
+
+  // The ids a save adds, changes and removes, each list bounded, as text.
+  function indicatorConfirmRows(c) {
+    const rows = [];
+    for (const [key, label] of [["added", "Added"], ["changed", "Changed"], ["removed", "Removed"]]) {
+      const ids = arr(c[key]).map(str);
+      const more = obj(c.more)[key] || 0;
+      if (!ids.length && !more) continue;
+      rows.push([label, el("span", { cls: "mono indicator-ids",
+        text: ids.join(", ") + (more ? ", and " + num(more) + " more" : "") })]);
+    }
+    return rows;
   }
 
   // ---- settings: known sources --------------------------------------------------------------

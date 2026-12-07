@@ -138,6 +138,38 @@ console's default views. Use `never_act_on` for networks that must never be acte
 are still worth studying, such as a partner's range; use `[known_sources]` for traffic the
 operator generates.
 
+## Operator indicators
+
+The operator's own indicators live in `indicators.toml` in the state folder (`--state-dir`,
+`<reports>/state` by default), in the format of the shipped files in
+`detections/indicators/` (`detections/README.md`). The console's Settings screen edits the
+file as text; it may also be edited by hand.
+
+| Rule | Value |
+|---|---|
+| Size | Up to 256 KiB. |
+| Entries | Up to 200. |
+| Characters | No control character other than newline and tab, and no invisible format character. |
+| Ids | Not an id a shipped indicator uses, and each once in the file. |
+| Entries | Each passes the model of the shipped files: types, lengths, patterns, classes, sources. |
+
+How the two sets combine:
+
+- Every reader that has a state folder (each pipeline run, the console, `python -m agents
+  behaviours`) loads the shipped indicators of `[indicators]` first, then the operator's.
+  Each pipeline run reads the file afresh.
+- An operator entry whose id a shipped entry uses, or that repeats an id earlier in the
+  file, is left out and reported; it never replaces or hides a shipped entry.
+- A missing file is silent. A file that cannot be read (a link, not a regular file, a read
+  error), or whose content is refused, is left out whole and reported with one log line
+  that quotes no value; the shipped indicators still apply and the Settings screen shows
+  the problem.
+- `[indicators] enabled = false` turns the operator's indicators off with the shipped ones.
+- The on/off choices in `rule_choices.toml` (the Rules screen) apply to operator
+  indicators as to shipped ones.
+- A match is stored on the record at triage, so an indicator labels the records written
+  after it is added; existing records keep their matches.
+
 ## Operator lines in environment files
 
 The HTTP trap serves `/.env` and its variants (`.env.production`, `.env.local`,

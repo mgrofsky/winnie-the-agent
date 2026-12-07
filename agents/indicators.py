@@ -349,19 +349,17 @@ def _on(value) -> bool:
     return str(value).strip().lower() in ("1", "true", "yes", "on")
 
 
-def _section(cp) -> dict:
-    return cp["indicators"] if cp is not None and "indicators" in cp else {}
-
-
 def configured_path(cp, repo_root: Path = REPO_ROOT) -> Path:
     """``[indicators] path``: a directory of TOML files or one file, relative to the
     repository; empty means the shipped files."""
-    raw = str(_section(cp).get("path", "")).strip()
+    section = cp["indicators"] if cp is not None and "indicators" in cp else {}
+    raw = str(section.get("path", "")).strip()
     return (Path(raw) if Path(raw).is_absolute() else repo_root / raw) if raw else DEFAULT_DIR
 
 
 def enabled(cp) -> bool:
-    return _on(_section(cp).get("enabled", "true"))
+    section = cp["indicators"] if cp is not None and "indicators" in cp else {}
+    return _on(section.get("enabled", "true"))
 
 
 def from_config(cp, repo_root: Path = REPO_ROOT) -> Optional[IndicatorSet]:

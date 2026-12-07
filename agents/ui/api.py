@@ -1147,7 +1147,9 @@ class Api:
     # or None when ``[connector.internetdb]`` is off.
     shodan: Optional[Callable] = None
     # ``agents.indicators.IndicatorSet`` for the provenance of a record's indicator
-    # matches (sources, report date, notes), or None when ``[indicators]`` is off.
+    # matches (sources, report date, notes), or None when ``[indicators]`` is off; or the
+    # console's live view (``indicators.for_console``). A set is wrapped in a live view
+    # that adds the operator's file in ``<state>/indicators.toml``.
     indicators: Optional[object] = None
     # ``[ui] map_home`` (latitude, longitude) and ``map_label``: where and how the map draws
     # the sensor. Without a position it is drawn at ``MAP_HOME_DEFAULT``.
