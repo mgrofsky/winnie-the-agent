@@ -2995,7 +2995,7 @@ off. The rule files stay as shipped. The console's Rules screen writes it
 - A file that is refused (too large, not TOML, the wrong shape, a link or not a regular
   file) is logged and the shipped defaults apply. The Rules screen shows the reason and
   keeps its switches read-only until the file is fixed or removed.
-- The choices apply to operator indicators as to shipped ones.
+- The choices apply to operator indicators and operator behaviour rules as to shipped ones.
 
 ### Adding an indicator from the console
 

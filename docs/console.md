@@ -39,7 +39,7 @@ On a remote host, reach it with `ssh -L 8480:127.0.0.1:8480 <host>`. Sign-in, ac
 | `8` | Map | [operations.md](operations.md#map) |
 | `9` | Feeds: threat feeds and rule sources, with the "Show rule titles" switch | [operations.md](operations.md#the-feeds-screen) |
 | `0` | Rules: the shipped rules, a switch for each, "Also covered by", and turning off what a rule source covers | [operations.md](operations.md#rules) |
-| none | Settings: known sources, and `config.ini` as the console read it | [Settings](#settings) |
+| none | Settings: known sources, operator indicators and behaviour rules, and `config.ini` as the console read it | [Settings](#settings) |
 
 A record page shows the **Actor assessment** of the record's source, and the Records screen
 shows each source's label and an **Actor** filter group; see
@@ -51,8 +51,8 @@ and [operations.md](operations.md#rules).
 
 ## Settings
 
-Settings sits in the System group of the navigation. It has three parts: Known sources,
-Indicators and Configuration.
+Settings sits in the System group of the navigation. It has four parts: Known sources,
+Indicators, Behaviour rules and Configuration.
 
 ### Known sources
 
@@ -204,7 +204,7 @@ one.
 Configuration is changed in `config.ini`. The SSH trap, the listeners, the match loop and
 the console read it when they start, so a change to their sections takes effect after a
 restart of that process. The scheduled agents run reads it again at each run. GET
-`/api/settings` serves both parts to a signed-in session; the console has no route that
+`/api/settings` serves every part to a signed-in session; the console has no route that
 writes `config.ini`.
 
 ## Feeds: adding a feed
