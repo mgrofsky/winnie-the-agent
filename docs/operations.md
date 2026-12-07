@@ -1840,6 +1840,12 @@ fetch.
   redirect (release downloads on code hosts do). The fetch then follows one redirect to an
   `https` URL on port 443 of one of those hosts, checks and pins that host's address the
   same way, and sends the key header only to the first host. Custom feeds cannot set it.
+- `show_titles` (true or false, default true) on a rule source's `[catalog.<id>]` table or
+  `[[custom]]` entry shows or hides its rule titles and authors
+  ([Hiding titles](#what-a-match-looks-like-1)). A list source refuses it.
+- `[titles] hidden = ["<source id>", ...]` lists the rule sources whose titles stay hidden
+  after the source is gone: distinct source ids, at most 500. The Feeds screen rewrites it
+  on every change it makes; a source that exists and shows its titles is never hidden by it.
 
 ### TAXII collections
 
@@ -1893,6 +1899,10 @@ stale badge, the next run and the last error. With actions on it also:
   key header and key name), off until switched on, and removes one; a rule source takes a
   rule kind and format, and a `folder` source a path inside `[feeds] rules_dir` once
   symlinks are followed (with `rules_dir` unset the console adds no folder source);
+- shows or hides a rule source's titles with its "Show rule titles" switch
+  (`POST /api/feeds/titles` with `{"id", "show_titles"}`): hiding covers matches already
+  stored, and showing applies to matches stored from then on
+  ([Hiding titles](#what-a-match-looks-like-1));
 - tests a saved feed or the one being added.
 
 Every change is checked as `feeds.toml` is, and a custom URL must be https, port 443, with no
@@ -2809,6 +2819,8 @@ refused with the number that matched, and nothing is decided. Each audit record 
 `reports/response/` carries `batch` (`id`, `size`, `via: cli`), shared by the decisions of
 one command.
 
+### Behaviour report
+
 To see what the behaviour rules and indicators match over a log, run `behaviours`:
 
 ```bash
@@ -2824,7 +2836,12 @@ It prints JSON with:
   record ids (default 5); `unidentified_share` repeats the unidentified class's shares;
 - `regular_interval`: per `regular_interval` rule, the verified sources with any
   authentication attempt on a campaign (`sources_with_attempts`), the sources the rule
-  matched (`sources_matched`) and their `share`, in all and per service.
+  matched (`sources_matched`) and their `share`, in all and per service;
+- `rules_off_by_choice`: the rule ids turned off in `rule_choices.toml`
+  ([Rule choices](#rule-choices)), as `behaviour <id>` or `indicator <id>`, and
+  `rule_choices_error` when that file is refused;
+- `inactive_rules`: the behaviour rules waiting for their data file, each with the reason
+  and the file's own `enabled`.
 
 `--rules <folder or file>` reads the behaviour rules from there instead of `[behaviours]
 path`, with the data folder from `[behaviours] data_path`. To see how a rule does at other
@@ -2847,6 +2864,33 @@ it removes, so the state directory is left as it was. Reverse DNS stays off what
 yet ended are not evaluated. On another stack, replace `lab` with your own
 `docker compose` command line.
 
+### Rule choices
+
+`<state-dir>/rule_choices.toml` turns single shipped indicator and behaviour rules on or
+off. The rule files stay as shipped. The console's Rules screen writes it
+([Rules](#rules)), and it can be edited by hand:
+
+```toml
+[indicators]
+"example-indicator" = false
+
+[behaviours]
+"example-behaviour" = true
+```
+
+- A choice wins over the shipped default in both directions: over a behaviour rule's own
+  `enabled`, and over an indicator, which is on unless chosen off. A choice for an id that
+  is not shipped is kept and does nothing.
+- Triage reads it at each run, and `python -m agents behaviours` applies it too. Rules read
+  with `behaviours --rules` are taken as written; indicators still follow the choices.
+- The file holds only `[indicators]` and `[behaviours]`, each a table of `"<id>" = true` or
+  `false`, with ids of lower-case letters, digits, `.`, `_` and `-` (2 to 64 characters). It
+  is read with a limit of 64 KiB and 2,000 choices, never through a link, and written owner
+  only (0600), atomically, and read back before the swap.
+- A file that is refused (too large, not TOML, the wrong shape, a link or not a regular
+  file) is logged and the shipped defaults apply. The Rules screen shows the reason and
+  keeps its switches read-only until the file is fixed or removed.
+
 ## Operator console
 
 `python -m agents ui` is a local web console over the same files the CLI reads. It shows:
@@ -2862,7 +2906,9 @@ yet ended are not evaluated. On another stack, replace `lab` with your own
 - daily digests;
 - how the decoy is being adjusted (Decoy);
 - playbooks and detections;
-- the threat feeds and their state (Feeds, see [The Feeds screen](#the-feeds-screen)).
+- the threat feeds and their state (Feeds, see [The Feeds screen](#the-feeds-screen));
+- the shipped indicator and behaviour rules, with their switches (Rules, see
+  [Rules](#rules)).
 
 It is read-only by default. It never calls a model and never shows configuration or
 secrets. The CLI commands keep working alongside it: the console only reads the files the
@@ -3343,10 +3389,65 @@ it needs a decision. It has three parts:
 
 Times are relative, with the exact UTC time on hover, as on the other screens.
 
+### Rules
+
+The Rules screen (key `0`) lists the shipped indicators and behaviour rules, one table
+each, with these columns:
+
+| Column | Shows |
+|---|---|
+| Rule | the label and id; a behaviour rule waiting for its data file says so and why |
+| Kind | indicator or behaviour, with the indicator's type or the rule's kind |
+| Class | an indicator's class |
+| Techniques | the rule's ATT&CK technique ids ([`techniques`](../detections/README.md#indicator-lists)) |
+| On | the switch, with the shipped default when a choice differs from it |
+| Recent records | the records of the window the rule matched |
+| Also covered by | the fetched rules (`rule.<source id>.<rule id>`, title and author) that matched the same records, with their counts, at most 10 and a "more" count; and the rule sources with matches of the same ATT&CK technique on any record of the window |
+
+The window is the last 7 days (`days`, 1 to 30). Reading stops at 5,000 records, newest
+first, or after 2 seconds, and the screen says when it was cut. Fetched rule titles follow
+`show_titles`: a hidden source shows its rule ids and no author.
+
+A switch writes the choice to [`rule_choices.toml`](#rule-choices); triage uses it from
+its next run. A switch back to the shipped default removes the choice, so the rule follows
+a later change of its default.
+
+**Turning off what a source covers.** The bulk action takes a rule source that is on now
+(a rule source in `feeds.toml`, or `suricata` with `[suricata]` on; none while `[rules]` is
+off), a minimum number of records (default 5) and the number of days. A shipped rule is
+covered when it is on and active, matched at least the minimum, and every record of the
+window it matched also has a match of a rule from that source. **Preview** lists the
+covered rules with their record counts; **Turn these off** asks for confirmation and turns
+them all off as one audited change. Each comes back with its own switch. A rule that ships off
+and was turned on by choice has its choice removed. The apply reads the records again and
+is refused when the list differs from the preview, when the preview's window was cut (the
+button stays disabled; preview with fewer days), or when the source covers nothing.
+
+The screen is read-only without actions and while `rule_choices.toml` is refused. A
+notice names an `[indicators]` or `[behaviours]` section that is off in config.ini, since
+those rules do not run whatever their switch says.
+
+Routes (the POSTs under the same session, CSRF, actions and body-size checks as every
+console change):
+
+| Route | Takes | Answers |
+|---|---|---|
+| `GET /api/rules` | `days` | the rules with `on`, `default_on`, `chosen`, `records`, `covered_by`, `technique_sources`; `writable`, `error`, `sources`, `records_read`, `records_cut` |
+| `GET /api/rules/covered` | `source`, `min_records`, `days` | the preview: `rules`, `preview_hash`, `records_read`, `records_cut`; 400 for a source that is not a rule source that is on |
+| `POST /api/rules/switch` | `{"kind": "indicator" \| "behaviour", "id", "on"}` | `changed` false when the rule already was so |
+| `POST /api/rules/bulk_off` | `{"source", "min_records", "days", "preview_hash"}` | `batch` and `turned_off`; 409 when the list changed or the window was cut, 400 when nothing is covered |
+
+Each change first writes an audit record, `reports/response/<time>-rule-<random hex>.json`,
+under the key `rule`: the action, the kind and id, the shipped default, whether the choice
+was stored or removed, and `ui:<operator>`; for the bulk action the batch id, the source,
+the minimum, the days and each rule's kind, id and record count, without fetched titles.
+If the audit record cannot be written nothing changes.
+
 ### Turning actions on
 
-With actions on, the console can approve, reject and unblock, enforce a tracked entry, and
-change and test threat feeds ([The Feeds screen](#the-feeds-screen)).
+With actions on, the console can approve, reject and unblock, enforce a tracked entry,
+change and test threat feeds ([The Feeds screen](#the-feeds-screen)), and turn shipped rules
+on and off ([Rules](#rules)).
 It calls the same functions as `python -m agents approve`, `reject`, `unblock` and
 `enforce`, so every gate those commands have
 still applies (source re-checks at approval time, the queue lock, expiry). Decisions are
@@ -3361,7 +3462,7 @@ docker compose -f docker-compose.yml -f docker-compose.ui-actions.yml --profile 
 ```
 
 Actions need write access to the agent data (the approval queue, the blocklist, the
-`response/` audit records under `reports/`, and `feeds.toml` in the state directory). The overlay and the event log stay
+`response/` audit records under `reports/`, and `feeds.toml` and `rule_choices.toml` in the state directory). The overlay and the event log stay
 read-only. In Docker the console holds no connector secrets, so approve `open_ticket` and
 `block_webhook` items with the CLI in the `agents` container, which has them. With track
 before enforce on, approving `block_webhook` only tracks the source and calls nothing, so
