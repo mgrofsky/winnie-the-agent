@@ -533,9 +533,10 @@ def _behaviour_rows(recs: list[TriageRecord]) -> list[Row]:
     if parts:
         rows.append(_row("behaviour", "Activity: " + ", ".join(parts), "record"))
     matched: dict[str, str] = {}
+    operator: dict[str, str] = {}
     for r in recs:
         for b in r.behaviours:
-            matched.setdefault(b.id, b.label)
+            (operator if b.origin == "operator" else matched).setdefault(b.id, b.label)
     for bid in sorted(matched):
         rows.append(_row("behaviour", f"Behaviour: {clean_text(matched[bid], 120)}", "behaviour"))
     tokens = {t for r in recs for t in r.honeytokens}
@@ -546,7 +547,18 @@ def _behaviour_rows(recs: list[TriageRecord]) -> list[Row]:
     for s in signals:
         rows.append(_row("behaviour", triage.SIGNAL_ACTIONS.get(s, s.replace("_", " ")),
                          "record"))
-    return _capped(rows, "behaviour", "behaviour facts")
+    kept = _capped(rows, "behaviour", "behaviour facts")
+    # The operator's rules take only the room the other rows leave, so they never push one
+    # out; past it, the last row says how many were left out.
+    room = ROWS_PER_CATEGORY - len(kept)
+    mine = [x for x in (_row("behaviour", f"Operator rule: {clean_text(operator[bid], 120)}",
+                             "behaviour") for bid in sorted(operator)) if x is not None]
+    if room <= 0 or not mine:
+        return kept
+    if len(mine) > room:
+        more = _row("behaviour", f"{len(mine) - (room - 1)} more operator rules", "record")
+        mine = mine[:room - 1] + ([more] if more else [])
+    return kept + mine
 
 
 def _against_rows(recs: list[TriageRecord]) -> list[Row]:

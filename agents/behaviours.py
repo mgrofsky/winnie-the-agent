@@ -94,10 +94,10 @@ from pathlib import Path
 from typing import Annotated, Iterable, Literal, Optional, Union
 from urllib.parse import unquote, unquote_plus
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError, \
-    field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, TypeAdapter, ValidationError, \
+    field_validator, model_serializer, model_validator
 
-from agents import REPO_ROOT
+from agents import REPO_ROOT, operatorfile, statefile
 from agents.chain import ITEMS_PER_SLOT, SERVICES, Ledger
 from agents.indicators import (ID_PATTERN, MAX_TECHNIQUES, Confidence, IndicatorClass,
                                check_techniques)
@@ -154,6 +154,13 @@ class _Rule(Strict):
     notes: str = Field(default="", max_length=1000)
     # ATT&CK technique ids the rule stands for, when known.
     techniques: list[str] = Field(default_factory=list, max_length=MAX_TECHNIQUES)
+    # Where the rule was loaded from: "shipped" (the rule files) or "operator" (the
+    # operator's file in the state folder). Never read from a file.
+    _origin: str = PrivateAttr(default="shipped")
+
+    @property
+    def origin(self) -> str:
+        return self._origin
 
     @field_validator("techniques")
     @classmethod
@@ -505,6 +512,47 @@ class SecretFiles(_Rule):
         return None
 
 
+class SecretIndex:
+    """The file names and fragments of several ``secret_files`` rules in one index, so a
+    token costs the same dictionary probes however many rules there are. ``kinds_of``
+    gives, for each rule in order, what its ``kind_of`` gives: the longest file name match,
+    else the first directory fragment by position and length."""
+
+    def __init__(self, rules: Iterable[SecretFiles]) -> None:
+        self.rules = list(rules)
+        self._files: dict = defaultdict(list)
+        self._dirs: dict = defaultdict(list)
+        for i, rule in enumerate(self.rules):
+            for key, kind in rule._files.items():
+                self._files[key].append((i, kind))
+            for key, kind in rule._dirs.items():
+                self._dirs[key].append((i, kind))
+        self._heads = {key[0] for key in self._dirs}
+        self._with_dirs = frozenset(i for i, rule in enumerate(self.rules) if rule._dirs)
+
+    def kinds_of(self, token: str) -> list[Optional[str]]:
+        out: list[Optional[str]] = [None] * len(self.rules)
+        parts = secret_parts(token)
+        for n in range(min(SECRET_PARTS_MAX, len(parts)), 0, -1):
+            for i, kind in self._files.get(parts[-n:], ()):
+                if out[i] is None:
+                    out[i] = kind
+        waiting = {i for i in self._with_dirs if out[i] is None}
+        if not waiting:
+            return out
+        for i in range(len(parts)):
+            if parts[i] not in self._heads:
+                continue                     # no fragment starts with this part
+            for n in range(1, min(SECRET_PARTS_MAX, len(parts) - i) + 1):
+                for j, kind in self._dirs.get(parts[i:i + n], ()):
+                    if j in waiting:
+                        out[j] = kind
+                        waiting.discard(j)
+                if not waiting:
+                    return out
+        return out
+
+
 Rule = Annotated[Union[DiscoveryThenUse, AdaptiveRetries, ObjectEnumeration, RecoveryProbing,
                        MarkerReuse, SingleProbe, ServiceChain, ClientMix, PathSet,
                        OrderedSequence, RegularInterval, SecretFiles, PairedLoads,
@@ -581,6 +629,9 @@ class BehaviourMatch(Strict):
     interval: Optional[IntervalStats] = None
     # File rules: the file names the match counted (attacker-chosen, shown as text).
     names: list[str] = Field(default_factory=list, max_length=NAMES_KEPT)
+    # "operator" for a match of a rule from the operator's file; absent for a shipped rule,
+    # so a record without operator rules is written as before the key existed.
+    origin: Optional[Literal["operator"]] = None
 
     @field_validator("names")
     @classmethod
@@ -588,6 +639,34 @@ class BehaviourMatch(Strict):
         if not all(isinstance(n, str) and 0 < len(n) <= FILE_NAME_MAX for n in v):
             raise ValueError(f"a file name is 1 to {FILE_NAME_MAX} characters")
         return v
+
+    @model_serializer(mode="wrap")
+    def _without_origin(self, handler):
+        out = handler(self)
+        if self.origin is None and isinstance(out, dict):
+            out.pop("origin", None)
+        return out
+
+
+def _matched(rule, **fields) -> BehaviourMatch:
+    """A match of ``rule``, marked when the rule is the operator's."""
+    return BehaviourMatch(id=rule.id, kind=rule.kind, label=rule.label,
+                          confidence=rule.confidence,
+                          origin="operator" if rule.origin == "operator" else None, **fields)
+
+
+MAX_MATCHES = 100              # shipped matches kept per record
+MAX_OPERATOR_MATCHES = 50      # operator matches kept per record, after the shipped ones
+MAX_RECORD_MATCHES = MAX_MATCHES + MAX_OPERATOR_MATCHES
+
+
+def kept(matches: Iterable[BehaviourMatch]) -> list[BehaviourMatch]:
+    """The matches a record keeps: the shipped rules' matches in order, cut as with no
+    operator file, then the operator rules' in their own allowance, so they never push a
+    shipped match off."""
+    matches = list(matches)
+    return ([m for m in matches if m.origin is None][:MAX_MATCHES]
+            + [m for m in matches if m.origin is not None][:MAX_OPERATOR_MATCHES])
 
 
 # ---- evaluation (each returns (count, matched requests) or None) ---------------------------
@@ -726,22 +805,26 @@ def _path_set(rule: PathSet, reqs: list):
 def _ordered_sequence(rule: OrderedSequence, reqs: list):
     """The first run of the steps in order on one host name and port inside the window,
     with the retries that belong to its steps. Each start reads ahead at most to the end of
-    its window."""
+    its window. With ``interleaved``, a start that reads to the last request without
+    finishing means no later start on that host name and port can finish (each step is
+    taken at the earliest request that fits it), so those starts are not read again."""
     ordered = sorted(reqs, key=lambda r: r.ts)         # stable: log order within a second
     keys = [set_path(r.path) for r in ordered]
     places = [(r.dst_port, _host_name(r.host)) for r in ordered]
     steps = rule.steps
+    exhausted: set = set()
 
     def fits(i: int, step: SequenceStep) -> bool:
         return ordered[i].method in step.methods and keys[i] == step.path
 
     for i in range(len(ordered)):
-        if not fits(i, steps[0]):
+        if not fits(i, steps[0]) or places[i] in exhausted:
             continue
-        hits, done = [i], 1
+        hits, done, ran_out = [i], 1, True
         for j in range(i + 1, len(ordered)):
             if done == len(steps) or (ordered[j].ts - ordered[i].ts).total_seconds() \
                     > rule.window_seconds:
+                ran_out = False
                 break
             last = ordered[hits[-1]]
             same = places[j] == places[i]
@@ -753,9 +836,12 @@ def _ordered_sequence(rule: OrderedSequence, reqs: list):
                     and fits(hits[-1], steps[done - 1]):
                 hits.append(j)
             elif not rule.interleaved:
+                ran_out = False
                 break
         if done == len(steps):
             return len(steps), [ordered[h] for h in hits]
+        if ran_out and rule.interleaved:
+            exhausted.add(places[i])
     return None
 
 
@@ -795,15 +881,29 @@ def request_tokens(r) -> list[str]:
     return out
 
 
-def _secret_files(rule: SecretFiles, reqs: list):
+def _secret_files(rule: SecretFiles, reqs: list, named: Optional[list] = None):
     """The HTTP form: the kinds named by the request paths and query values inside a window,
-    when they reach ``http_min_kinds``. A request counts each kind its texts name once."""
+    when they reach ``http_min_kinds``. A request counts each kind its texts name once.
+    ``named``: the kinds each request names for this rule, when already looked up."""
     items = []
-    for r in reqs:
-        for kind in sorted({k for k in map(rule.kind_of, request_tokens(r)) if k}):
+    for n, r in enumerate(reqs):
+        found = named[n] if named is not None else \
+            {k for k in map(rule.kind_of, request_tokens(r)) if k}
+        for kind in sorted(found):
             items.append((r.ts, kind, r))
     best = _most_kinds(rule.window_seconds, items)
     return best if best and best[0] >= rule.http_min_kinds else None
+
+
+def _named_kinds(index: SecretIndex, token_lists: list[list[str]]) -> list[list[set]]:
+    """For each rule of ``index``, the kinds each list of tokens names (one set per list)."""
+    out: list[list[set]] = [[set() for _ in token_lists] for _ in index.rules]
+    for n, tokens in enumerate(token_lists):
+        for token in tokens:
+            for i, kind in enumerate(index.kinds_of(token)):
+                if kind:
+                    out[i][n].add(kind)
+    return out
 
 
 
@@ -912,15 +1012,23 @@ def _incrementing_names(rule: IncrementingNames, files: list):
     """The group with the most distinct names written inside one window of
     ``window_seconds``, when it reaches ``min_files``. Every write counts toward its window
     (at most the campaign's 300 file operations); a name written twice in one window is one
-    file."""
+    file. A window whose distinct names cannot reach ``min_files`` or beat the best so far
+    is not gathered."""
     best = None
     for group, members in _groups(_writes(rule, files), rule.near_spread > 0).items():
         if len({m[1] for m in members}) < rule.min_files:
             continue
         start = 0
+        names: Counter = Counter()
         for end in range(len(members)):
+            names[members[end][1]] += 1
             while (members[end][0] - members[start][0]).total_seconds() > rule.window_seconds:
+                names[members[start][1]] -= 1
+                if not names[members[start][1]]:
+                    del names[members[start][1]]
                 start += 1
+            if len(names) < rule.min_files or (best is not None and len(names) <= best[0]):
+                continue
             held = _distinct(members[start:end + 1])
             if group[0] == "near":
                 held = _within_spread(held, rule.near_spread)
@@ -1016,18 +1124,24 @@ class RuleSet:
         reqs = list(requests)
         if not reqs:
             return []
+        # The secret_files rules look their tokens up once, in one index.
+        secret = SecretIndex(self.secret_rules())
+        named = _named_kinds(secret, [request_tokens(r) for r in reqs]) \
+            if secret.rules else []
+        named_by = {id(rule): named[i] for i, rule in enumerate(secret.rules)}
         out = []
         for rule in self.rules:
             if not rule.enabled or rule.kind not in _EVAL:
                 continue
-            found = _EVAL[rule.kind](rule, reqs)
+            if rule.kind == "secret_files":
+                found = _secret_files(rule, reqs, named_by[id(rule)])
+            else:
+                found = _EVAL[rule.kind](rule, reqs)
             if found is None:
                 continue
             count, hits = found
             first, last = _seq_span(hits)
-            out.append(BehaviourMatch(id=rule.id, kind=rule.kind, label=rule.label,
-                                      confidence=rule.confidence, count=max(1, count),
-                                      first_seq=first, last_seq=last))
+            out.append(_matched(rule, count=max(1, count), first_seq=first, last_seq=last))
         return out
 
 
@@ -1039,23 +1153,22 @@ class RuleSet:
         """The ``secret_files`` matches of one shell session: ``lines`` are the time of each
         command line and the arguments of its commands (``triage.shell_arguments``); a
         line counts each kind once. Uses ``min_kinds``. With ``span_seconds`` (lines with
-        no time of their own), a rule whose window is shorter is not evaluated."""
-        rules = self.secret_rules()
+        no time of their own), a rule whose window is shorter is not evaluated. Each
+        argument is looked up once for all the rules (``SecretIndex``)."""
+        rules = [r for r in self.secret_rules()
+                 if span_seconds is None or span_seconds <= r.window_seconds]
         if not rules:
             return []
         lines = list(lines)
+        index = SecretIndex(rules)
+        named = _named_kinds(index, [args for _, args in lines])
         out = []
-        for rule in rules:
-            if span_seconds is not None and span_seconds > rule.window_seconds:
-                continue
-            items = []
-            for ts, args in lines:
-                for kind in {k for k in map(rule.kind_of, args) if k}:
-                    items.append((ts, kind, None))
+        for i, rule in enumerate(rules):
+            items = [(ts, kind, None) for (ts, _), kinds in zip(lines, named[i])
+                     for kind in kinds]
             best = _most_kinds(rule.window_seconds, items)
             if best and best[0] >= rule.min_kinds:
-                out.append(BehaviourMatch(id=rule.id, kind=rule.kind, label=rule.label,
-                                          confidence=rule.confidence, count=best[0]))
+                out.append(_matched(rule, count=best[0]))
         return out
 
     def evaluate_files(self, files: Iterable) -> list[BehaviourMatch]:
@@ -1072,9 +1185,8 @@ class RuleSet:
             if found is None:
                 continue
             count, names = found
-            out.append(BehaviourMatch(id=rule.id, kind=rule.kind, label=rule.label,
-                                      confidence=rule.confidence, count=max(1, count),
-                                      names=[n[:FILE_NAME_MAX] for n in names[:NAMES_KEPT]]))
+            out.append(_matched(rule, count=max(1, count),
+                                names=[n[:FILE_NAME_MAX] for n in names[:NAMES_KEPT]]))
         return out
 
     def kinds(self) -> dict[str, str]:
@@ -1100,9 +1212,7 @@ class RuleSet:
                 continue
             stages = [ChainStage(**{**s, "count": min(s["count"], STAGE_COUNT_MAX)})
                       for s in met]
-            out.append(BehaviourMatch(id=rule.id, kind=rule.kind, label=rule.label,
-                                      confidence=rule.confidence, count=len(stages),
-                                      stages=stages))
+            out.append(_matched(rule, count=len(stages), stages=stages))
         return out
 
     def mix_rules(self) -> list[ClientMix]:
@@ -1124,9 +1234,7 @@ class RuleSet:
                 continue
             families = [ClientFamily(name=f["name"][:40], services=f["services"])
                         for f in met[:FAMILIES_KEPT]]
-            out.append(BehaviourMatch(id=rule.id, kind=rule.kind, label=rule.label,
-                                      confidence=rule.confidence, count=len(met),
-                                      families=families))
+            out.append(_matched(rule, count=len(met), families=families))
         return out
 
 
@@ -1159,9 +1267,7 @@ class RuleSet:
                 median_gap_ms=min(int(round(got["median_ms"])), 3_600_000),
                 tolerance_ms=min(int(round(got["tolerance_ms"])), 3_600_000),
                 regular_percent=int(got["gap_share"] * 100))
-            out.append(BehaviourMatch(id=rule.id, kind=rule.kind, label=rule.label,
-                                      confidence=rule.confidence, count=stats.attempts,
-                                      interval=stats))
+            out.append(_matched(rule, count=stats.attempts, interval=stats))
         return out
 
 
@@ -1356,3 +1462,289 @@ def from_config(cp, repo_root: Path = REPO_ROOT) -> Optional[RuleSet]:
     for err in found.errors:
         log.error("behaviour file refused: %s", err)
     return found
+
+
+# ---- the operator's behaviour rules ----------------------------------------------------------
+#
+# The operator adds rules of their own in ``<state dir>/behaviours.toml`` (``OPERATOR_FILE``),
+# in the format of the shipped files, from the console's Settings screen or by hand. The
+# shipped rules load first; an operator rule whose id a shipped rule uses (loaded or
+# inactive), that repeats an id earlier in the file, or that names a ``paths_file`` is left
+# out and reported. A file that cannot be read, or whose content is refused, is left out
+# whole and reported; the shipped rules still apply. ``[behaviours] enabled = false`` turns
+# both off. Shipped and operator rules together stay within ``MAX_RULES``: past it, operator
+# rules are left out, the last first, and named.
+
+OPERATOR_FILE = "behaviours.toml"
+OPERATOR_MAX_BYTES = 256 * 1024
+OPERATOR_MAX_RULES = 50
+RULE_KINDS = frozenset(RuleKind.__args__)
+_RULE = TypeAdapter(Rule)
+
+# A file an operator can start from (synthetic values).
+OPERATOR_EXAMPLE = """\
+# Behaviour rules of this sensor's operator, in the format of detections/behaviours/*.toml.
+
+[[rules]]
+id = "example-admin-paths"
+kind = "path_set"
+label = "example: asked for several admin consoles"
+confidence = "low"
+description = "Three or more of these admin paths within ten minutes."
+paths = ["/example-admin", "/example-console", "/example-manage", "/example-panel"]
+distinctive = ["/example-console"]
+min_paths = 3
+min_distinctive = 1
+window_seconds = 600
+
+[[rules]]
+id = "example-login-then-export"
+kind = "ordered_sequence"
+label = "example: logged in, then asked for an export"
+confidence = "medium"
+window_seconds = 30
+steps = [
+  { path = "/example/login", methods = ["POST"] },
+  { path = "/example/export", methods = ["GET"] },
+]
+"""
+
+
+def operator_path(state_dir) -> Path:
+    return Path(state_dir) / OPERATOR_FILE
+
+
+def _rule_field(err: dict) -> str:
+    """The field a validation error is about: the rule kind's tag is left off the place."""
+    if err.get("type") in ("union_tag_invalid", "union_tag_not_found"):
+        return "field kind"
+    loc = tuple(err.get("loc", ()))
+    if loc and loc[0] in RULE_KINDS:
+        loc = loc[1:]
+    return operatorfile.field_name(loc, "rule")
+
+
+def _rule_message(err: dict) -> str:
+    if err.get("type") in ("union_tag_invalid", "union_tag_not_found"):
+        return "kind must be one of the rule kinds in detections/README.md"
+    return statefile.shown(str(err.get("msg", "not valid")))[:operatorfile.PROBLEM_CHARS]
+
+
+def check_operator_text(text: str, shipped_ids=()) -> operatorfile.OperatorCheck:
+    """Check an operator rule file's text. Never raises; each problem names the rule (by
+    position, and id when it has a valid one) and the field."""
+    doc, problems = operatorfile.parse(text, OPERATOR_MAX_BYTES)
+    if doc is None:
+        return operatorfile.OperatorCheck(problems=problems)
+    problems = operatorfile.other_keys(doc, "rules")
+    items = doc.get("rules", [])
+    if not isinstance(items, list):
+        problems.append("rules is not a list of [[rules]] tables")
+        return operatorfile.OperatorCheck(problems=operatorfile.cap_problems(problems))
+    if len(items) > OPERATOR_MAX_RULES:
+        problems.append(f"more than {OPERATOR_MAX_RULES} rules ({len(items)})")
+        return operatorfile.OperatorCheck(problems=operatorfile.cap_problems(problems))
+    rules: list = []
+    left_out: list[str] = []
+    first: dict[str, int] = {}
+    for index, raw in enumerate(items, 1):
+        where = operatorfile.where(index, raw, "rule")
+        if not isinstance(raw, dict):
+            problems.append(f"{where}: not a table")
+            continue
+        hidden = operatorfile.hidden_field(raw)
+        if hidden is not None:
+            left_out.append(f"{where}: {hidden}: {operatorfile.HIDDEN}")
+            continue
+        if "paths_file" in raw:
+            # Never resolved or opened: an operator rule holds its paths inline.
+            left_out.append(f"{where}: field paths_file: an operator rule lists its paths "
+                            "in paths, not in a file")
+            continue
+        try:
+            rule = _RULE.validate_python(raw)
+        except ValidationError as exc:
+            for err in exc.errors(include_url=False, include_input=False,
+                                  include_context=False)[:10]:
+                problems.append(f"{where}: {_rule_field(err)}: {_rule_message(err)}")
+            continue
+        except (ValueError, TypeError, RecursionError) as exc:
+            problems.append(f"{where}: not valid ({type(exc).__name__})")
+            continue
+        if rule.id in shipped_ids:
+            left_out.append(f"{where}: field id: the id is used by a shipped rule")
+            continue
+        if rule.id in first:
+            left_out.append(f"{where}: field id: the id is used by rule {first[rule.id]}")
+            continue
+        first[rule.id] = index
+        rule._origin = "operator"
+        rules.append(rule)
+    if problems:
+        return operatorfile.OperatorCheck(problems=operatorfile.cap_problems(problems),
+                                          left_out=tuple(left_out))
+    return operatorfile.OperatorCheck(entries=tuple(rules),
+                                      left_out=operatorfile.cap_problems(left_out))
+
+
+def save_problems(text: str, shipped_ids=()) -> list[str]:
+    """Why a save of ``text`` is refused: every problem of ``check_operator_text``, and
+    every rule it would leave out. Empty when the text is accepted as it is."""
+    found = check_operator_text(text, shipped_ids)
+    return list(found.problems) + list(found.left_out)
+
+
+def read_operator(state_dir, shipped_ids=()) -> operatorfile.OperatorState:
+    """The operator rule file in ``state_dir``, checked against ``shipped_ids``. Never
+    raises."""
+    return operatorfile.read(operator_path(state_dir), OPERATOR_MAX_BYTES,
+                             lambda text: check_operator_text(text, shipped_ids))
+
+
+def log_operator(state: operatorfile.OperatorState) -> None:
+    """One log line for a file left out or rules left out; no value from the file."""
+    if state.status == "unreadable":
+        log.error("operator behaviour rules: %s in the state folder cannot be read (%s); the "
+                  "shipped rules apply", OPERATOR_FILE, state.reason)
+    elif state.status == "refused":
+        log.error("operator behaviour rules: %s in the state folder is refused (%d problems); "
+                  "the shipped rules apply", OPERATOR_FILE, len(state.problems))
+    elif state.problems:
+        log.warning("operator behaviour rules: %d rules of %s are left out (an id used "
+                    "already, a paths_file, or a control or invisible character)",
+                    len(state.problems), OPERATOR_FILE)
+
+
+def shipped_ids(rules: Optional[RuleSet]) -> set[str]:
+    """The ids an operator rule may not use: every loaded and inactive rule of ``rules``."""
+    return set(rules.kinds()) if rules is not None else set()
+
+
+def merge(shipped: Optional[RuleSet], operator: operatorfile.OperatorState) -> RuleSet:
+    """The shipped rules, then the operator's. An operator rule never replaces, disables or
+    hides a shipped one: one whose id the shipped set holds is left out. Past ``MAX_RULES``
+    rules in all, the operator rules that do not fit are left out, the last first, and
+    named in ``errors``."""
+    base = shipped if shipped is not None else RuleSet()
+    taken = shipped_ids(base)
+    extra = [r for r in operator.entries if r.id not in taken]
+    errors = list(base.errors)
+    if operator.status == "unreadable":
+        errors.append(f"{OPERATOR_FILE}: cannot be read ({operator.reason})")
+    else:
+        errors += [f"{OPERATOR_FILE}: {p}" for p in operator.problems]
+    extra, over = _fitted(base, extra)
+    if over:
+        errors.append(over)
+    if not extra and len(errors) == len(base.errors):
+        return base
+    return RuleSet(list(base.rules) + extra, errors, base.inactive)
+
+
+def _fitted(base: RuleSet, extra: list) -> tuple[list, str]:
+    """The operator rules that fit within ``MAX_RULES`` beside ``base``, and a line naming
+    those left out (the last first), empty when all fit."""
+    room = max(0, MAX_RULES - len(base.rules) - len(base.inactive))
+    if len(extra) <= room:
+        return extra, ""
+    cut = extra[room:]
+    return extra[:room], (f"{OPERATOR_FILE}: {len(cut)} rules left out, more than "
+                          f"{MAX_RULES} rules in all: "
+                          f"{', '.join(r.id for r in reversed(cut))}")
+
+
+def load_all(cp, state_dir, repo_root: Path = REPO_ROOT) -> Optional[RuleSet]:
+    """The behaviour rules every run uses: the shipped ``[behaviours]`` rules and the
+    operator's file in ``state_dir``, read fresh. None when ``[behaviours] enabled`` is off.
+    The one way a reader with a state folder loads behaviour rules."""
+    shipped = from_config(cp, repo_root)
+    if shipped is None or state_dir is None:
+        return shipped
+    operator = read_operator(state_dir, shipped_ids(shipped))
+    log_operator(operator)
+    over = over_cap(shipped, operator)
+    if over:
+        log.warning("operator behaviour rules: %s", over)
+    return merge(shipped, operator)
+
+
+def over_cap(shipped: Optional[RuleSet], operator: operatorfile.OperatorState) -> str:
+    """The line naming the operator rules left out past ``MAX_RULES`` beside ``shipped``,
+    empty when all fit."""
+    base = shipped if shipped is not None else RuleSet()
+    taken = shipped_ids(base)
+    return _fitted(base, [r for r in operator.entries if r.id not in taken])[1]
+
+
+class LiveBehaviours(operatorfile.LiveFile):
+    """The console's behaviour rules: the configured shipped rules (None when
+    ``[behaviours]`` is off), the shipped rules the Rules screen lists (also when off), and
+    the operator file, read again when its signature changes. A file that cannot be read is
+    read again at the next ``refresh``. Thread-safe. Test it with ``is not None``, never by
+    its truth."""
+
+    def __init__(self, configured: Optional[RuleSet], listing, state_dir) -> None:
+        super().__init__(state_dir)
+        self.configured = configured
+        self._listing = listing             # a RuleSet, or a callable returning one
+        self._current = configured
+        self.refresh()
+
+    def listing(self) -> RuleSet:
+        """The shipped rules the Rules screen lists, loaded once."""
+        with self._lock:
+            return self._listing_locked()
+
+    def _listing_locked(self) -> RuleSet:
+        if callable(self._listing):
+            try:
+                found = self._listing()
+            except Exception:  # noqa: BLE001 - the configured rules stand in
+                log.exception("behaviours: the shipped list could not be read")
+                found = None
+            self._listing = found if found is not None else (self.configured or RuleSet())
+        if self._listing is None:
+            self._listing = self.configured or RuleSet()
+        return self._listing
+
+    def path(self) -> Path:
+        return operator_path(self.state_dir)
+
+    def _read(self) -> operatorfile.OperatorState:
+        return read_operator(self.state_dir, shipped_ids(self._listing_locked())
+                             | shipped_ids(self.configured))
+
+    def _log(self, state: operatorfile.OperatorState) -> None:
+        log_operator(state)
+
+    def _take(self, state: operatorfile.OperatorState) -> None:
+        self._current = merge(self.configured, state) if self.configured is not None else None
+
+    @property
+    def current(self) -> Optional[RuleSet]:
+        """The rules in force (shipped and operator), None when ``[behaviours]`` is off."""
+        return self._current
+
+    def listed(self, shipped: Optional[RuleSet]) -> RuleSet:
+        """``shipped`` (the Rules screen's list) with the operator's rules after it."""
+        return merge(shipped, self._operator)
+
+    def kinds(self) -> dict[str, str]:
+        """Each rule's kind by id: the listed shipped rules and the operator's."""
+        return {**self.listing().kinds(),
+                **{r.id: r.kind for r in self._operator.entries}}
+
+
+def console_view(configured: Optional[RuleSet], state_dir, listing=None) -> LiveBehaviours:
+    """A live view over given shipped rules (tests, the lab): ``listing`` is the rules or a
+    callable the Rules screen lists, the configured rules when None."""
+    return LiveBehaviours(configured, listing if listing is not None else configured,
+                          state_dir)
+
+
+def for_console(cp, state_dir, repo_root: Path = REPO_ROOT) -> LiveBehaviours:
+    """The console's live view of ``[behaviours]`` and the operator file in ``state_dir``."""
+    configured = from_config(cp, repo_root)
+    return LiveBehaviours(configured, configured if configured is not None
+                          else (lambda: load_rules(*paths_from_config(cp, repo_root))),
+                          state_dir)

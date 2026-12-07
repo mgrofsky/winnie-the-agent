@@ -252,10 +252,14 @@ def _ui(args, cp: ConfigParser, base: Path, *, data_dir: Path, reports: Path, st
     # The indicators: [indicators] and the operator's file in the state folder, re-read when
     # the file changes.
     live_indicators = indicators_mod.for_console(cp, state)
+    # The behaviour rules likewise: [behaviours] and the operator's behaviours.toml.
+    from agents import behaviours as behaviours_mod
+
+    live_behaviours = behaviours_mod.for_console(cp, state)
 
     def shipped_rules():
         # The configured shipped rules, listed even when their section is off; the console
-        # adds the operator's indicators after them.
+        # adds the operator's indicators and behaviour rules after them.
         from agents.behaviours import load_rules, paths_from_config
 
         def on(section: str) -> bool:
@@ -281,6 +285,7 @@ def _ui(args, cp: ConfigParser, base: Path, *, data_dir: Path, reports: Path, st
               connectors=lambda: runtime.respond_connectors(cp, state),
               sensor=sensor_label(cp), sightings=sightings, geo=geo,
               shodan=internetdb_reader(cp, state), indicators=live_indicators,
+              behaviours=live_behaviours,
               map_home=map_home, map_label=map_label, rule_kinds=_rule_kinds(cp),
               feed_settings=feed_settings, feed_settings_error=feed_error,
               suricata_show_titles=suricata_titles, suricata_on=suricata_on,
@@ -407,12 +412,14 @@ def _behaviours(cp: ConfigParser, log_path: Optional[str], sample: int = 5,
     inactive until their data file is in place are listed under ``inactive_rules``; they
     are not an error. With ``validate`` and no log, only the rule files are checked: a
     refused file is an error. ``rules_path`` (``--rules``), a folder of rule files or one
-    file, is read in place of ``[behaviours] path``, so one log can be checked against
-    copies of a rule with other thresholds. The operator's choices in ``state``'s
-    ``rule_choices.toml`` (the console's Rules screen) turn shipped rules and indicators on
-    or off as in triage; rules read with ``--rules`` are taken as written."""
+    file, is read in place of ``[behaviours] path`` and the operator's rules, so one log can
+    be checked against copies of a rule with other thresholds. Without it, the operator's
+    rules in ``state``'s ``behaviours.toml`` follow the shipped ones, as in triage. The
+    operator's choices in ``state``'s ``rule_choices.toml`` (the console's Rules screen)
+    turn rules and indicators on or off as in triage; rules read with ``--rules`` are taken
+    as written."""
     from agents import rulechoices
-    from agents.behaviours import from_config as rules_from_config
+    from agents.behaviours import load_all as load_rules_all
     from agents.behaviours import load_rules, paths_from_config
     from agents.indicators import load_all as load_indicators
     from agents.rdns import from_config as rdns_from_config
@@ -437,7 +444,7 @@ def _behaviours(cp: ConfigParser, log_path: Optional[str], sample: int = 5,
     if rules_path is not None:
         rules = load_rules(rules_dir, data_dir)
     else:
-        rules = rulechoices.apply_behaviours(rules_from_config(cp), choices)
+        rules = rulechoices.apply_behaviours(load_rules_all(cp, state), choices)
     if rules is None:
         return {"error": "[behaviours] enabled is off"}
     indicators = rulechoices.apply_indicators(load_indicators(cp, state), choices)
@@ -1620,7 +1627,7 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
                 results["triage"] = {"error": log_error}
                 log.error("%s", log_error)
             else:
-                from agents.behaviours import from_config as rules_from_config
+                from agents.behaviours import load_all as load_rules_all
                 from agents.indicators import load_all as load_indicators
                 from agents.rdns import from_config as rdns_from_config
                 from agents.triage import run_triage
@@ -1643,7 +1650,8 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
                         # The shipped indicators and the operator's, read fresh each run.
                         indicators=rulechoices.apply_indicators(load_indicators(cp, state),
                                                                 choices),
-                        rules=rulechoices.apply_behaviours(rules_from_config(cp), choices),
+                        # The shipped behaviour rules and the operator's, read fresh.
+                        rules=rulechoices.apply_behaviours(load_rules_all(cp, state), choices),
                         analyses_store=_analyses_store(cp, state, llm),
                         rdns=rdns_from_config(cp, state), feeds=_feed_matcher(),
                         bazaar=_bazaar_reader(), rule_matches=_rule_reader(),
