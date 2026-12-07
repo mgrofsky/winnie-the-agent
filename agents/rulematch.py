@@ -143,6 +143,15 @@ def stage_lock(state_dir, wait_s: float = 0.0, *, clock=time.monotonic, sleep=ti
         os.close(fd)
 
 
+def flag_value(raw: Optional[str], name: str) -> bool:
+    """A ``[rules]`` true-or-false key such as ``yara_scan_events``: absent or empty is on;
+    a word other than ``true false yes no on off 1 0`` raises ConfigError."""
+    word = (raw or "").strip().lower()
+    if word not in ("", "true", "false", "yes", "no", "on", "off", "1", "0"):
+        raise ConfigError(f"[rules] {name} must be true or false")
+    return word in ("", "true", "yes", "on", "1")
+
+
 @dataclass(frozen=True)
 class RulesSettings:
     """``[rules]``. ``feeds`` is the ``[feeds]`` settings the rule sources come from."""
@@ -242,11 +251,8 @@ class RulesSettings:
             correlation_max_timespan=num("correlation_max_timespan",
                                          d.correlation_max_timespan, 1, 30 * 86_400))
         y = yaramatch.Limits()
-        events_raw = (local.get("yara_scan_events", "") or "").strip().lower()
-        if events_raw not in ("", "true", "false", "yes", "no", "on", "off", "1", "0"):
-            raise ConfigError("[rules] yara_scan_events must be true or false")
         yara = yaramatch.Limits(
-            scan_events=events_raw in ("", "true", "yes", "on", "1"),
+            scan_events=flag_value(local.get("yara_scan_events"), "yara_scan_events"),
             max_event_chars=num("yara_max_event_chars", y.max_event_chars, 64, 65_536),
             event_timeout_s=num("yara_event_timeout_s", y.event_timeout_s, 1, 60),
             max_file_bytes=num("yara_max_file_bytes", y.max_file_bytes, 1024,
@@ -267,9 +273,7 @@ class RulesSettings:
             file_wait_s=num("yara_file_wait_s", y.file_wait_s, 0, 86_400, float),
             file_retries=num("yara_file_retries", y.file_retries, 0, 100))
         s = stixmatch.Limits()
-        feed_raw = (local.get("stix_feed_store", "") or "").strip().lower()
-        if feed_raw not in ("", "true", "false", "yes", "no", "on", "off", "1", "0"):
-            raise ConfigError("[rules] stix_feed_store must be true or false")
+        feed_store = flag_value(local.get("stix_feed_store"), "stix_feed_store")
         stix = stixmatch.Limits(
             max_file_bytes=num("stix_max_file_bytes", s.max_file_bytes, 1024,
                                16 * 1024 * 1024),
@@ -296,7 +300,7 @@ class RulesSettings:
             max_window_s=num("stix_max_window_s", s.max_window_s, 1, 30 * 86_400),
             budget_s=num("stix_budget_s", s.budget_s, 0.1, 3_600, float),
             max_field_chars=num("stix_max_field_chars", s.max_field_chars, 64, 65_536),
-            feed_store=feed_raw in ("", "true", "yes", "on", "1"),
+            feed_store=feed_store,
             feed_horizon_s=num("stix_feed_horizon_s", s.feed_horizon_s, 60, 30 * 86_400))
         from agents import knownsources, suricata
 

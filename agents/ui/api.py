@@ -57,6 +57,7 @@ Everything returned here was typed by attackers or derived from it. The rules:
 from __future__ import annotations
 
 import bisect
+import configparser
 import dataclasses
 import datetime
 import getpass
@@ -1222,9 +1223,10 @@ class Api:
     # built once at start from ``config.ini`` as the console read it; None when the console
     # was given none.
     configuration: Optional[dict] = None
-    # The feature switches (``agents.switches``): each switch id's raw value in config.ini
-    # (None when absent) and the value this console runs on, both as read at start.
-    switch_config: Optional[dict] = None
+    # The feature switches (``agents.switches``): a function that reads config.ini as it is
+    # now (None when it cannot be read; unset, an empty configuration), and each switch's
+    # value this console runs on, as read at start.
+    switch_config: Optional[Callable[[], object]] = None
     switch_running: Optional[dict] = None
 
     def __post_init__(self) -> None:
@@ -1294,7 +1296,8 @@ class Api:
             behaviourscreen.spec(self.behaviours), state=p.state, reports=p.reports,
             by=self._by, now=self.now, actions=self.actions)
         self._switch_screen = SwitchScreen(
-            state=p.state, reports=p.reports, config=self.switch_config or {},
+            state=p.state, reports=p.reports,
+            config_now=self.switch_config or configparser.ConfigParser,
             running=self.switch_running or {s.id: s.default for s in switches.SWITCHES},
             by=self._by, now=self.now, actions=self.actions)
         self._post_routes: dict[str, Callable[[dict], tuple[int, object]]] = {

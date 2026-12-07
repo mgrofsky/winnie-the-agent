@@ -192,23 +192,32 @@ disk with its folder.
 
 The Feature switches part, above Configuration, turns a short, fixed list of features on or
 off without editing `config.ini`: indicators, behaviour rules, the network class and its
-owner names, the actor assessment, YARA over event text, STIX indicators in the feed store
-and Suricata rule titles. The list and what is never switched are in
-[configuration.md](configuration.md#feature-switches). The choices are stored in
-`settings.toml` in the state folder.
+owner names, YARA over event text, and STIX indicators in the feed store. The list and what
+is never switched are in [configuration.md](configuration.md#feature-switches). The choices
+are stored in `settings.toml` in the state folder.
 
 - **Each switch.** Its label, `[section] key`, what it does, the `config.ini` value (or
   "not set" with the default), the override (none, on or off), and the effective value with
-  where it comes from: set here, from `config.ini`, or the default. A choice sets it on,
-  off or "As config.ini". When this console runs with another value than the effective
-  one, the row says so: the console keeps the value it started with until it is restarted.
+  where it comes from: set here, from `config.ini`, or the default. `config.ini` is read as
+  it is at each view and each save, and each value is read the way the feature's own module
+  reads it. A choice sets it on, off or "As config.ini". When this console runs with
+  another value than the effective one, the row says so: the console keeps the value it
+  started with until it is restarted.
+- **A switch `config.ini` keeps from applying.** When `config.ini` lacks the switch's
+  section and has `[DEFAULT]` keys, or another key of the section refers to the switched
+  one, the row says why and offers no choice; a save that sets it is refused (400).
+- **`config.ini` that cannot be read.** The part says so, shows no `config.ini` values,
+  and a save is refused (503).
 - **Save.** Sends only the switches whose choice changed. A save that changes nothing is
   answered at once.
 - **Confirmation.** Every change asks first. The confirmation lists each key with its old
-  and new effective value, one sentence for what turning it on (or, for STIX indicators in
-  the feed store, off) makes possible, such as playbook triggers or a model call, and which
-  processes pick it up: the next pipeline run, the match loop after a restart, this console
-  after a restart. It also names what a hand-edited file holds that the save drops.
+  and new effective value, one sentence for what turning it on or off makes possible, such
+  as playbook triggers that can notify through the connectors `config.ini` turns on, or
+  what the actor stage sends the analyst model, and which processes pick it up: the next
+  pipeline run, the match loop after a restart, this console after a restart. It also
+  names what a hand-edited file holds that the save drops. A confirmation holds for the
+  file and the `config.ini` values it was shown against; when either changes before it is
+  confirmed, it is asked again.
 - **A hand-edited file.** A section or key that is not a switch, or a value its parser
   refuses, is listed as left out; `config.ini` decides it. A save writes the switches only.
 - **A refused file.** A file whose content is refused (not TOML, too large, not UTF-8, a

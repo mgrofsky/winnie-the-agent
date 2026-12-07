@@ -109,13 +109,16 @@ def _configuration(path: Optional[str], state: Path):
     from the command line only, so nothing in either file moves it. A file that cannot be
     read or whose content is refused leaves ``config.ini`` alone in force, said once."""
     import copy
+    import dataclasses
 
     from agents import switches
 
     cp, base, error = _load_config(path)
     override = switches.read(state)
     ini = copy.deepcopy(cp) if override.in_force else cp
-    switches.apply(cp, override)
+    _set, kept = switches.apply(cp, override)
+    if kept:
+        override = dataclasses.replace(override, held=tuple(kept))
     note = switches.report(override)
     if note:
         log.warning("%s", note)
@@ -273,10 +276,13 @@ def _ui(args, cp: ConfigParser, base: Path, *, data_dir: Path, reports: Path, st
                                                  file_state, file_problem, problems)
     from agents import switches
 
-    # Each switched key as config.ini holds it and as this console runs on it.
-    switch_config = {s.id: switches.config_value(ini_cp, s) for s in switches.SWITCHES}
-    switch_running = {s.id: switches.config_on(switches.config_value(cp, s), s)
-                      for s in switches.SWITCHES}
+    # Each switched key as this console runs on it; the Settings screen reads config.ini as
+    # it is now, the way every command loads it, for its rows and for each save.
+    switch_running = {s.id: switches.module_value(cp, s) for s in switches.SWITCHES}
+
+    def switch_config() -> Optional[ConfigParser]:
+        fresh, _base, error = _load_config(args.config)
+        return None if error else fresh
     from agents.actor import enabled as actor_enabled
 
     # The indicators: [indicators] and the operator's file in the state folder, re-read when

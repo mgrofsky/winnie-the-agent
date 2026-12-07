@@ -3,9 +3,11 @@ from the console's Settings screen, kept in ``<state dir>/settings.toml`` and ap
 of ``config.ini`` by every ``python -m agents`` command (``agents.__main__._configuration``).
 
 A key is on the list (``SWITCHES``) only when the code under it does local matching,
-labelling or display. Nothing that makes a request to another host, needs a credential, by
-itself turns on model calls, enforces a response, guards the console, or names an account, a
-path or a limit is ever switched here, whatever the file says (``NOT_SWITCHABLE``).
+labelling or display and starts no new kind of sending. Nothing that makes a request to
+another host, needs a credential, turns on or starts model calls, decides what is included in
+what is sent, enforces a response, guards the console, or names an account, a path or a limit
+is ever switched here, whatever the file says (``NOT_SWITCHABLE``). Where a switch changes the
+content of something ``config.ini`` already sends, its ``on_note`` or ``off_note`` says so.
 
 The file holds ``[section]`` tables with listed keys only, each a TOML boolean (or one of the
 words ``ACCEPTED``). A key not in the file means "as ``config.ini`` says".
@@ -17,7 +19,12 @@ words ``ACCEPTED``). A key not in the file means "as ``config.ini`` says".
 - In a loaded file a section or key not on the list, or a value the key's parser refuses,
   is left out (``ignored``, named without its value); the other keys apply.
 - ``apply`` writes the loaded values into a parser as ``"true"`` or ``"false"``, adding a
-  section ``config.ini`` lacks, which reads as ``config.ini`` holding that key alone.
+  section ``config.ini`` lacks, which reads as ``config.ini`` holding that key alone. A
+  switch whose value would make another key read differently is not applied and is
+  reported (``held``): a section ``config.ini`` lacks while it has ``[DEFAULT]`` keys, or
+  another key of the section that refers to the switched one.
+- ``resolve`` reads each switch the way its feature does (``Switch.reads``, the module's own
+  parser) for the loader, the run's report and the console alike.
 - ``render`` writes the file the console saves.
 
 The SSH server and the listeners never read this file.
@@ -30,7 +37,7 @@ import logging
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from agents import operatorfile, statefile
 
@@ -48,23 +55,54 @@ ACCEPTED = TRUE_WORDS + FALSE_WORDS
 PIPELINE = "the next pipeline run (run-all, triage, respond, digest, actors, rules match)"
 CONSOLE_RESTART = "this console after a restart"
 LOOP_RESTART = "the match loop (match --follow) after a restart"
+ACTOR_MORE = ("With [actor] model on, the actor stage can ask the analyst model about sources "
+              "this marked as research or scanners, within its call cap.")
+
+
+def _indicators(raw: Optional[str]) -> Optional[bool]:
+    from agents import indicators
+    return indicators.enabled_value(raw)
+
+
+def _behaviours(raw: Optional[str]) -> Optional[bool]:
+    from agents import behaviours
+    return behaviours.enabled_value(raw)
+
+
+def _netclass(raw: Optional[str]) -> Optional[bool]:
+    from agents import netclass
+    return netclass.flag_value(raw)
+
+
+def _rules(name: str) -> Callable[[Optional[str]], Optional[bool]]:
+    def read(raw: Optional[str]) -> Optional[bool]:
+        from agents import rulematch
+        try:
+            return rulematch.flag_value(raw, name)
+        except rulematch.ConfigError:
+            return None
+    return read
 
 
 @dataclass(frozen=True)
 class Switch:
     """One switched key: its ``[section] key``, the words its parser accepts, the label and
     one-line effect the Settings screen shows, the sentence a confirmation adds when the
-    change turns it on (``on_note``) or off (``off_note``), its default, and which
-    processes pick a change up (``readers``)."""
+    change turns it on (``on_note``) or off (``off_note``), its default, which processes
+    pick a change up (``readers``), and ``reads``: the feature's own parser for a
+    ``config.ini`` value (None when absent), giving on, off or None when it refuses the
+    value. ``empty_is_default``: an empty value means the default, not a value."""
     section: str
     key: str
     label: str
     effect: str
     default: bool
     readers: tuple[str, ...]
+    reads: Callable[[Optional[str]], Optional[bool]]
     on_note: str = ""
     off_note: str = ""
     accepted: tuple[str, ...] = ACCEPTED
+    empty_is_default: bool = False
 
     @property
     def id(self) -> str:
@@ -78,40 +116,52 @@ class Switch:
 SWITCHES: tuple[Switch, ...] = (
     Switch("indicators", "enabled", "Indicators",
            "Label new records by the shipped and operator indicators.", True,
-           (PIPELINE, CONSOLE_RESTART),
+           (PIPELINE, CONSOLE_RESTART), _indicators,
            on_note="Indicator matches can trigger playbooks that use "
-                   "indicator_confidence_at_least."),
+                   "indicator_confidence_at_least, and with [actor] model on the actor stage "
+                   "includes them in what it sends the analyst model.",
+           off_note=ACTOR_MORE),
     Switch("behaviours", "enabled", "Behaviour rules",
            "Match new records against the shipped and operator behaviour rules.", True,
-           (PIPELINE, CONSOLE_RESTART),
-           on_note="Behaviour matches can trigger playbooks that use behaviours_any, and a "
-                   "rule of a narrative kind can ask the analyst model about a campaign "
-                   "within the existing call caps."),
+           (PIPELINE, CONSOLE_RESTART), _behaviours,
+           on_note="Behaviour matches can trigger playbooks that use behaviours_any, which "
+                   "can notify through the connectors config.ini turns on (agentic_recon "
+                   "ships on); a rule of a narrative kind can ask the analyst model about a "
+                   "campaign within the existing call caps; and with [actor] model on the "
+                   "actor stage includes the matches in what it sends the analyst model."),
     Switch("netclass", "enabled", "Network class",
            "Label each source's network (cloud, hosting, VPN, ISP, ...) from local data "
-           "files.", True, (PIPELINE, CONSOLE_RESTART)),
+           "files.", True, (PIPELINE, CONSOLE_RESTART), _netclass,
+           on_note="With [actor] model on, the actor stage includes each source's network "
+                   "class in what it sends the analyst model.",
+           off_note=ACTOR_MORE),
     Switch("netclass", "names", "Network owner names",
            "Use the owner-name words of the network class data as well as the AS numbers.",
-           True, (PIPELINE, CONSOLE_RESTART)),
-    Switch("actor", "enabled", "Actor assessment",
-           "Assess each source in run-all and show the assessments in the console.", True,
-           (PIPELINE, CONSOLE_RESTART),
-           on_note="The actor stage asks the analyst model about a source only when [actor] "
-                   "model is on in config.ini."),
+           True, (PIPELINE, CONSOLE_RESTART), _netclass,
+           on_note="With [actor] model on, the actor stage includes the network owner's name "
+                   "in what it sends the analyst model.",
+           off_note=ACTOR_MORE),
     Switch("rules", "yara_scan_events", "YARA over event text",
            "Scan event text with the YARA rules of the rule sources that are on, while rule "
-           "matching runs.", True, (PIPELINE, LOOP_RESTART),
-           on_note="YARA matches on event text can trigger playbooks with rule conditions."),
+           "matching runs.", True, (PIPELINE, LOOP_RESTART), _rules("yara_scan_events"),
+           on_note="YARA matches on event text can trigger playbooks with rule conditions, "
+                   "which can notify through the connectors config.ini turns on, and with "
+                   "[actor] model on the actor stage includes their titles in what it sends "
+                   "the analyst model.",
+           empty_is_default=True),
     Switch("rules", "stix_feed_store", "STIX indicators in the feed store",
            "Match the simple indicators of STIX sources through the local feed store rather "
            "than in the match stage.", True, (PIPELINE, LOOP_RESTART),
+           _rules("stix_feed_store"),
+           on_note="The STIX sources' simple indicators come back as feed matches, which, "
+                   "with [actor] model on, can make the actor stage ask the analyst model "
+                   "about a source.",
            off_note="The STIX sources' simple indicators are matched in the match stage as "
-                    "rule matches, which can trigger playbooks with rule conditions."),
-    Switch("suricata", "show_titles", "Suricata rule titles",
-           "Show Suricata alert titles rather than the rule id.", True,
-           (PIPELINE, CONSOLE_RESTART, LOOP_RESTART),
-           on_note="Suricata rule titles are shown in the console and the digest and are "
-                   "included in the evidence of queued approvals and their notifications."),
+                    "rule matches, which can trigger playbooks with rule conditions that can "
+                    "notify through the connectors config.ini turns on, and with [actor] "
+                    "model on the actor stage includes their titles in what it sends the "
+                    "analyst model.",
+           empty_is_default=True),
 )
 
 BY_ID: dict[str, Switch] = {s.id: s for s in SWITCHES}
@@ -121,8 +171,12 @@ NOT_SWITCHABLE: tuple[tuple[str, str], ...] = (
     ("[rules] enabled", "triage reads only to the match cursor while it is on, and the "
      "standalone triage command runs no match stage, so turning it on here could leave "
      "triage waiting"),
+    ("[suricata] show_titles", "it decides whether rule titles are included in what is sent "
+     "to connectors and the analyst model"),
     ("[connector.*], [feeds] enabled and fetch, [rdns]", "each makes requests to another "
      "host"),
+    ("[actor] enabled", "with [actor] model on, it starts the actor stage's calls to the "
+     "analyst model"),
     ("[actor] model, [agents], [llm], [listeners] llm", "each turns on model calls by itself"),
     ("[respond]", "response enforcement"),
     ("[ui]", "the console's own security"),
@@ -152,6 +206,8 @@ class Override:
     problem: str = ""
     reason: str = ""
     sha256: Optional[str] = None
+    # Set by a run (``agents.__main__._configuration``): why a listed switch was not applied.
+    held: tuple = ()
 
     @property
     def in_force(self) -> dict:
@@ -235,52 +291,111 @@ def read(state_dir: Path) -> Override:
 
 
 def config_value(cp: configparser.ConfigParser, switch: Switch) -> Optional[str]:
-    """The key's raw value in ``cp`` (``[DEFAULT]`` included, as the module reads it), or
-    None when the section or the key is absent."""
+    """The key's value in ``cp`` as the feature's module reads it (``[DEFAULT]`` included),
+    or None when the section or the key is absent. Each module reads a section it does not
+    find as absent, ``[DEFAULT]`` or not."""
     if not cp.has_section(switch.section):
         return None
-    return cp.get(switch.section, switch.key, raw=True, fallback=None)
+    try:
+        return cp.get(switch.section, switch.key, fallback=None)
+    except configparser.Error:
+        return cp.get(switch.section, switch.key, raw=True, fallback=None)
 
 
-def config_on(raw: Optional[str], switch: Switch) -> Optional[bool]:
-    """What a ``config.ini`` value means: the default when absent or empty, on or off, or
-    None for a value the key's parser refuses. A parser that never refuses (indicators,
-    behaviours, network class) reads any other word as off."""
-    word = (raw or "").strip().lower()
-    if not word:
-        return switch.default
-    if word in TRUE_WORDS:
-        return True
-    if word in FALSE_WORDS:
-        return False
-    if switch.section in ("indicators", "behaviours", "netclass"):
-        return False
-    return None
+def module_value(cp: configparser.ConfigParser, switch: Switch) -> Optional[bool]:
+    """What the feature's own parser makes of ``cp``: on, off, or None when it refuses the
+    value."""
+    return switch.reads(config_value(cp, switch))
 
 
-def apply(cp: configparser.ConfigParser, override: Override) -> list:
-    """Write the override's values into ``cp``. Returns the names set."""
-    names = []
-    for sid, on in override.in_force.items():
-        switch = BY_ID[sid]
-        if not cp.has_section(switch.section):
-            cp.add_section(switch.section)
-        cp.set(switch.section, switch.key, "true" if on else "false")
-        names.append(switch.name)
-    return names
+def held(cp: configparser.ConfigParser, switch: Switch) -> str:
+    """Why an override of ``switch`` cannot be applied to ``cp`` without another key reading
+    differently, or "" when it can. A section ``config.ini`` lacks would take on every
+    ``[DEFAULT]`` key once added; another key of the section that refers to the switched one
+    (``%(key)s``) would change with it."""
+    if not cp.has_section(switch.section):
+        if cp.defaults():
+            return (f"config.ini has no [{switch.section}] section and holds [DEFAULT] keys "
+                    "an added section would take on; the section must exist in config.ini "
+                    "for this switch to apply")
+        return ""
+    ref = re.compile(r"%\(\s*" + re.escape(switch.key) + r"\s*\)", re.IGNORECASE)
+    for key, raw in cp.items(switch.section, raw=True):
+        if key != switch.key and isinstance(raw, str) and ref.search(raw):
+            return (f"another key of [{switch.section}] in config.ini refers to "
+                    f"{switch.key}; the switch applies only when no other key refers to it")
+    return ""
+
+
+@dataclass(frozen=True)
+class Reading:
+    """One switch as a run would read it: ``config`` is what the feature makes of
+    ``config.ini`` (None: refused), ``config_origin`` is ``config.ini`` or ``default``,
+    ``held`` why an override is not applied (""), ``override`` the value in force from the
+    file, ``effective`` and ``origin`` (``settings.toml``, ``config.ini`` or ``default``)
+    what the run uses."""
+    switch: Switch
+    raw: Optional[str]
+    config: Optional[bool]
+    config_origin: str
+    held: str
+    override: Optional[bool]
+    effective: Optional[bool]
+    origin: str
+
+
+def resolve(cp: configparser.ConfigParser, values: dict) -> list:
+    """Each switch, in the order of ``SWITCHES``, for ``config.ini`` as ``cp`` holds it and
+    the override ``values`` (switch id -> on or off). The one place the loader, the run's
+    report and the console decide what is applied."""
+    out = []
+    for s in SWITCHES:
+        raw = config_value(cp, s)
+        blank = raw is None or (s.empty_is_default and not raw.strip())
+        reason = held(cp, s)
+        listed = values.get(s.id)
+        config = s.reads(raw)
+        config_origin = "default" if blank else "config.ini"
+        if listed is not None and not reason:
+            effective, origin = listed, FILE_NAME
+        else:
+            effective, origin = config, config_origin
+        out.append(Reading(s, raw, config, config_origin, reason, listed, effective, origin))
+    return out
+
+
+def apply(cp: configparser.ConfigParser, override: Override) -> tuple[list, list]:
+    """Write the override's values into ``cp`` as ``"true"`` or ``"false"``. Returns (the
+    names set, a line for each switch not applied and why). Only the switched key reads
+    differently afterwards."""
+    names, kept = [], []
+    for r in resolve(cp, override.in_force):
+        if r.override is None:
+            continue
+        if r.held:
+            kept.append(f"{r.switch.name}: {r.held}")
+            continue
+        if not cp.has_section(r.switch.section):
+            cp.add_section(r.switch.section)
+        cp.set(r.switch.section, r.switch.key, "true" if r.override else "false")
+        names.append(r.switch.name)
+    return names, kept
 
 
 def report(override: Override) -> Optional[str]:
     """One line for the run's log and summary, or None when there is nothing to say (no
-    file, or a file that loaded with nothing left out). Never a value from the file."""
+    file, or a file that loaded and applied whole). Never a value from the file."""
     where = f"{FILE_NAME} in the state folder"
     if override.status == "unreadable":
         return f"{where} cannot be read ({override.reason}); config.ini alone decides this run"
     if override.status == "refused":
         return f"{where} is refused ({override.problem}); config.ini alone decides this run"
+    parts = []
     if override.status == "loaded" and override.ignored:
-        return f"{where}: left out, config.ini decides them: " + "; ".join(override.ignored)
-    return None
+        parts.append("left out, config.ini decides them: " + "; ".join(override.ignored))
+    if override.held:
+        parts.append("not applied, config.ini decides them: " + "; ".join(override.held))
+    return f"{where}: " + ". ".join(parts) if parts else None
 
 
 def render(values: dict) -> str:

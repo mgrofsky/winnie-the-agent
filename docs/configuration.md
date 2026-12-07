@@ -235,29 +235,33 @@ A short, fixed list of keys can be set on or off from the console's Settings scr
 without editing `config.ini`. The choices live in `settings.toml` in the state folder and
 are applied on top of `config.ini` by every `python -m agents` command, at its start. A key
 not in the file is as `config.ini` says. A key is on the list only when the code under it
-does local matching, labelling or display.
+does local matching, labelling or display and starts no new kind of sending. Where a switch
+changes the content of something `config.ini` already sends (a notification through a
+connector `config.ini` turns on, or what the actor stage sends the analyst model when
+`[actor] model` is on), the table says so.
 
 | Key | Label | Default | What it does |
 |---|---|---|---|
-| `[indicators] enabled` | Indicators | on | Labels new records by the shipped and operator indicators. On, a match can trigger a playbook that uses `indicator_confidence_at_least`. |
-| `[behaviours] enabled` | Behaviour rules | on | Matches new records against the shipped and operator behaviour rules. On, a match can trigger a playbook that uses `behaviours_any`, and a rule of a narrative kind can ask the analyst model about a campaign within the existing call caps. |
-| `[netclass] enabled` | Network class | on | Labels each source's network from local data files. |
-| `[netclass] names` | Network owner names | on | Uses the owner-name words of the network class data as well as the AS numbers. |
-| `[actor] enabled` | Actor assessment | on | Assesses each source in `run-all` and shows the assessments in the console. The assessment asks the analyst model only when `[actor] model` is on in `config.ini`. |
-| `[rules] yara_scan_events` | YARA over event text | on | Scans event text with the YARA rules of the rule sources that are on, while rule matching runs. On, a match can trigger a playbook with rule conditions. |
-| `[rules] stix_feed_store` | STIX indicators in the feed store | on | Matches the simple indicators of STIX sources through the local feed store. Off, they are matched in the match stage as rule matches, which can trigger playbooks with rule conditions. |
-| `[suricata] show_titles` | Suricata rule titles | on | Shows Suricata alert titles rather than the rule id. On, titles are included in the evidence of queued approvals and their notifications. |
+| `[indicators] enabled` | Indicators | on | Labels new records by the shipped and operator indicators. On, a match can trigger a playbook that uses `indicator_confidence_at_least`, and the actor stage includes matches in what it sends the analyst model. Off, the actor stage can ask the model about sources a research indicator would have marked. |
+| `[behaviours] enabled` | Behaviour rules | on | Matches new records against the shipped and operator behaviour rules. On, a match can trigger a playbook that uses `behaviours_any`, which can notify through the connectors `config.ini` turns on (`agentic_recon` ships on); a rule of a narrative kind can ask the analyst model about a campaign within the existing call caps; and the actor stage includes matches in what it sends the analyst model. |
+| `[netclass] enabled` | Network class | on | Labels each source's network from local data files. On, the actor stage includes the network class in what it sends the analyst model; off, it can ask the model about sources it would have marked as scanners. |
+| `[netclass] names` | Network owner names | on | Uses the owner-name words of the network class data as well as the AS numbers. On, the actor stage includes the network owner's name in what it sends the analyst model. |
+| `[rules] yara_scan_events` | YARA over event text | on | Scans event text with the YARA rules of the rule sources that are on, while rule matching runs. On, a match can trigger a playbook with rule conditions, which can notify through the connectors `config.ini` turns on, and the actor stage includes match titles in what it sends the analyst model. |
+| `[rules] stix_feed_store` | STIX indicators in the feed store | on | Matches the simple indicators of STIX sources through the local feed store, as feed matches the actor stage can ask the analyst model about. Off, they are matched in the match stage as rule matches, which can trigger playbooks with rule conditions that can notify, and their titles go into what the actor stage sends the analyst model. |
+
+The actor stage sends the analyst model nothing unless `[actor] model` is on in
+`config.ini`, and stays within `[actor] max_calls_per_run`.
 
 The file holds `[section]` tables with these keys only, each `true` or `false` (or one of
 `yes`, `no`, `on`, `off`, `1`, `0` as a string). The console writes it; it may also be
 edited by hand:
 
 ```toml
-[actor]
+[indicators]
 enabled = false
 
-[suricata]
-show_titles = false
+[netclass]
+names = false
 ```
 
 How it is read:
@@ -274,6 +278,15 @@ How it is read:
 - The state folder comes from `--state-dir` (or `--reports-dir`) only, so nothing in either
   file moves it or the override file.
 - An override on a section `config.ini` lacks reads as `config.ini` holding that key alone.
+- Applying an override changes only the switched key. When `config.ini` lacks the section
+  and has `[DEFAULT]` keys, which an added section would take on, or another key of the
+  section refers to the switched one (`%(key)s`), that switch is not applied and the run
+  names it once, with the reason; the section must exist in `config.ini` for it to apply.
+  The Settings screen shows the same reason on the row and offers no control for it.
+- Each value in `config.ini` reads the way the feature's own module reads it: for
+  `[indicators]`, `[behaviours]` and `[netclass]` an empty value or any word other than
+  `true`, `yes`, `on` or `1` is off; for the `[rules]` keys an empty value is the default
+  (on) and any other word is refused, which stops rule matching.
 - Each pipeline run reads the file at its start. The match loop (`match --follow`) and the
   console read it once, at their start, and pick a change up after a restart. The SSH
   server and the listeners never read it.
@@ -283,7 +296,9 @@ Never switched here, whatever the file says:
 | Key | Why |
 |---|---|
 | `[rules] enabled` | Triage reads only to the match cursor while it is on, and the standalone `triage` command runs no match stage, so turning it on here could leave triage waiting. It is set in `config.ini`, where the match stage is set up with it. |
+| `[suricata] show_titles` | It decides whether rule titles are included in what is sent to connectors and the analyst model. |
 | `[connector.*]`, `[feeds] enabled` and `fetch`, `[rdns]` | Each makes requests to another host. |
+| `[actor] enabled` | With `[actor] model` on, it starts the actor stage's calls to the analyst model. |
 | `[actor] model`, `[agents]`, `[llm]`, `[listeners] llm` | Each turns on model calls by itself. |
 | `[respond]` | Response enforcement. |
 | `[ui]` | The console's own security. |

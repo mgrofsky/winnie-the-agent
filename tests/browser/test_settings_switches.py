@@ -5,6 +5,7 @@ as text, a choice surviving a refresh, a read-only console, and the layout at 38
 
 from __future__ import annotations
 
+import configparser
 import json
 import os
 
@@ -71,15 +72,15 @@ def open_settings(page, lab):
 def test_a_change_asks_first_then_writes_the_file(signed_in, lab):
     page, seen = signed_in
     open_settings(page, lab)
-    actor = row(page, "actor.enabled")
-    expect(actor).to_contain_text("[actor] enabled")
-    expect(actor).to_contain_text("not set (default on)")
-    expect(actor).to_contain_text("on, default")
-    choice(page, "Actor assessment").select_option("off")
+    beh = row(page, "behaviours.enabled")
+    expect(beh).to_contain_text("[behaviours] enabled")
+    expect(beh).to_contain_text("not set (default on)")
+    expect(beh).to_contain_text("on, default")
+    choice(page, "Behaviour rules").select_option("off")
     part(page).get_by_role("button", name="Save switches").click()
     box = confirmation(page)
     expect(box).to_contain_text("Change the feature switches?")
-    expect(box).to_contain_text("[actor] enabled")
+    expect(box).to_contain_text("[behaviours] enabled")
     expect(box).to_contain_text("on → off (set here)")
     expect(box).to_contain_text("Picked up by the next pipeline run")
     assert not file(lab).exists() and audits(lab) == []
@@ -87,17 +88,18 @@ def test_a_change_asks_first_then_writes_the_file(signed_in, lab):
         box.get_by_role("button", name="Save").click()
     assert answer.value.status == 200
     sent = json.loads(answer.value.request.post_data)
-    assert sent["values"] == {"actor.enabled": "off"} and sent["confirmed"] is True
+    assert sent["values"] == {"behaviours.enabled": "off"} and sent["confirmed"] is True
     assert len(sent["confirm_hash"]) == 64 and sent["file_sha256"] == "none"
+    assert len(sent["config_sha256"]) == 64
     expect(box).to_be_hidden()
     expect(part(page)).to_contain_text("Saved. The next pipeline run uses the new values.")
-    expect(row(page, "actor.enabled")).to_contain_text("off, set here")
-    expect(row(page, "actor.enabled")).to_contain_text("This console runs with it on")
-    assert switches.read(lab.tree.state).values == {"actor.enabled": False}
+    expect(row(page, "behaviours.enabled")).to_contain_text("off, set here")
+    expect(row(page, "behaviours.enabled")).to_contain_text("This console runs with it on")
+    assert switches.read(lab.tree.state).values == {"behaviours.enabled": False}
     [record] = audits(lab)
     assert record["keys"][0]["before"] == "on" and record["keys"][0]["after"] == "off"
-    actor_conf = config_part(page).locator(".settings-group", has=page.get_by_text("[actor]"))
-    expect(actor_conf).to_contain_text("effective off, from settings.toml")
+    conf = config_part(page).locator(".settings-group", has=page.get_by_text("[behaviours]"))
+    expect(conf).to_contain_text("effective off, from settings.toml")
     assert seen.failed == [f"409 POST {lab.base_url}{ROUTE}"]
     assert seen.dialogs == []
     assert_nothing_injected(page)
@@ -105,19 +107,19 @@ def test_a_change_asks_first_then_writes_the_file(signed_in, lab):
 
 def test_turning_a_switch_on_says_what_it_makes_possible(signed_in, lab):
     page, seen = signed_in
-    file(lab).write_text("[suricata]\nshow_titles = false\n")
+    file(lab).write_text("[rules]\nyara_scan_events = false\n")
     open_settings(page, lab)
-    expect(row(page, "suricata.show_titles")).to_contain_text("off, set here")
-    choice(page, "Suricata rule titles").select_option("config")
+    expect(row(page, "rules.yara_scan_events")).to_contain_text("off, set here")
+    choice(page, "YARA over event text").select_option("config")
     part(page).get_by_role("button", name="Save switches").click()
     box = confirmation(page)
     expect(box).to_contain_text("off → on (default)")
-    expect(box).to_contain_text("included in the evidence of queued approvals")
+    expect(box).to_contain_text("can notify through the connectors config.ini turns on")
     expect(box).to_contain_text("after a restart")
     with page.expect_response(lambda r: r.url.endswith(ROUTE)):
         box.get_by_role("button", name="Save").click()
     expect(box).to_be_hidden()
-    expect(row(page, "suricata.show_titles")).to_contain_text("on, default")
+    expect(row(page, "rules.yara_scan_events")).to_contain_text("on, default")
     assert not file(lab).exists()
     assert [a["action"] for a in audits(lab)] == ["remove"]
     assert seen.dialogs == []
@@ -156,11 +158,11 @@ def test_a_hand_edited_file_is_drawn_as_text_and_replaced(signed_in, lab):
 
 def test_a_refused_file_is_named_and_replacing_it_asks(signed_in, lab):
     page, seen = signed_in
-    file(lab).write_text("[actor]\nenabled = false\nnot toml <script>window.__injected=1</script>\n")
+    file(lab).write_text("[behaviours]\nenabled = false\nnot toml <script>window.__injected=1</script>\n")
     open_settings(page, lab)
     expect(part(page)).to_contain_text("settings.toml in the state folder is refused")
     expect(part(page)).to_contain_text("config.ini alone decides every switch")
-    expect(row(page, "actor.enabled")).to_contain_text("on, default")
+    expect(row(page, "behaviours.enabled")).to_contain_text("on, default")
     choice(page, "Network class").select_option("on")
     part(page).get_by_role("button", name="Save switches").click()
     box = confirmation(page)
@@ -177,7 +179,7 @@ def test_a_choice_survives_a_refresh(signed_in, lab):
     page, _ = signed_in
     open_settings(page, lab)
     choice(page, "Network owner names").select_option("off")
-    file(lab).write_text("[actor]\nenabled = false\n")
+    file(lab).write_text("[behaviours]\nenabled = false\n")
     page.evaluate("() => document.activeElement.blur()")
     page.keyboard.press("r")                         # the console's refresh key
     expect(choice(page, "Network owner names")).to_have_value("off")
@@ -185,12 +187,48 @@ def test_a_choice_survives_a_refresh(signed_in, lab):
 
 def test_an_unreadable_file_offers_no_save(signed_in, lab, tmp_path):
     page, _ = signed_in
-    (tmp_path / "elsewhere.toml").write_text("[actor]\nenabled = false\n")
+    (tmp_path / "elsewhere.toml").write_text("[behaviours]\nenabled = false\n")
     os.symlink(tmp_path / "elsewhere.toml", file(lab))
     open_settings(page, lab)
     expect(part(page)).to_contain_text("cannot be read")
     expect(part(page).get_by_role("button", name="Save switches")).to_have_count(0)
-    expect(choice(page, "Actor assessment")).to_be_disabled()
+    expect(choice(page, "Behaviour rules")).to_be_disabled()
+
+
+def _reader(target):
+    def read():
+        cp = configparser.ConfigParser()
+        try:
+            with open(target) as handle:
+                cp.read_file(handle)
+        except (OSError, configparser.Error):
+            return None
+        return cp
+    return read
+
+
+def test_a_switch_config_ini_holds_shows_why_and_has_no_control(page, tmp_path):
+    ini = tmp_path / "config.ini"
+    ini.write_text("[DEFAULT]\nenabled = true\n[indicators]\nenabled = true\n")
+    console = start(tmp_path / "held", switch_config=_reader(ini))
+    try:
+        page.goto(console.sign_in_url)
+        page.get_by_role("navigation", name="Sections").wait_for()
+        open_settings(page, console)
+        held = row(page, "rules.yara_scan_events")
+        expect(held).to_contain_text("Not applied: config.ini has no [rules] section")
+        expect(held).to_contain_text("the section must exist in config.ini")
+        expect(held.locator("select")).to_have_count(0)
+        expect(choice(page, "Indicators")).to_be_enabled()
+        # config.ini that cannot be read is said, and nothing can be saved.
+        ini.unlink()
+        ini.mkdir()
+        page.evaluate("() => document.activeElement.blur()")
+        page.keyboard.press("r")
+        expect(part(page)).to_contain_text("config.ini cannot be read")
+        expect(part(page).get_by_role("button", name="Save switches")).to_have_count(0)
+    finally:
+        console.stop()
 
 
 def test_a_read_only_console_offers_no_save(page, tmp_path):
@@ -231,7 +269,7 @@ def test_at_380_px_nothing_overlaps_or_is_cut_off(page, tmp_path):
         assert len(boxes) >= 40
         assert all(b[0] >= -0.5 and b[2] <= width + 0.5 for b in boxes), (boxes, width)
         for row_sel in ('[data-switch="rules.stix_feed_store"] > *',
-                        '[data-switch="actor.enabled"] > *'):
+                        '[data-switch="behaviours.enabled"] > *'):
             kids = page.evaluate(BOXES, row_sel)
             for i, a in enumerate(kids):
                 for b in kids[i + 1:]:

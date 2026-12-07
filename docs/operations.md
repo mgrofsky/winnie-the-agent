@@ -3043,12 +3043,16 @@ The Settings screen's Feature switches part sets a short list of local features 
 kept in `settings.toml` in the state folder and applied on top of `config.ini` (the list is
 in [configuration.md](configuration.md#feature-switches)):
 
-1. Open Settings. Each switch shows its `config.ini` value, the override and the effective
-   value with where it comes from.
+1. Open Settings. Each switch shows its `config.ini` value as the file is now, the override
+   and the effective value with where it comes from. A switch `config.ini` keeps from
+   applying (its section missing while `[DEFAULT]` has keys) shows why and has no choice:
+   add the section to `config.ini` to use it.
 2. Choose On, Off or As config.ini for the switches to change, and choose Save switches.
-3. Read the confirmation: each key's old and new value, what turning it on makes possible
-   (a playbook trigger, a model call, titles in notifications), and which processes pick it
-   up. Choose Save. An audit record is written to `reports/response/` first.
+3. Read the confirmation: each key's old and new value, what turning it on or off makes
+   possible (a playbook that can notify, what the actor stage sends the analyst model), and
+   which processes pick it up. Choose Save. An audit record is written to
+   `reports/response/` first. If `config.ini` or `settings.toml` changed in between, the
+   confirmation is shown again with the values as they are now.
 
 Each pipeline run (`run-all`, `triage`, `respond`, `digest`, `actors`, `rules match`) reads
 the file at its start, so the next scheduled run uses the change. A running match loop

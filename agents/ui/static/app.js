@@ -469,9 +469,12 @@
           // A feature switch save: each key whose value changes, with its old and new
           // effective value, what turning it on or off makes possible, and who picks it up.
           if (Array.isArray(data.switches)) {
+            const ini = data.config_sha256;
             err.switchConfirmation = {
               hash: err.fileConfirmation.hash,
               file: err.fileConfirmation.file,
+              // The config.ini values the confirmation was shown against.
+              config: typeof ini === "string" && /^[0-9a-f]{64}$/.test(ini) ? ini : undefined,
               keys: data.switches.slice(0, 20).map(obj).map((k) => ({
                 key: str(k.key), label: str(k.label), before: str(k.before), after: str(k.after),
                 afterFrom: str(k.after_from), note: str(k.note),
@@ -6918,6 +6921,8 @@
         "read error" + (str(p.reason) ? ": " + str(p.reason) : "") + "), so config.ini alone decides every " +
         "switch. Saving is refused until it is fixed by hand."));
     }
+    const configProblem = str(p.config_problem);
+    if (configProblem) out.push(notice("bad", configProblem + "."));
     if (arr(p.ignored).length) {
       out.push(notice("warn", "Left out of settings.toml, so config.ini decides them; a save here drops them:",
         problemList(p.ignored, "switch")));
@@ -6930,39 +6935,51 @@
     for (const r of rows) {
       const id = str(r.id);
       const selId = "switch-" + id.replace(/[^a-z0-9_]/g, "-");
-      const select = el("select", { attrs: { id: selId, name: id } },
-        ...SWITCH_CHOICES.map(([value, label]) => el("option", { attrs: { value: value }, text: label })));
-      select.value = r.override === "on" || r.override === "off" ? r.override : "config";
-      select.dataset.loaded = select.value;
-      select.disabled = !writable;
-      select.addEventListener("change", () => {
-        ctx.dirty = Object.values(ctx.selects).some((s) => s.value !== s.dataset.loaded);
-      });
-      ctx.selects[id] = select;
-      const config = r.config === null || r.config === undefined
-        ? "not set (default " + str(r.default) + ")"
-        : str(r.config) + " (" + switchWord(r.config_effective) + ")";
+      const held = str(r.held);
+      // A switch config.ini keeps from applying gets no control, only the reason.
+      let control;
+      if (held) {
+        control = el("p", { cls: "faint wrap switch-held", text: "Not applied: " + held + "." });
+      } else {
+        const select = el("select", { attrs: { id: selId, name: id } },
+          ...SWITCH_CHOICES.map(([value, label]) => el("option", { attrs: { value: value }, text: label })));
+        select.value = r.override === "on" || r.override === "off" ? r.override : "config";
+        select.dataset.loaded = select.value;
+        select.disabled = !writable;
+        select.addEventListener("change", () => {
+          ctx.dirty = Object.values(ctx.selects).some((s) => s.value !== s.dataset.loaded);
+        });
+        ctx.selects[id] = select;
+        control = select;
+      }
+      const config = configProblem ? "cannot be read"
+        : r.config === null || r.config === undefined
+          ? "not set (default " + str(r.default) + ")"
+          : str(r.config) + " (" + switchWord(r.config_effective) + ")";
+      const effective = configProblem ? "not known"
+        : switchWord(r.effective) + ", " + lookup(SWITCH_ORIGIN, r.origin, "from config.ini");
       const values = el("dl", "switch-values",
         el("dt", { text: "config.ini" }), el("dd", { cls: "mono", text: config }),
         el("dt", { text: "Override" }), el("dd", { cls: "mono", text: str(r.override) || "none" }),
-        el("dt", { text: "Effective" }), el("dd", { cls: "switch-effective",
-          text: switchWord(r.effective) + ", " + lookup(SWITCH_ORIGIN, r.origin, "from config.ini") }));
-      const running = (r.running === "on" || r.running === "off") && r.running !== r.effective
+        el("dt", { text: "Effective" }), el("dd", { cls: "switch-effective", text: effective }));
+      const running = !configProblem && (r.running === "on" || r.running === "off") && r.running !== r.effective
         ? el("p", { cls: "faint switch-running", text: "This console runs with it " + r.running +
           " until it is restarted." })
         : null;
       list.append(el("div", { cls: "switch-row", attrs: { "data-switch": id } },
         el("div", "switch-head",
-          el("label", { attrs: { for: selId }, text: str(r.label) }),
+          held ? el("span", { cls: "switch-name", text: str(r.label) })
+            : el("label", { attrs: { for: selId }, text: str(r.label) }),
           el("span", { cls: "mono faint", text: "[" + str(r.section) + "] " + str(r.key) })),
         el("p", { cls: "muted switch-effect", text: str(r.effect) }),
-        values, running, el("div", "switch-control", select)));
+        values, running, el("div", "switch-control", control)));
     }
     out.push(list);
     if (!writable) {
-      out.push(el("p", { cls: "readonly-line", text: state.session.actions === true
-        ? "The feature switches cannot be changed from here until settings.toml can be read."
-        : "This console is read-only ([ui] actions is off): edit settings.toml in the state folder by hand." }));
+      out.push(el("p", { cls: "readonly-line", text: state.session.actions !== true
+        ? "This console is read-only ([ui] actions is off): edit settings.toml in the state folder by hand."
+        : configProblem ? "The feature switches cannot be changed from here until config.ini can be read."
+          : "The feature switches cannot be changed from here until settings.toml can be read." }));
       return out;
     }
     const status = el("div", { attrs: { "aria-live": "polite" } });
@@ -6978,6 +6995,7 @@
           body.confirmed = true;
           body.confirm_hash = confirmed.hash;
           body.file_sha256 = confirmed.file;
+          body.config_sha256 = confirmed.config;
         }
         const res = obj(await apiPost(API.switchesSave, body));
         ctx.dirty = false;
@@ -6991,10 +7009,10 @@
           openConfirm(buttons, {
             title: c.replaces ? "Replace the refused settings.toml?" : "Change the feature switches?",
             rows: switchConfirmRows(c),
-            note: (confirmed ? "settings.toml changed since the last confirmation; these are the changes now. " : "") +
-              (c.replaces ? SWITCH_REPLACE + " " : "") + SWITCH_CONFIRM,
+            note: (confirmed ? "settings.toml or config.ini changed since the last confirmation; these are the " +
+              "changes now. " : "") + (c.replaces ? SWITCH_REPLACE + " " : "") + SWITCH_CONFIRM,
             confirmLabel: "Save",
-            onConfirm: () => send(values, { hash: c.hash, file: c.file }),
+            onConfirm: () => send(values, { hash: c.hash, file: c.file, config: c.config }),
           });
           return;
         }

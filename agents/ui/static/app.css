@@ -2616,13 +2616,15 @@ body.map-display:has(.sidebar) { display: block; }
   gap: var(--s1) var(--s3);
 }
 
-.switch-head label {
+.switch-head label,
+.switch-head .switch-name {
   font-weight: 600;
 }
 
 .switch-head .mono,
 .switch-effect,
-.switch-running {
+.switch-running,
+.switch-held {
   margin: 0;
   overflow-wrap: anywhere;
 }
@@ -2651,6 +2653,8 @@ body.map-display:has(.sidebar) { display: block; }
   grid-column: 2;
   grid-row: 1 / span 4;
   align-self: center;
+  min-width: 0;
+  max-width: 22rem;
 }
 
 .switch-form {

@@ -62,27 +62,26 @@ def test_every_switch_is_a_local_key_with_its_effect_and_readers():
     ids = set(switches.BY_ID)
     assert "rules.enabled" not in ids and "actor.model" not in ids
     assert ids == {"indicators.enabled", "behaviours.enabled", "netclass.enabled",
-                   "netclass.names", "actor.enabled", "rules.yara_scan_events",
-                   "rules.stix_feed_store", "suricata.show_titles"}
+                   "netclass.names", "rules.yara_scan_events", "rules.stix_feed_store"}
+    # Each decides what is sent off the host or to a model, so neither is offered.
+    assert "suricata.show_titles" not in ids and "actor.enabled" not in ids
 
 
 @pytest.mark.parametrize("value", switches.ACCEPTED)
 def test_each_accepted_word_reads_in_the_key_s_own_parser(value):
     """Every word the override takes is one the module's own parser takes, and the loader
     writes only true or false."""
-    from agents import actor, netclass, rulematch, suricata
+    from agents import netclass, rulematch
 
     cp = configparser.ConfigParser()
     for s in switches.SWITCHES:
         cp.read_dict({s.section: {s.key: value}})
-    actor.ActorSettings.from_config(cp)
     netclass.NetSettings.from_config(cp)
-    suricata.SuricataSettings.from_config(cp)
     rulematch.RulesSettings.from_config(cp, Path("/nonexistent-state"), REPO / "detections")
 
 
 def test_written_values_read_as_written_in_every_parser(tmp_path):
-    from agents import actor, behaviours, indicators, netclass, rulematch, suricata
+    from agents import behaviours, indicators, netclass, rulematch
 
     for on in (True, False):
         cp = configparser.ConfigParser()
@@ -92,11 +91,131 @@ def test_written_values_read_as_written_in_every_parser(tmp_path):
         assert (behaviours.from_config(cp) is not None) is on
         net = netclass.NetSettings.from_config(cp)
         assert net.enabled is on and net.names is on
-        assert actor.ActorSettings.from_config(cp).enabled is on
-        assert suricata.SuricataSettings.from_config(cp).show_titles is on
         rs = rulematch.RulesSettings.from_config(cp, tmp_path, REPO / "detections")
         assert rs.yara.scan_events is on and rs.stix.feed_store is on
         assert rs.enabled is False                      # not switched
+
+
+def _module_reads(cp, switch, tmp_path):
+    """What the feature's own module makes of ``cp``: on, off, or None when it refuses."""
+    from agents import behaviours, indicators, netclass, rulematch
+
+    if switch.id == "indicators.enabled":
+        return indicators.enabled(cp)
+    if switch.id == "behaviours.enabled":
+        return behaviours.from_config(cp) is not None
+    if switch.section == "netclass":
+        return getattr(netclass.NetSettings.from_config(cp), switch.key)
+    try:
+        rs = rulematch.RulesSettings.from_config(cp, tmp_path, REPO / "detections")
+    except rulematch.ConfigError:
+        return None
+    return rs.yara.scan_events if switch.key == "yara_scan_events" else rs.stix.feed_store
+
+
+@pytest.mark.parametrize("switch", switches.SWITCHES, ids=lambda s: s.id)
+@pytest.mark.parametrize("value", [None, "", "  ", "banana", "TRUE", "Off", "Yes", "0", " on "])
+def test_a_config_ini_value_reads_as_the_feature_s_own_parser_reads_it(tmp_path, switch, value):
+    """The rows, the effective value and the confirmation read config.ini through
+    ``Switch.reads``: empty, unknown words and mixed case alike match the module."""
+    cp = configparser.ConfigParser()
+    cp.add_section(switch.section)
+    if value is not None:
+        cp.set(switch.section, switch.key, value)
+    assert switches.module_value(cp, switch) == _module_reads(cp, switch, tmp_path)
+    (r,) = [r for r in switches.resolve(cp, {}) if r.switch is switch]
+    assert r.config == r.effective == _module_reads(cp, switch, tmp_path)
+    # An absent section reads as the module's default too.
+    assert switches.module_value(configparser.ConfigParser(), switch) == \
+        _module_reads(configparser.ConfigParser(), switch, tmp_path)
+
+
+def test_an_empty_value_is_off_where_the_module_reads_it_so():
+    cp = configparser.ConfigParser()
+    cp.read_string("[indicators]\nenabled =\n[rules]\nyara_scan_events =\n")
+    by = {r.switch.id: r for r in switches.resolve(cp, {})}
+    assert by["indicators.enabled"].effective is False
+    assert by["indicators.enabled"].origin == "config.ini"
+    assert by["rules.yara_scan_events"].effective is True
+    assert by["rules.yara_scan_events"].origin == "default"
+
+
+# ---- applying never changes another key -----------------------------------------------------
+
+DEFAULTS = "[DEFAULT]\nenabled = true\nmodel = true\nfetch = true\nactions = true\n"
+
+
+def _every_key(cp) -> dict:
+    """Every section's every key, as written and as read (interpolated)."""
+    out = {"DEFAULT": dict(cp.defaults())}
+    for s in cp.sections():
+        for k in cp[s]:
+            try:
+                read = cp.get(s, k)
+            except configparser.Error as exc:
+                read = type(exc).__name__
+            out[(s, k)] = (cp.get(s, k, raw=True), read)
+    return out
+
+
+def _changed(before: dict, after: dict) -> set:
+    return {k for k in set(before) | set(after) if before.get(k) != after.get(k)}
+
+
+@pytest.mark.parametrize("switch", switches.SWITCHES, ids=lambda s: s.id)
+@pytest.mark.parametrize("with_section", [False, True])
+@pytest.mark.parametrize("on", [True, False])
+def test_applying_a_switch_changes_only_the_switched_key(switch, with_section, on):
+    text = DEFAULTS + "[ui]\nbind = 127.0.0.1\n[feeds]\nsecret_dir = /x\n"
+    if with_section:
+        text += f"[{switch.section}]\nother = 1\n"
+    cp = configparser.ConfigParser()
+    cp.read_string(text)
+    before = _every_key(cp)
+    names, kept = switches.apply(cp, switches.Override("loaded", values={switch.id: on}))
+    changed = _changed(before, _every_key(cp))
+    if with_section:
+        assert names == [switch.name] and kept == []
+        assert changed <= {(switch.section, switch.key)}
+        assert cp.get(switch.section, switch.key) == ("true" if on else "false")
+    else:
+        # The section would take on every [DEFAULT] key: not applied, and said why.
+        assert names == [] and changed == set()
+        assert len(kept) == 1 and f"[{switch.section}]" in kept[0]
+        assert "must exist in config.ini" in kept[0]
+
+
+@pytest.mark.parametrize("switch", switches.SWITCHES, ids=lambda s: s.id)
+def test_without_default_keys_an_added_section_holds_the_switched_key_alone(switch):
+    cp = configparser.ConfigParser()
+    cp.read_string("[ui]\nbind = 127.0.0.1\n")
+    before = _every_key(cp)
+    names, kept = switches.apply(cp, switches.Override("loaded", values={switch.id: False}))
+    assert names == [switch.name] and kept == []
+    assert _changed(before, _every_key(cp)) == {(switch.section, switch.key)}
+
+
+def test_a_key_that_refers_to_the_switched_one_holds_the_switch():
+    cp = configparser.ConfigParser()
+    cp.read_string("[rules]\nnote = scan %(yara_scan_events)s\nyara_scan_events = true\n")
+    before = _every_key(cp)
+    names, kept = switches.apply(
+        cp, switches.Override("loaded", values={"rules.yara_scan_events": False}))
+    assert names == [] and "refers to yara_scan_events" in kept[0]
+    assert _changed(before, _every_key(cp)) == set()
+
+
+def test_a_held_switch_is_reported_once_per_run(tmp_path, monkeypatch, caplog):
+    args, state = _args_with_state(tmp_path, monkeypatch)
+    text = (tmp_path / "config.ini").read_text()
+    (tmp_path / "config.ini").write_text("[DEFAULT]\nfetch = false\n" + text)
+    _write(state, "[netclass]\nnames = false\n")
+    with caplog.at_level(logging.WARNING):
+        summary = cli.run(["triage", *args])
+    lines = [r.getMessage() for r in caplog.records if "settings.toml" in r.getMessage()]
+    assert len(lines) == 1 and lines[0] == summary["settings_override"]
+    assert "[netclass] names" in lines[0] and "[netclass]" in lines[0]
+    assert "must exist in config.ini" in lines[0]
 
 
 # ---- reading the file ----------------------------------------------------------------------
@@ -120,16 +239,15 @@ def test_a_loaded_file_applies_its_keys_and_keeps_config_ini_apart(tmp_path):
 
 
 def test_an_override_on_an_absent_section_reads_as_config_ini_with_that_key_alone(tmp_path):
-    from agents import netclass, suricata
+    from agents import behaviours, netclass
 
-    _write(_state(tmp_path), "[netclass]\nenabled = false\n[suricata]\nshow_titles = false\n")
+    _write(_state(tmp_path), "[netclass]\nenabled = false\n[behaviours]\nenabled = false\n")
     cp, _override, _ini_cp = _effective(tmp_path)
     alone = configparser.ConfigParser()
-    alone.read_string(INI + "[netclass]\nenabled = false\n[suricata]\nshow_titles = false\n")
+    alone.read_string(INI + "[netclass]\nenabled = false\n[behaviours]\nenabled = false\n")
     assert _as_dict(cp) == _as_dict(alone)
     assert netclass.NetSettings.from_config(cp) == netclass.NetSettings.from_config(alone)
-    assert suricata.SuricataSettings.from_config(cp) == \
-        suricata.SuricataSettings.from_config(alone)
+    assert behaviours.from_config(cp) is None and behaviours.from_config(alone) is None
 
 
 @pytest.mark.parametrize("text", [
@@ -140,6 +258,8 @@ def test_an_override_on_an_absent_section_reads_as_config_ini_with_that_key_alon
     "[indicators]\npath = \"/tmp/elsewhere\"\n",
     "[rules]\nenabled = true\n",
     "[actor]\nmodel = true\n",
+    "[actor]\nenabled = false\n",
+    "[suricata]\nshow_titles = false\n",
     "[Indicators]\nenabled = false\n",
     "[DEFAULT]\nenabled = false\n",
     "[indicators]\nenabled = 0\n",
@@ -233,9 +353,9 @@ def test_the_override_cannot_move_the_state_folder(tmp_path):
 
 
 def test_render_writes_only_listed_keys_and_reads_back(tmp_path):
-    values = {"suricata.show_titles": False, "indicators.enabled": True}
+    values = {"rules.stix_feed_store": False, "indicators.enabled": True}
     text = switches.render(values)
-    assert text.index("[indicators]") < text.index("[suricata]")
+    assert text.index("[indicators]") < text.index("[rules]")
     assert switches.parse(text) == (values, ())
     assert switches.problems(text) == [] and switches.render({}) == ""
     assert len(switches.render({s.id: True for s in switches.SWITCHES})) < switches.MAX_BYTES
@@ -284,14 +404,19 @@ def _capture(monkeypatch, module, name):
     return seen
 
 
-@pytest.mark.parametrize("on", [True, False])
-def test_actor_switch_runs_or_skips_the_actor_stage(tmp_path, monkeypatch, on):
+@pytest.mark.parametrize("text", ["[actor]\nenabled = false\n",
+                                  "[suricata]\nshow_titles = false\n"])
+def test_keys_that_decide_what_is_sent_are_left_out_of_a_run(tmp_path, monkeypatch, text):
+    """``[actor] enabled`` starts the actor stage's model calls and ``[suricata]
+    show_titles`` decides whether titles go into what is sent: config.ini keeps both."""
     args, state = _args_with_state(tmp_path, monkeypatch)
-    with open(tmp_path / "config.ini", "a") as f:
-        f.write(f"[actor]\nenabled = {'false' if on else 'true'}\n")
-    _write(state, f"[actor]\nenabled = {'true' if on else 'false'}\n")
+    _write(state, text)
+    seen = _capture(monkeypatch, "agents.triage", "digest")
     summary = cli.run(["run-all", *args])
-    assert ("actors" in summary) is on
+    assert "actors" in summary                              # config.ini: actor on
+    assert "not a feature switch" in summary["settings_override"]
+    cli.run(["digest", *args])
+    assert seen[-1][1]["titles"].hides("suricata") is False
 
 
 @pytest.mark.parametrize("on", [True, False])
@@ -333,32 +458,28 @@ def test_rule_switches_reach_the_match_stage(tmp_path, monkeypatch, on):
     assert settings.yara.scan_events is on and settings.stix.feed_store is on
 
 
-@pytest.mark.parametrize("on", [True, False])
-def test_suricata_titles_switch_reaches_the_digest(tmp_path, monkeypatch, on):
-    args, state = _args_with_state(tmp_path, monkeypatch)
-    _write(state, f"[suricata]\nshow_titles = {'true' if on else 'false'}\n")
-    seen = _capture(monkeypatch, "agents.triage", "digest")
-    cli.run(["digest", *args])
-    assert seen[0][1]["titles"].hides("suricata") is not on
-
-
 def test_the_console_lists_config_ini_and_runs_on_the_override(tmp_path, monkeypatch):
     from test_agents_cli import _capture_serve
 
     args, state = _args_with_state(tmp_path, monkeypatch)
-    _write(state, "[actor]\nenabled = false\n")
+    _write(state, "[netclass]\nenabled = false\n")
     seen = _capture_serve(monkeypatch)
     cli.run(["ui", *args])
     api = seen["routes"]
-    assert api.actor_enabled is False
     status, body = api.get("/api/settings", {})
-    row = next(r for r in body["switches"]["switches"] if r["id"] == "actor.enabled")
+    row = next(r for r in body["switches"]["switches"] if r["id"] == "netclass.enabled")
     assert row["config"] is None and row["override"] == "off" and row["running"] == "off"
     assert row["effective"] == "off" and row["origin"] == "settings.toml"
-    actor = next(s for s in body["configuration"]["sections"] if s["name"] == "actor")
-    assert actor["added"] is True
-    assert actor["keys"] == [{"key": "enabled", "set": False,
-                              "override": {"effective": "off", "origin": "settings.toml"}}]
+    net = next(s for s in body["configuration"]["sections"] if s["name"] == "netclass")
+    assert net["added"] is True
+    assert net["keys"] == [{"key": "enabled", "set": False,
+                            "override": {"effective": "off", "origin": "settings.toml"}}]
+    # The rows read config.ini as it is now.
+    with open(tmp_path / "config.ini", "a") as f:
+        f.write("[behaviours]\nenabled = no\n")
+    status, body = api.get("/api/settings", {})
+    row = next(r for r in body["switches"]["switches"] if r["id"] == "behaviours.enabled")
+    assert row["config"] == "no" and row["effective"] == "off" and row["running"] == "on"
 
 
 # ---- the docs ------------------------------------------------------------------------------
@@ -410,14 +531,21 @@ def _calls(tree: ast.AST, name: str) -> list:
 
 def test_every_agents_command_builds_its_configuration_through_one_loader():
     """``_run`` calls ``_configuration`` once and nothing else in ``agents/__main__.py``
-    calls ``_load_config`` or builds a parser; any other module that builds a
-    ``ConfigParser`` is a named exception reading a section that is never switched."""
+    calls ``_load_config`` or builds a parser, but for the console's re-read of config.ini
+    alone (``switch_config`` in ``_ui``), which only the Settings screen's switch rows read;
+    any other module that builds a ``ConfigParser`` is a named exception reading a section
+    that is never switched."""
     main = ast.parse((REPO / "agents" / "__main__.py").read_text())
     funcs = {n.name: n for n in ast.walk(main) if isinstance(n, ast.FunctionDef)}
     assert len(_calls(main, "_configuration")) == 1
     assert len(_calls(funcs["_run"], "_configuration")) == 1
-    assert len(_calls(main, "_load_config")) == 1
+    assert len(_calls(main, "_load_config")) == 2
     assert len(_calls(funcs["_configuration"], "_load_config")) == 1
+    assert len(_calls(funcs["switch_config"], "_load_config")) == 1
+    assert funcs["switch_config"] in ast.walk(funcs["_ui"])
+    uses = [n for n in ast.walk(funcs["_ui"])
+            if isinstance(n, ast.Name) and n.id == "switch_config"]
+    assert len(uses) == 1                         # handed to the console's Api, nothing else
     assert {id(c) for c in _calls(main, "ConfigParser")} == \
         {id(c) for c in _calls(funcs["_load_config"], "ConfigParser")}
     found = set()

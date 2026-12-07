@@ -1450,12 +1450,18 @@ def paths_from_config(cp, repo_root: Path = REPO_ROOT) -> tuple[Path, Path]:
             _repo_path(str(section.get("data_path", "")), repo_root, DEFAULT_DATA_DIR))
 
 
+def enabled_value(raw: Optional[str]) -> bool:
+    """``[behaviours] enabled`` as this module reads it: absent is on, an empty value or any
+    word other than ``1 true yes on`` is off."""
+    return str("true" if raw is None else raw).strip().lower() in ("1", "true", "yes", "on")
+
+
 def from_config(cp, repo_root: Path = REPO_ROOT) -> Optional[RuleSet]:
     """The ``[behaviours]`` rules: None when ``enabled`` is off. ``path`` is a directory of
     TOML files or one file and ``data_path`` the folder of rule data files, each relative
     to the repository; empty means the shipped folders."""
     section = cp["behaviours"] if "behaviours" in cp else {}
-    if str(section.get("enabled", "true")).strip().lower() not in ("1", "true", "yes", "on"):
+    if not enabled_value(section.get("enabled")):
         return None
     path, data = paths_from_config(cp, repo_root)
     found = load_rules(path, data)

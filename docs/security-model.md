@@ -990,20 +990,27 @@ The Settings screen's Feature switches part (`agents/ui/switchscreen.py`, allowl
 is never written.
 
 - **What a session can turn on.** Indicators, behaviour rules, the network class and its
-  owner names, the actor assessment, YARA over event text, STIX indicators in the feed
-  store, and Suricata rule titles: keys whose code does local matching, labelling or
-  display. Turning one on can make a playbook trigger possible (indicators, behaviour
-  rules, YARA over event text, and STIX indicators in the feed store when turned off), let
-  a narrative behaviour rule ask the analyst model within the existing call caps, let the
-  actor stage ask the model when `[actor] model` is already on in `config.ini`, or put
-  Suricata titles into approval evidence and its notifications. The confirmation says so
-  for each key.
+  owner names, YARA over event text, and STIX indicators in the feed store: keys whose code
+  does local matching, labelling or display and that start no new kind of sending. They
+  can change the content of what `config.ini` already sends: a match can trigger a
+  playbook that notifies through the connectors `config.ini` turns on (indicators,
+  behaviour rules, YARA over event text, and STIX indicators in the feed store when turned
+  off), a narrative behaviour rule can ask the analyst model within the existing call
+  caps, and, with `[actor] model` on in `config.ini`, labels and matches go into what the
+  actor stage sends the model and can change which sources it asks about, within its call
+  cap. The confirmation says so for each key.
 - **What a session cannot turn on.** Any connector, feed fetching, reverse DNS or anything
   else that makes a request to another host; anything that needs a credential; anything
   that by itself turns on model calls (`[actor] model`, `[agents]`, `[llm]`, `[listeners]
-  llm`); response enforcement (`[respond]`); the console's own settings (`[ui]`); accounts,
-  paths and limits; every trap setting; and `[rules] enabled`, which holds triage at the
-  match cursor.
+  llm`) or starts them (`[actor] enabled`, which starts the actor stage's calls when
+  `[actor] model` is on); `[suricata] show_titles`, which decides whether rule titles are
+  included in what is sent to connectors and the analyst model; response enforcement
+  (`[respond]`); the console's own settings (`[ui]`); accounts, paths and limits; every
+  trap setting; and `[rules] enabled`, which holds triage at the match cursor.
+- **Only the switched key changes.** Applying an override never makes another key read
+  differently: a switch whose section `config.ini` lacks while it has `[DEFAULT]` keys, or
+  whose key another key of the section refers to, is not applied and is reported once with
+  the reason. Each `config.ini` value is read the way the feature's own module reads it.
 - **The allowlist holds at load.** The loader applies only listed keys with a value their
   own parser accepts, written as `true` or `false`. A hand-edited file naming anything else
   (`[ui] actions`, `[respond] enabled`, `[connector.otx] enabled`, `[feeds] fetch`, a path)
@@ -1016,12 +1023,14 @@ is never written.
   has; the body is at most 2 KiB with a fixed field set. A read-only console answers 403.
 - **The write and the confirmation.** The same lock, link-free read, owner-only atomic write
   and read-back as the operator files. Every change is saved only with `confirm_hash` (of
-  the file text the save writes) and `file_sha256` (of the file the confirmation was shown
-  against); a file changed since is asked about again. A file that cannot be read refuses
-  the save (503); replacing a refused file always asks.
+  the file text the save writes), `file_sha256` (of the file the confirmation was shown
+  against) and `config_sha256` (of the `config.ini` values it showed, read again for each
+  view and save); a file or `config.ini` changed since is asked about again. A settings
+  file or a `config.ini` that cannot be read refuses the save (503); replacing a refused
+  file always asks.
 - **The audit record.** Each save first writes `reports/response/*-switches-*.json` (who,
   when, a change id, each key's override and effective value before and after, the SHA-256
-  of the file before and after), synced. A refused save leaves none; a write that fails
+  of the file before and after and of the `config.ini` values), synced. A refused save leaves none; a write that fails
   after the record leaves a second record marked failed.
 - **Who reads it.** Pipeline runs at their start; the match loop and the console at their
   start, so they keep their values until restarted. The SSH server and the listeners never

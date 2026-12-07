@@ -4,6 +4,7 @@ consoles, read-only, CSRF and the body cap, and the Configuration part's marks."
 
 from __future__ import annotations
 
+import configparser
 import datetime
 import hashlib
 import json
@@ -22,27 +23,45 @@ from agents.ui.server import ROUTE_MAX_BODY
 NOW = datetime.datetime(2026, 11, 20, 12, 0, tzinfo=datetime.timezone.utc)
 ROUTE = "/api/settings/switches/save"
 ROUTE_CAP = ROUTE_MAX_BODY[ROUTE]
-CONFIG = {"indicators.enabled": "true", "actor.enabled": "false", "netclass.enabled": None,
-          "suricata.show_titles": "banana"}
+CONFIG = ("[indicators]\nenabled = true\n[behaviours]\nenabled = false\n"
+          "[rules]\nyara_scan_events = banana\n")
 
 
 @pytest.fixture
 def tree(tmp_path):
-    return build_tree(tmp_path / "tree")
+    t = build_tree(tmp_path / "tree")
+    ini_path(t).write_text(CONFIG)
+    return t
+
+
+def ini_path(tree):
+    return tree.root.parent / "config.ini"
+
+
+def reader(target):
+    """config.ini as it is now, read the way every command reads it; None when it cannot be
+    read."""
+    def read():
+        cp = configparser.ConfigParser()
+        try:
+            with open(target) as handle:
+                cp.read_file(handle)
+        except (OSError, UnicodeDecodeError, configparser.Error):
+            return None
+        return cp
+    return read
 
 
 def make_api(tree, **kw):
     kw.setdefault("cache_seconds", 0)
     kw.setdefault("actions", True)
-    kw.setdefault("switch_config", CONFIG)
+    kw.setdefault("switch_config", reader(ini_path(tree)))
     kw.setdefault("configuration", settingsscreen.configuration(
-        _parser("[indicators]\nenabled = true\n[actor]\nenabled = false\n")))
+        _parser("[indicators]\nenabled = true\n[behaviours]\nenabled = false\n")))
     return Api(tree.api_paths(), operator=OPERATOR, now=lambda: NOW, **kw)
 
 
 def _parser(text):
-    import configparser
-
     cp = configparser.ConfigParser()
     cp.read_string(text)
     return settingsscreen.from_running(cp)
@@ -73,9 +92,13 @@ def save(api, values, confirm=True):
     status, body = api.post(ROUTE, {"values": values})
     if status != 409 or not confirm:
         return status, body
-    return api.post(ROUTE, {"values": values, "confirmed": True,
-                            "confirm_hash": body["confirm_hash"],
-                            "file_sha256": body["file_sha256"]})
+    return api.post(ROUTE, confirming(values, body))
+
+
+def confirming(values, body):
+    """The confirmed request for the confirmation ``body``."""
+    return {"values": values, "confirmed": True, "confirm_hash": body["confirm_hash"],
+            "file_sha256": body["file_sha256"], "config_sha256": body["config_sha256"]}
 
 
 # ---- the view ------------------------------------------------------------------------------
@@ -87,14 +110,16 @@ def test_each_switch_shows_config_ini_the_override_and_the_effective_value(tree)
         "id": "indicators.enabled", "section": "indicators", "key": "enabled",
         "label": "Indicators", "effect": switches.BY_ID["indicators.enabled"].effect,
         "default": "on", "config": "true", "config_effective": "on", "override": None,
-        "effective": "on", "origin": "config.ini", "running": "on",
+        "effective": "on", "origin": "config.ini", "running": "on", "held": None,
         "pickup": list(switches.BY_ID["indicators.enabled"].readers)}
-    assert r["actor.enabled"]["effective"] == "off"
+    assert r["behaviours.enabled"]["effective"] == "off"
     assert r["netclass.enabled"]["origin"] == "default" and r["netclass.enabled"]["config"] is None
-    # A value the strict parser refuses: not valid in config.ini.
-    assert r["suricata.show_titles"]["config_effective"] is None
+    # A value the module's parser refuses: the feature does not run on it.
+    assert r["rules.yara_scan_events"]["config_effective"] == "refused"
+    assert r["rules.yara_scan_events"]["effective"] == "refused"
     p = part(make_api(tree))
     assert p["file"] == "none" and p["writable"] is True and p["ignored"] == []
+    assert p["config_problem"] is None
     assert part(make_api(tree, actions=False))["writable"] is False
 
 
@@ -123,37 +148,38 @@ def test_the_configuration_part_marks_an_overridden_key(tree):
 
 def test_any_change_waits_for_the_confirmation_which_lists_each_key(tree):
     api = make_api(tree)
-    status, body = api.post(ROUTE, {"values": {"actor.enabled": "on",
+    status, body = api.post(ROUTE, {"values": {"behaviours.enabled": "on",
                                                "indicators.enabled": "off"}})
     assert status == 409 and body["needs_confirmation"] is True and not path(tree).exists()
     assert body["file_sha256"] == "none" and body["dropped"] == []
     assert body["replaces_refused_file"] is False
     by = {k["id"]: k for k in body["switches"]}
-    assert by["actor.enabled"]["before"] == "off" and by["actor.enabled"]["after"] == "on"
-    assert by["actor.enabled"]["note"] == switches.BY_ID["actor.enabled"].on_note
-    assert "[actor] model" in by["actor.enabled"]["note"]
-    assert by["indicators.enabled"]["note"] == ""             # turned off: nothing made possible
+    assert by["behaviours.enabled"]["before"] == "off" and by["behaviours.enabled"]["after"] == "on"
+    assert by["behaviours.enabled"]["note"] == switches.BY_ID["behaviours.enabled"].on_note
+    assert "behaviours_any" in by["behaviours.enabled"]["note"]
+    assert "connectors" in by["behaviours.enabled"]["note"]
+    assert by["indicators.enabled"]["note"] == switches.BY_ID["indicators.enabled"].off_note
     assert by["indicators.enabled"]["pickup"] == list(switches.BY_ID["indicators.enabled"].readers)
     assert body["confirm_hash"] == hashlib.sha256(switches.render(
-        {"actor.enabled": True, "indicators.enabled": False}).encode()).hexdigest()
+        {"behaviours.enabled": True, "indicators.enabled": False}).encode()).hexdigest()
     assert audit(tree) == []
 
 
 def test_a_confirmed_save_writes_the_file_and_an_audit_record_first(tree):
     api = make_api(tree)
-    status, body = save(api, {"actor.enabled": "on"})
+    status, body = save(api, {"behaviours.enabled": "on"})
     assert status == 200 and body == {"ok": True, "changed": True, "removed": False,
-                                      "keys": ["[actor] enabled"]}
-    assert switches.read(tree.state).values == {"actor.enabled": True}
+                                      "keys": ["[behaviours] enabled"]}
+    assert switches.read(tree.state).values == {"behaviours.enabled": True}
     assert oct(os.stat(path(tree)).st_mode & 0o777) == "0o600"
     (record,) = audit(tree)
     assert record["action"] == "save" and record["by"] == "ui:" + OPERATOR
-    assert record["change"].startswith("c-") and record["added"] == ["actor.enabled"]
-    assert record["keys"] == [{"key": "[actor] enabled", "before": "off", "after": "on",
+    assert record["change"].startswith("c-") and record["added"] == ["behaviours.enabled"]
+    assert record["keys"] == [{"key": "[behaviours] enabled", "before": "off", "after": "on",
                                "override_before": None, "override_after": "on"}]
     assert record["sha256_before"] is None
     assert record["sha256_after"] == hashlib.sha256(path(tree).read_bytes()).hexdigest()
-    r = rows(api)["actor.enabled"]
+    r = rows(api)["behaviours.enabled"]
     assert r["override"] == "on" and r["effective"] == "on" and r["origin"] == "settings.toml"
     assert r["running"] == "on"                     # this console's start value is unchanged
 
@@ -161,23 +187,23 @@ def test_a_confirmed_save_writes_the_file_and_an_audit_record_first(tree):
 def test_no_change_answers_200_at_once_every_time(tree):
     api = make_api(tree)
     for _ in range(3):
-        assert api.post(ROUTE, {"values": {"actor.enabled": "config"}}) == \
+        assert api.post(ROUTE, {"values": {"behaviours.enabled": "config"}}) == \
             (200, {"ok": True, "changed": False})
-    save(api, {"actor.enabled": "off"})
-    assert api.post(ROUTE, {"values": {"actor.enabled": "off"}}) == \
+    save(api, {"behaviours.enabled": "off"})
+    assert api.post(ROUTE, {"values": {"behaviours.enabled": "off"}}) == \
         (200, {"ok": True, "changed": False})
     assert len(audit(tree)) == 1
 
 
 def test_setting_every_key_back_to_config_ini_removes_the_file(tree):
     api = make_api(tree)
-    save(api, {"actor.enabled": "on", "netclass.names": "off"})
+    save(api, {"behaviours.enabled": "on", "netclass.names": "off"})
     before = hashlib.sha256(path(tree).read_bytes()).hexdigest()
-    status, body = save(api, {"actor.enabled": "config", "netclass.names": "config"})
+    status, body = save(api, {"behaviours.enabled": "config", "netclass.names": "config"})
     assert status == 200 and body["removed"] is True and not path(tree).exists()
     last = audit(tree)[-1]
     # In the order of the allowlist, as the file holds them.
-    assert last["action"] == "remove" and last["removed"] == ["netclass.names", "actor.enabled"]
+    assert last["action"] == "remove" and last["removed"] == ["behaviours.enabled", "netclass.names"]
     assert last["sha256_before"] == before and last["sha256_after"] is None
 
 
@@ -189,12 +215,12 @@ def test_setting_every_key_back_to_config_ini_removes_the_file(tree):
     ({"values": {"ui.actions": "on"}}, "values"),
     ({"values": {"respond.enabled": "off"}}, "values"),
     ({"values": {"connector.otx.enabled": "on"}}, "values"),
-    ({"values": {"actor.enabled": True}}, "values"),
-    ({"values": {"actor.enabled": "true"}}, "values"),
-    ({"values": {"actor.enabled": "on"}, "confirmed": "yes"}, "confirmed"),
-    ({"values": {"actor.enabled": "on"}, "confirm_hash": "x" * 64}, "confirm_hash"),
-    ({"values": {"actor.enabled": "on"}, "file_sha256": "NONE"}, "file_sha256"),
-    ({"values": {"actor.enabled": "on"}, "file_sha256": 1}, "file_sha256"),
+    ({"values": {"behaviours.enabled": True}}, "values"),
+    ({"values": {"behaviours.enabled": "true"}}, "values"),
+    ({"values": {"behaviours.enabled": "on"}, "confirmed": "yes"}, "confirmed"),
+    ({"values": {"behaviours.enabled": "on"}, "confirm_hash": "x" * 64}, "confirm_hash"),
+    ({"values": {"behaviours.enabled": "on"}, "file_sha256": "NONE"}, "file_sha256"),
+    ({"values": {"behaviours.enabled": "on"}, "file_sha256": 1}, "file_sha256"),
 ])
 def test_a_malformed_request_is_refused_and_writes_nothing(tree, payload, field):
     api = make_api(tree)
@@ -205,7 +231,7 @@ def test_a_malformed_request_is_refused_and_writes_nothing(tree, payload, field)
 
 
 def test_an_unknown_field_is_refused(tree):
-    status, body = make_api(tree).post(ROUTE, {"values": {"actor.enabled": "on"}, "path": "x"})
+    status, body = make_api(tree).post(ROUTE, {"values": {"behaviours.enabled": "on"}, "path": "x"})
     assert status == 400 and "field" not in body
 
 
@@ -217,26 +243,26 @@ def test_hostile_ids_are_refused_without_being_echoed(tree, hostile):
 
 def test_a_file_that_cannot_be_read_refuses_the_save(tree, tmp_path):
     tree.state.mkdir(parents=True, exist_ok=True)
-    (tmp_path / "elsewhere.toml").write_text("[actor]\nenabled = true\n")
+    (tmp_path / "elsewhere.toml").write_text("[behaviours]\nenabled = true\n")
     os.symlink(tmp_path / "elsewhere.toml", path(tree))
     api = make_api(tree)
     p = part(api)
     assert p["file"] == "unreadable" and p["writable"] is False
-    status, body = save(api, {"actor.enabled": "off"})
+    status, body = save(api, {"behaviours.enabled": "off"})
     assert status == 503 and "cannot be read" in body["error"]
-    assert (tmp_path / "elsewhere.toml").read_text() == "[actor]\nenabled = true\n"
+    assert (tmp_path / "elsewhere.toml").read_text() == "[behaviours]\nenabled = true\n"
     assert audit(tree) == []
 
 
 def test_a_link_at_the_lock_refuses_the_save(tree, tmp_path):
     tree.state.mkdir(parents=True, exist_ok=True)
     os.symlink(tmp_path / "target", tree.state / (switches.FILE_NAME + ".lock"))
-    status, body = save(make_api(tree), {"actor.enabled": "off"})
+    status, body = save(make_api(tree), {"behaviours.enabled": "off"})
     assert status == 503 and "lock" in body["error"]
     assert not (tmp_path / "target").exists() and not path(tree).exists()
 
 
-@pytest.mark.parametrize("content", [b"[actor]\nenabled = true\nnot toml",
+@pytest.mark.parametrize("content", [b"[behaviours]\nenabled = true\nnot toml",
                                      b"enabled = true\n", b"\xff\xfe"])
 def test_replacing_a_refused_file_always_asks(tree, content):
     tree.state.mkdir(parents=True, exist_ok=True)
@@ -247,50 +273,125 @@ def test_replacing_a_refused_file_always_asks(tree, content):
     assert all(r["override"] is None and r["origin"] != "settings.toml"
                for r in p["switches"])
     # Even "as config.ini" for a key the refused file cannot hold asks.
-    status, body = api.post(ROUTE, {"values": {"actor.enabled": "config"}})
+    status, body = api.post(ROUTE, {"values": {"behaviours.enabled": "config"}})
     assert status == 409 and body["replaces_refused_file"] is True and body["switches"] == []
-    status, body = save(api, {"actor.enabled": "config"})
+    status, body = save(api, {"behaviours.enabled": "config"})
     assert status == 200 and body["removed"] is True and not path(tree).exists()
     assert audit(tree)[-1]["replaced_refused_file"] is True
 
 
 def test_a_save_drops_what_a_hand_edited_file_holds_and_says_so(tree):
     tree.state.mkdir(parents=True, exist_ok=True)
-    path(tree).write_text("[actor]\nenabled = false\n[ui]\nactions = true\n")
+    path(tree).write_text("[behaviours]\nenabled = false\n[ui]\nactions = true\n")
     api = make_api(tree)
     assert part(api)["ignored"] == ["[ui] actions: not a feature switch"]
     status, body = api.post(ROUTE, {"values": {"netclass.names": "off"}})
     assert status == 409 and body["dropped"] == ["[ui] actions: not a feature switch"]
     assert save(api, {"netclass.names": "off"})[0] == 200
     assert "[ui]" not in path(tree).read_text()
-    assert switches.read(tree.state).values == {"actor.enabled": False, "netclass.names": False}
+    assert switches.read(tree.state).values == {"behaviours.enabled": False, "netclass.names": False}
     assert audit(tree)[-1]["dropped"] == ["[ui] actions: not a feature switch"]
 
 
 def test_the_confirmation_is_bound_to_the_requested_set(tree):
     api = make_api(tree)
-    _, first = api.post(ROUTE, {"values": {"actor.enabled": "on"}})
-    status, again = api.post(ROUTE, {"values": {"actor.enabled": "on", "netclass.names": "off"},
-                                     "confirmed": True, "confirm_hash": first["confirm_hash"],
-                                     "file_sha256": first["file_sha256"]})
+    _, first = api.post(ROUTE, {"values": {"behaviours.enabled": "on"}})
+    status, again = api.post(ROUTE, confirming(
+        {"behaviours.enabled": "on", "netclass.names": "off"}, first))
     assert status == 409 and not path(tree).exists()
     assert again["confirm_hash"] != first["confirm_hash"]
 
 
 def test_the_confirmation_is_bound_to_the_file_on_disk(tree):
     api, other = make_api(tree), make_api(tree)
-    _, shown = api.post(ROUTE, {"values": {"actor.enabled": "on"}})
+    _, shown = api.post(ROUTE, {"values": {"behaviours.enabled": "on"}})
     assert save(other, {"netclass.names": "off"})[0] == 200        # the file changes
-    status, again = api.post(ROUTE, {"values": {"actor.enabled": "on"}, "confirmed": True,
-                                     "confirm_hash": shown["confirm_hash"],
-                                     "file_sha256": shown["file_sha256"]})
+    status, again = api.post(ROUTE, confirming({"behaviours.enabled": "on"}, shown))
     assert status == 409 and again["file_sha256"] != "none"
     assert switches.read(tree.state).values == {"netclass.names": False}
-    status, _ = api.post(ROUTE, {"values": {"actor.enabled": "on"}, "confirmed": True,
-                                 "confirm_hash": again["confirm_hash"],
-                                 "file_sha256": again["file_sha256"]})
+    status, _ = api.post(ROUTE, confirming({"behaviours.enabled": "on"}, again))
     assert status == 200
-    assert switches.read(tree.state).values == {"netclass.names": False, "actor.enabled": True}
+    assert switches.read(tree.state).values == {"netclass.names": False, "behaviours.enabled": True}
+
+
+def test_the_confirmation_is_bound_to_config_ini_as_it_showed_it(tree):
+    api = make_api(tree)
+    _, shown = api.post(ROUTE, {"values": {"behaviours.enabled": "on"}})
+    assert part(api)["config_sha256"] == shown["config_sha256"]
+    by = {k["id"]: k for k in shown["switches"]}
+    assert by["behaviours.enabled"]["before"] == "off"
+    # config.ini changes between asking and confirming: the confirmation is asked again.
+    ini_path(tree).write_text(CONFIG.replace("[behaviours]\nenabled = false",
+                                             "[behaviours]\nenabled = true"))
+    status, again = api.post(ROUTE, confirming({"behaviours.enabled": "on"}, shown))
+    assert status == 409 and not path(tree).exists() and audit(tree) == []
+    assert again["config_sha256"] != shown["config_sha256"]
+    by = {k["id"]: k for k in again["switches"]}
+    # The new confirmation describes config.ini as it is now.
+    assert by["behaviours.enabled"]["before"] == "on" and by["behaviours.enabled"]["note"] == ""
+    assert api.post(ROUTE, confirming({"behaviours.enabled": "on"}, again))[0] == 200
+    (record,) = audit(tree)
+    assert record["config_sha256"] == again["config_sha256"]
+    assert record["keys"][0]["before"] == "on"
+
+
+def test_a_confirmation_without_the_config_binding_asks_again(tree):
+    api = make_api(tree)
+    _, shown = api.post(ROUTE, {"values": {"behaviours.enabled": "on"}})
+    body = confirming({"behaviours.enabled": "on"}, shown)
+    del body["config_sha256"]
+    assert api.post(ROUTE, body)[0] == 409 and not path(tree).exists()
+    assert api.post(ROUTE, {**body, "config_sha256": "x" * 64})[1]["field"] == "config_sha256"
+
+
+def test_the_rows_follow_config_ini_as_it_is_now(tree):
+    api = make_api(tree)
+    assert rows(api)["behaviours.enabled"]["config_effective"] == "off"
+    ini_path(tree).write_text("[behaviours]\nenabled = yes\n")
+    r = rows(api)
+    assert r["behaviours.enabled"]["config"] == "yes"
+    assert r["behaviours.enabled"]["config_effective"] == "on"
+    assert r["indicators.enabled"]["origin"] == "default"
+
+
+def test_config_ini_that_cannot_be_read_is_stated_and_refuses_the_save(tree):
+    api = make_api(tree)
+    ini_path(tree).unlink()
+    ini_path(tree).mkdir()
+    p = part(api)
+    assert p["config_problem"] and "cannot be read" in p["config_problem"]
+    assert p["writable"] is False
+    assert all(r["config_effective"] is None and r["effective"] is None for r in p["switches"])
+    status, body = api.post(ROUTE, {"values": {"behaviours.enabled": "on"}})
+    assert status == 503 and "config.ini cannot be read" in body["error"]
+    assert not path(tree).exists() and audit(tree) == []
+
+
+DEFAULTS_NO_RULES = "[DEFAULT]\nenabled = true\n[indicators]\nenabled = true\n"
+
+
+def test_a_switch_config_ini_keeps_from_applying_shows_why_and_cannot_be_set(tree):
+    ini_path(tree).write_text(DEFAULTS_NO_RULES)
+    api = make_api(tree)
+    r = rows(api)["rules.yara_scan_events"]
+    assert "[rules]" in r["held"] and "must exist in config.ini" in r["held"]
+    assert rows(api)["indicators.enabled"]["held"] is None
+    status, body = api.post(ROUTE, {"values": {"rules.yara_scan_events": "off"}})
+    assert status == 400 and body["field"] == "values" and "must exist" in body["error"]
+    assert not path(tree).exists() and audit(tree) == []
+
+
+def test_a_held_switch_left_in_the_file_is_not_shown_as_applied_and_can_be_cleared(tree):
+    tree.state.mkdir(parents=True, exist_ok=True)
+    path(tree).write_text("[rules]\nyara_scan_events = false\n")
+    ini_path(tree).write_text(DEFAULTS_NO_RULES)
+    api = make_api(tree)
+    r = rows(api)["rules.yara_scan_events"]
+    assert r["override"] == "off" and r["origin"] != "settings.toml" and r["effective"] == "on"
+    conf = api.get("/api/settings", {})[1]["configuration"]
+    assert not [k for s in conf["sections"] for k in s["keys"] if "override" in k]
+    assert save(api, {"rules.yara_scan_events": "config"})[0] == 200
+    assert not path(tree).exists()
 
 
 def test_two_consoles_saving_at_once_keep_every_key(tree):
@@ -304,8 +405,7 @@ def test_two_consoles_saving_at_once_keep_every_key(tree):
             status, answer = apis[i % 2].post(ROUTE, body)
             if status != 409:
                 break
-            body = {**body, "confirmed": True, "confirm_hash": answer["confirm_hash"],
-                    "file_sha256": answer["file_sha256"]}
+            body = confirming(body["values"], answer)
         answers.append(status)
 
     threads = [threading.Thread(target=go, args=(i,)) for i in range(len(ids))]
@@ -321,7 +421,7 @@ def test_two_consoles_saving_at_once_keep_every_key(tree):
 
 def test_a_write_that_fails_after_the_audit_record_leaves_a_failed_record(tree, monkeypatch):
     api = make_api(tree)
-    save(api, {"actor.enabled": "on"})
+    save(api, {"behaviours.enabled": "on"})
     before = path(tree).read_bytes()
 
     def broken(target, text, check):
@@ -343,7 +443,7 @@ def test_an_audit_record_that_cannot_be_written_stops_the_change(tree, monkeypat
         raise OSError("read-only file system")
 
     monkeypatch.setattr(statefile, "write_audit", broken)
-    status, _ = save(api, {"actor.enabled": "on"})
+    status, _ = save(api, {"behaviours.enabled": "on"})
     assert status == 500 and not path(tree).exists()
 
 
@@ -356,7 +456,7 @@ def test_the_stored_file_is_parsed_back_before_the_swap(tree, monkeypatch):
         return data.replace(b"enabled = true", b"enabled = 7") if ".tmp" in str(p) else data
 
     monkeypatch.setattr(statefile, "read_regular", garbled)
-    status, _ = save(api, {"actor.enabled": "on"})
+    status, _ = save(api, {"behaviours.enabled": "on"})
     assert status == 500 and not path(tree).exists()
     assert [r.get("result") for r in audit(tree)] in ([None, "failed"], ["failed", None])
     assert not [p for p in tree.state.iterdir() if p.name.endswith(".tmp")]
@@ -367,13 +467,13 @@ def test_the_stored_file_is_parsed_back_before_the_swap(tree, monkeypatch):
 def test_a_save_is_refused_by_a_read_only_server(tree, serve):  # noqa: F811
     c = serve(make_api(tree, actions=False), actions=False)
     before = snapshot(tree.root)
-    assert c.post(ROUTE, {"values": {"actor.enabled": "on"}}) == (403, {"error": "read-only"})
+    assert c.post(ROUTE, {"values": {"behaviours.enabled": "on"}}) == (403, {"error": "read-only"})
     assert snapshot(tree.root) == before
 
 
 def test_a_save_needs_the_origin_cookie_and_the_csrf_header(tree, serve):  # noqa: F811
     c = serve(make_api(tree))
-    payload = {"values": {"actor.enabled": "on"}}
+    payload = {"values": {"behaviours.enabled": "on"}}
     before = snapshot(tree.root)
     assert c.post(ROUTE, payload, cookie=False) == (401, {"error": "not signed in"})
     assert c.post(ROUTE, payload, csrf=False) == (403, {"error": "bad csrf token"})
@@ -397,6 +497,6 @@ def test_an_oversized_body_is_refused_before_it_is_read(tree, serve):  # noqa: F
     # The largest request the form sends fits.
     values = {s.id: "config" for s in switches.SWITCHES}
     body = {"values": values, "confirmed": True, "confirm_hash": "0" * 64,
-            "file_sha256": "0" * 64}
+            "file_sha256": "0" * 64, "config_sha256": "0" * 64}
     assert len(json.dumps(body)) < ROUTE_CAP
     assert c.post(ROUTE, body)[0] == 200
