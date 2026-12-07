@@ -144,7 +144,8 @@ by hand) is answered 409 again with the lists as they now are, which the screen 
 new confirmation. A file that cannot be read is answered 503. Each save
 writes an audit record to `reports/response/` (`*-indicators-*.json`: who, when, a change
 id, the ids added, changed and removed, and the SHA-256 of the text before and after)
-before the file, synced to disk with its folder. A write that fails after its record leaves
+before the file, synced to disk with its folder (and, when the write creates the folder,
+with that folder's parent). A write that fails after its record leaves
 a second record with the same change id, marked `"result": "failed"`.
 
 ### Configuration

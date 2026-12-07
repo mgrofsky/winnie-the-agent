@@ -155,6 +155,13 @@ def _sync_folder(folder: Path) -> None:
 
 
 def _write_synced(path: Path, data: bytes, check: Optional[Callable[[bytes], None]]) -> None:
+    """Write ``data`` to ``path`` atomically and sync it, its folder and, for each folder
+    this write creates, that folder's parent, so the new entry survives a crash too."""
+    created = []
+    folder = path.parent
+    while not folder.exists() and folder != folder.parent:
+        created.append(folder)
+        folder = folder.parent
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
@@ -174,6 +181,8 @@ def _write_synced(path: Path, data: bytes, check: Optional[Callable[[bytes], Non
             os.unlink(tmp)
         raise
     _sync_folder(path.parent)
+    for made in created:          # deepest first: each new folder's entry in its parent
+        _sync_folder(made.parent)
 
 
 def write(path: Path, text: str, check: Callable[[bytes], None]) -> None:

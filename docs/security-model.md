@@ -932,7 +932,8 @@ shipped indicator files are never written.
   unseen.
 - **The audit record.** Each save first writes `reports/response/*-indicators-*.json` (who,
   when, a change id, the ids added, changed and removed, the SHA-256 of the text before and
-  after), synced to disk with its folder. A refused save leaves no record; a write that
+  after), synced to disk with its folder, and with that folder's parent when the write
+  creates the folder. A refused save leaves no record; a write that
   fails after the record leaves a second record with the same change id, marked failed.
   Nothing in the sensor sends `reports/response/` off the machine.
 - **What a match can change.** An indicator match is stored on the records triage writes
