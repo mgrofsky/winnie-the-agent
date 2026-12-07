@@ -118,8 +118,9 @@ SWITCHES: tuple[Switch, ...] = (
            "Label new records by the shipped and operator indicators.", True,
            (PIPELINE, CONSOLE_RESTART), _indicators,
            on_note="Indicator matches can trigger playbooks that use "
-                   "indicator_confidence_at_least, and with [actor] model on the actor stage "
-                   "includes them in what it sends the analyst model.",
+                   "indicator_confidence_at_least, which can notify through the connectors "
+                   "config.ini turns on, and with [actor] model on the actor stage includes "
+                   "them in what it sends the analyst model.",
            off_note=ACTOR_MORE),
     Switch("behaviours", "enabled", "Behaviour rules",
            "Match new records against the shipped and operator behaviour rules.", True,
