@@ -991,6 +991,11 @@ class Exchange:
         cache = page_cache(self.ctx)
         key = (method, path) if self.cfg.site is None else (self.cfg.site.name, method, path)
         hit = cache.get(key)
+        if hit is None and self.ctx.is_known(self.conn.src_ip):
+            # A known source gets no model call (``llm_json``) and its fallback is never
+            # stored: the cache is shared, and a scanner must not set what visitors get.
+            self.log["rung"] = "fallback"
+            return self.error(404)
         if hit is None:
             ans = await self.ask_model(page=True)
             rung = self.ctx.take_llm_rung(self.conn.task_name) or "llm"

@@ -505,6 +505,11 @@ class ListenerContext:
         clears it."""
         return self.llm_rungs.pop(session_id, None)
 
+    def is_known(self, ip: object) -> bool:
+        """True when ``ip`` is a ``[known_sources]`` source. Its answers come from the
+        no-model path and are never stored in a cache other sources read."""
+        return bool(self.known) and self.known.holds(ip)
+
     async def llm_json(self, session_id: str, ip: str, system: str, user: str,
                        schema: type[T], examples: str = "") -> Optional[T]:
         """Budgeted, schema-validated model call. Returns None on any failure or limit;
