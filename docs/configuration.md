@@ -155,7 +155,7 @@ file as text; it may also be edited by hand.
 |---|---|
 | Size | Up to 256 KiB. |
 | Entries | Up to 200. |
-| Characters | No control character other than newline and tab, and no invisible format character. |
+| Characters | No control character other than newline and tab, and no invisible format character, in the text or in any string of an entry after TOML escapes are read. At load an entry with one is left out and reported. |
 | Ids | Not an id a shipped indicator uses, and each once in the file. |
 | Entries | Each passes the model of the shipped files: types, lengths, patterns, classes, sources. |
 

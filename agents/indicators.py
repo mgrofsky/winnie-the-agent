@@ -453,6 +453,32 @@ def _field_name(loc: tuple) -> str:
     return "the entry" if not loc else "a field"
 
 
+def _hidden_in(value: object, depth: int = 0) -> bool:
+    """Whether a parsed value, or any string inside it (list items, table keys and values),
+    holds a character a stored file never holds. TOML escapes (``"\\u202e"``) reach the
+    parsed strings without appearing in the raw text."""
+    if isinstance(value, str):
+        return statefile.hidden_character(value) is not None
+    if depth > 32:
+        return True
+    if isinstance(value, dict):
+        return any(_hidden_in(k, depth + 1) or _hidden_in(v, depth + 1)
+                   for k, v in value.items())
+    if isinstance(value, list):
+        return any(_hidden_in(v, depth + 1) for v in value)
+    return False
+
+
+def _hidden_field(raw: dict) -> Optional[str]:
+    """The name of the first field of a parsed entry with a hidden character, or None."""
+    for key, value in raw.items():
+        if _hidden_in(key):
+            return "a field name"
+        if _hidden_in(value):
+            return _field_name((key,))
+    return None
+
+
 def _cap_problems(problems: list) -> tuple:
     if len(problems) <= MAX_PROBLEMS:
         return tuple(problems)
@@ -498,6 +524,11 @@ def check_operator_text(text: str, shipped_ids=()) -> OperatorCheck:
         where = _where(index, raw)
         if not isinstance(raw, dict):
             problems.append(f"{where}: not a table")
+            continue
+        hidden_field = _hidden_field(raw)
+        if hidden_field is not None:
+            left_out.append(f"{where}: {hidden_field}: a control or invisible character "
+                            "(only newline and tab are allowed)")
             continue
         try:
             ind = Indicator.model_validate(raw)
@@ -579,7 +610,8 @@ def log_operator(state: OperatorState) -> None:
                   "the shipped indicators apply", OPERATOR_FILE, len(state.problems))
     elif state.problems:
         log.warning("operator indicators: %d entries of %s are left out (an id used "
-                    "already)", len(state.problems), OPERATOR_FILE)
+                    "already, or a control or invisible character)", len(state.problems),
+                    OPERATOR_FILE)
 
 
 def merge(shipped: Optional[IndicatorSet], operator: OperatorState) -> IndicatorSet:

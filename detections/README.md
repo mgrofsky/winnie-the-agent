@@ -162,7 +162,8 @@ shipped files stay as they are.
     reported = "2026-01-15"
 
 - The file holds only `[[indicators]]` entries: up to 200, at most 256 KiB, with no control
-  character other than newline and tab.
+  or invisible character other than newline and tab, written out or as a TOML escape. At
+  load an entry holding one is left out and reported.
 - They load after the shipped entries. An id a shipped entry uses, or one repeated in the
   file, is left out and reported; a shipped entry is never replaced.
 - A file that cannot be read or whose content is refused is left out whole and reported;

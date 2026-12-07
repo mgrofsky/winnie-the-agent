@@ -183,6 +183,57 @@ def test_hostile_texts_are_refused_quickly_and_without_raising():
     assert "more than 200 entries" in indicators.save_problems(many)[0]
 
 
+ESCAPED = {"bidi": "\\u202e", "zero-width": "\\u200b", "ansi": "\\u001b[31m",
+           "c1": "\\u0085"}
+
+
+def _escaped(field: str, esc: str, rid: str = "op-sip-lab") -> str:
+    """An entry whose ``field`` holds the TOML escape ``esc``: the raw text is clean and
+    the parsed string is not."""
+    text = entry(rid)
+    if field == "label":
+        return text.replace('"Our SIP probe"', f'"Our{esc} SIP probe"')
+    if field == "value":
+        return text.replace('"lab-sip-probe"', f'"lab-sip{esc}-probe"')
+    if field == "tool":
+        return text.replace('"LabProbe"', f'"Lab{esc}Probe"')
+    if field == "sources":
+        return text.replace('sources = ["https://example.com/lab-sip-probe"]',
+                            f'sources = ["https://example.com/a", "https://example.com/b{esc}"]')
+    return text + f'{field} = "Lab{esc}Probe"\n'
+
+
+@pytest.mark.parametrize("kind", sorted(ESCAPED))
+@pytest.mark.parametrize("field", ["label", "notes", "value", "framework", "tool", "sources"])
+def test_a_hidden_character_written_as_an_escape_is_refused_at_save(field, kind):
+    text = _escaped(field, ESCAPED[kind])
+    assert statefile.hidden_character(text) is None
+    (problem,) = indicators.save_problems(text)
+    assert problem.startswith(f"entry 1 (id op-sip-lab): field {field}: a control or "
+                              "invisible character")
+
+
+@pytest.mark.parametrize("kind", sorted(ESCAPED))
+@pytest.mark.parametrize("field", ["label", "notes", "value", "framework", "tool", "sources"])
+def test_a_hidden_character_written_as_an_escape_leaves_its_entry_out_at_load(
+        tmp_path, caplog, field, kind):
+    write(tmp_path, entry("op-good") + _escaped(field, ESCAPED[kind], "op-bad"))
+    with caplog.at_level(logging.WARNING):
+        found = indicators.load_all(cfg(), tmp_path)
+    assert "op-good" in found.by_id and "op-bad" not in found.by_id
+    state = indicators.read_operator(tmp_path)
+    assert state.status == "loaded"
+    assert state.problems == (f"entry 2 (id op-bad): field {field}: a control or invisible "
+                              "character (only newline and tab are allowed)",)
+    assert "left out" in caplog.text
+
+
+def test_a_hidden_character_in_a_key_is_refused():
+    text = entry() + '"no\\u200bte" = "x"\n'
+    (problem,) = indicators.save_problems(text)
+    assert problem.startswith("entry 1 (id op-sip-lab): a field name: a control")
+
+
 def test_labels_with_markup_are_text_to_the_model():
     text = entry().replace('"Our SIP probe"', '"<script>alert(1)</script><img src=x>"')
     (ind,) = indicators.check_operator_text(text).entries

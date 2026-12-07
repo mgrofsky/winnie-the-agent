@@ -914,7 +914,11 @@ shipped indicator files are never written.
   most 256 KiB and 200 entries. A text is refused whole when it is not TOML of the shipped
   shape, holds a key or table the models do not know, has an entry the model refuses,
   repeats an id or uses a shipped id, or holds a control or invisible character other than
-  newline and tab. The parser's nesting is bounded by a caught recursion error.
+  newline and tab. That character test runs over the raw text and again over every parsed
+  string of every entry (each field, list item and key), so a TOML escape such as
+  `"‮"` is refused too, naming the entry and the field. When the pipeline or the
+  console loads the file, an entry with such a string is left out and reported. The
+  parser's nesting is bounded by a caught recursion error.
 - **The write.** The file is read and written without following a link, under a lock
   opened without following a link, owner-only (0600), through a temporary file that is
   synced and read back through the same check before it replaces the file. A file that
