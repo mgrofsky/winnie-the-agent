@@ -469,6 +469,7 @@ honeytoken to repeat; with nothing planted to hand out, those calls get canned o
 | Cross-service evidence for the `service_chain` and `client_mix` rules (per source and minute: ports, path, probe and attempt hashes, client family hashes) | `agentdata`: `/agents/state/chain_ledger.json` | yes: six hours, at most 6,000 sources and 12,000 source-minutes; an unreadable or oversized file starts empty |
 | Stored triage analyses (attacker command templates and model answers) | `agentdata`: `/agents/state/triage_analyses.json` | capped at `[agents] analysis_reuse_max_entries` (5,000); entries expire after `analysis_reuse_days` (30); `python -m agents analyses --clear` empties it |
 | Triage session and campaign records | `agentdata`: `/agents/reports/sessions/`, `/agents/reports/campaigns/` | yes, after `[agents] record_retention_days` (90) |
+| Actor assessments ([Actor assessment](actor-assessment.md)) | `agentdata`: `/agents/reports/actors/` | yes: one file per source with a kept record, at most `[actor] max_sources` (5,000) |
 | Digests | `agentdata`: `/agents/reports/daily/` | no |
 | Response run records, decided approvals | `agentdata` | yes, after `[respond] retention_days` (30) |
 | Source-state snapshots | `agentdata`: `/agents/state/source-state-snapshots/` | yes: last `snapshot_keep` (200) plus anything younger than `snapshot_keep_days` (7) |
@@ -3192,6 +3193,9 @@ protocol, judgement, honeytoken use, source, country and text.
   its filters are on. A button opens a panel of that group's options with the number of
   records each selects, most records first. A group is shown once some record has one of
   its options, or while its filter is on:
+  - **Actor**: one option per actor assessment of the sources (for example
+    `Automated scanning or botnet 30`, see [Actor assessment](actor-assessment.md)). Each
+    row also shows its source's label beside the address, unless it is Unknown.
   - **What this is**: one option per identity class (for example `Tool 12`, see
     [What this is](#what-this-is)).
   - **Network**: one option per network class of the sources, with its glyph (see
@@ -3220,7 +3224,7 @@ protocol, judgement, honeytoken use, source, country and text.
   other filters: a behaviour and an indicator together list the records with both. The
   panel stays open on the option, so several groups can be set in turn.
 - Each group has its own address value: `framework`, `technique`, `behaviour`,
-  `indicator`, `feed`, `rule`, `identity` and `net`. `signal=<id>` matches an id of any
+  `indicator`, `feed`, `rule`, `identity`, `net` and `actor`. `signal=<id>` matches an id of any
   behaviour, indicator, feed or rule, so links written with it keep working and show a
   chip that removes it.
 - The filters that are on show as chips on the same line; a chip's **×** removes that

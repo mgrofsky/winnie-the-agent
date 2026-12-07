@@ -66,6 +66,15 @@
     ["education", "Education / research", "\u270E\uFE0E"], ["government", "Government", "\u2696\uFE0E"],
     ["scanner", "Research scanner", "\u2316"], ["unknown", "Unknown", "?"]];
   const NETCLASS_KEYS = NETCLASSES.map(([key]) => key);
+  // A source's actor assessment (agents/actor.py): each key with its words. Fixed text; the
+  // server's answer only picks a row.
+  const ACTORS = [["unknown", "Unknown"], ["research", "Research scanner"],
+    ["automated", "Automated scanning or botnet"], ["low_skill", "Low-skill operator"],
+    ["experienced", "Experienced operator"], ["tracked_group", "Linked to a tracked group"]];
+  const ACTOR_KEYS = ACTORS.map(([key]) => key);
+  const ACTOR_CATEGORIES = [["network", "Network"], ["location", "Location"],
+    ["prior_activity", "Prior activity"], ["tactics", "Tactics"], ["tooling", "Tooling"],
+    ["behaviour", "Behaviour"]];
   const NET_BASIS = { range: "an operator range file", type_db: "a database type field",
     asn: "the AS number list", name: "a word in the network owner's name", none: "nothing matched" };
   const ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
@@ -2025,21 +2034,24 @@
 
   // The filter values the bar sets, every one cleared by "Clear all".
   const SIGNAL_KINDS = ["behaviour", "indicator", "feed", "rule"];
-  const BAR_PARAMS = ["identity", "net", "framework", "technique", ...SIGNAL_KINDS, "signal"];
+  const BAR_PARAMS = ["actor", "identity", "net", "framework", "technique", ...SIGNAL_KINDS, "signal"];
 
   // The filter bar's values of a route: a framework name, a technique id, one behaviour,
   // indicator, feed and rule id, an id of any of those kinds (`signal`, from older links),
-  // an identity class and a network class, each kept only when it has the server's form.
+  // an identity class, a network class and an actor assessment key, each kept only when it
+  // has the server's form.
   function signalFilters(params) {
     const framework = (params.get("framework") || "").trim();
     const technique = (params.get("technique") || "").trim().toUpperCase();
     const identity = (params.get("identity") || "").trim();
     const net = (params.get("net") || "").trim();
+    const actor = (params.get("actor") || "").trim();
     const out = {
       framework: FRAMEWORK_RE.test(framework) ? framework : "",
       technique: TECHNIQUE_RE.test(technique) ? technique : "",
       identity: IDENTITY_CLASSES.includes(identity) ? identity : "",
       net: NETCLASS_KEYS.includes(net) ? net : "",
+      actor: ACTOR_KEYS.includes(actor) ? actor : "",
     };
     for (const key of [...SIGNAL_KINDS, "signal"]) {
       const v = (params.get(key) || "").trim();
@@ -2069,6 +2081,21 @@
     return hit ? hit[1] : key;
   }
 
+  function actorName(key) {
+    const hit = ACTORS.find(([k]) => k === key);
+    return hit ? hit[1] : "";
+  }
+
+  // A source's actor assessment beside its address on the Records list, from the server's
+  // {key, confidence}; nothing for "unknown" or a malformed answer. The words are fixed text.
+  function actorNode(value) {
+    const v = obj(value);
+    if (!ACTOR_KEYS.includes(v.key) || v.key === "unknown") return null;
+    const level = ["low", "medium", "high"].includes(v.confidence) ? ", " + v.confidence + " confidence" : "";
+    return el("span", { cls: "tag actor-tag", text: actorName(v.key),
+      attrs: { title: "Actor assessment of this source" + level + ". An assessment, not an attribution." } });
+  }
+
   // "ARTEX" beside a judgement: the record (or, with `who`, a source's latest record)
   // matched an indicator naming that framework. Never an attribution.
   function frameworkBadge(name, confidence, who) {
@@ -2089,8 +2116,8 @@
   // that click set, the panel to open again and the control to focus.
   let barReturn = null;
 
-  // The filter bar's options from the list answer's facets, one group per kind: "What this
-  // is" (identity classes), "Network" (network classes), Frameworks, Techniques, Behaviours
+  // The filter bar's options from the list answer's facets, one group per kind: "Actor"
+  // (actor assessments of the sources, when there are any), "What this is" (identity classes), "Network" (network classes), Frameworks, Techniques, Behaviours
   // (with the trap signals), Indicators, Feeds (with malware families) and Rules (with the
   // ATT&CK techniques rules name). An option sets its group's filter in the route hash, so
   // one option of each group can be on together; its count is the number of records it
@@ -2106,6 +2133,11 @@
       };
       return { opts, add };
     };
+    const actors = make();
+    for (const x of arr(fx.actors).map(obj)) {
+      if (ACTOR_KEYS.includes(x.key)) actors.add("actor", x.key, actorName(x.key), x.records, "chip-actor", "");
+    }
+    if (f.actor) actors.add("actor", f.actor, actorName(f.actor), 0, "chip-actor", "");
     const ids = make();
     for (const x of arr(fx.identities).map(obj)) {
       if (IDENTITY_CLASSES.includes(x.class)) ids.add("identity", x.class, identityName(x.class), x.records, "chip-id", "");
@@ -2160,6 +2192,7 @@
       kinds[k].add("signal", f.signal, f.signal, 0, "", sub(k, f.signal, ""));
     }
     drawFilterBar(bar, [
+      { key: "actor", name: "Actor", opts: actors.opts },
       { key: "identity", name: "What this is", opts: ids.opts },
       { key: "net", name: "Network", opts: nets.opts },
       { key: "framework", name: "Frameworks", opts: fws.opts },
@@ -2432,7 +2465,7 @@
             identityNode(obj(r.signals).identity)),
           mono(r.protocol),
           str(r.kind),
-          el("span", null, addressNode(r.src_ip, r.geo), knownTag(r)),
+          el("span", null, addressNode(r.src_ip, r.geo), knownTag(r), actorNode(r.actor)),
           clip(r.username),
           num(r.commands),
           num(r.auth_successes) + "/" + num(r.auth_attempts),
@@ -2466,6 +2499,45 @@
       refresh: (kind) => kind === "poll" ? Promise.resolve(true)
         : fill(body, () => apiGet(API.record(id)), (data) => drawRecord(obj(data), id), kind !== "initial"),
     };
+  }
+
+  // The record's source's actor assessment in the standard format (agents/actor.py): label,
+  // confidence and basis, the six categories in order, each with its rows or "none", then
+  // the rows against. Rows the assessment rests on are marked. Text nodes only.
+  function actorAssessment(value) {
+    const a = obj(value);
+    if (!ACTOR_KEYS.includes(a.key)) return null;
+    const s = section("Actor assessment");
+    const cats = arr(a.categories).map(obj);
+    const rowList = (rows, mark) => {
+      const list = arr(rows).map(obj).filter((r) => str(r.text));
+      if (!list.length) return el("span", { cls: "faint", text: "none" });
+      return el("ul", "actor-rows", list.map((r) => {
+        const cited = mark && r.cited === true;
+        return el("li", cited ? "actor-cited" : null,
+          cited ? el("span", { cls: "actor-mark", attrs: { "aria-hidden": "true" }, text: "● " }) : null,
+          cited ? el("span", { cls: "visually-hidden", text: "Cited: " }) : null,
+          str(r.text), el("span", { cls: "muted", text: " (" + str(r.origin).slice(0, 64) + ")" }));
+      }));
+    };
+    const confidence = ["low", "medium", "high"].includes(a.confidence) ? a.confidence : "-";
+    const basis = a.basis === "model" ? "analyst model, checked against the rows" : "rules";
+    const records = typeof a.records === "number" ? num(a.records) + " records of " + str(a.source).slice(0, 64) : "";
+    s.body.append(
+      el("p", { cls: "muted", text: "What kind of actor this source looks like, across all of its records. " +
+        "An assessment, not an attribution: nothing acts on it. Rows marked ● are the ones it rests on." }),
+      kv([
+        ["Assessment", el("strong", { text: actorName(a.key) })],
+        ["Confidence", confidence],
+        ["Basis", basis],
+        records ? ["Covers", records] : null,
+        ...ACTOR_CATEGORIES.map(([k, label]) => {
+          const c = cats.find((x) => x.key === k);
+          return [label, rowList(c ? c.rows : [], true)];
+        }),
+        ["Against", rowList(a.against, false)],
+      ]));
+    return s.node;
   }
 
   function drawRecord(data, id) {
@@ -2514,6 +2586,8 @@
         ? tags(Object.keys(signals).map((k) => k + ": " + fmtValue(signals[k]))) : "none"],
     ]));
     out.push(el("div", "grid-2", narrative.node, assess.node));
+    const actorSection = actorAssessment(data.actor);
+    if (actorSection) out.push(actorSection);
 
     const techniques = arr(r.techniques).map(obj);
     const tech = section("Techniques", { flush: true });

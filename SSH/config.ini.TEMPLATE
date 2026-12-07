@@ -883,6 +883,22 @@ stale_hours = 48
 #cache_hours = 24
 #cache_entries = 20000
 
+# Actor assessment (python -m agents actors; also run-all, after triage): one assessment per
+# source of what kind of actor it looks like, with its evidence in six fixed categories,
+# written to <reports>/actors and shown in the console. Display only: nothing acts on it.
+# The rules assessment is local and costs nothing. With model = true the analyst model is
+# also asked for sources that went past login or that threat data names, at most
+# max_calls_per_run a run (and within [agents] max_llm_calls_per_run); an answer is reused
+# until the source's evidence changes. group_feeds: feeds you know to track one named group,
+# as <feed id>:<group name> pairs separated by commas; only these can name a group.
+# docs/actor-assessment.md.
+#[actor]
+#enabled = true
+#model = false
+#max_calls_per_run = 5
+#max_sources = 5000
+#group_feeds =
+
 # Optional sightings fetch (python -m agents ship; also run-all), at most once per
 # interval_minutes. kind = s3: GetObject of exactly one key; kind = https: GET. The local
 # file is replaced only by a copy that passes the checks.

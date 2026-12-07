@@ -40,6 +40,10 @@ On a remote host, reach it with `ssh -L 8480:127.0.0.1:8480 <host>`. Sign-in, ac
 | `9` | Feeds: threat feeds and rule sources, with the "Show rule titles" switch | [operations.md](operations.md#the-feeds-screen) |
 | `0` | Rules: the shipped rules, a switch for each, "Also covered by", and turning off what a rule source covers | [operations.md](operations.md#rules) |
 
+A record page shows the **Actor assessment** of the record's source, and the Records screen
+shows each source's label and an **Actor** filter group; see
+[actor-assessment.md](actor-assessment.md).
+
 The routes behind the Queue screen's bulk decision (`POST /api/queue/bulk`) and the Rules
 screen, and their audit records, are in [operations.md](operations.md#turning-actions-on)
 and [operations.md](operations.md#rules).

@@ -16,6 +16,7 @@ section after `[user_accounts]` is optional and has safe defaults.
 | `[scenario]` | Active scenario, optional fixed seed, overlay path. |
 | `[listeners]` | Bind address, per-service overrides (`<service>_enabled`, `_port`, `_accept`), connection and rate limits (including the global inbound SIP UDP limit), quarantine caps, FTP passive ports and their timeout and per-source limit, PostgreSQL auth method, SIP UDP slack, optional model fallback for unknown SQL and API requests, operator lines for the HTTP trap's environment files (`http_env_lines`, below). |
 | `[agents]` | Analyst model and call caps per run and per day, tuner changes per run, triage records per run and record retention. |
+| `[actor]` | Actor assessment per source: `enabled` (on by default; the rules assessment is local), `model` (off by default), `max_calls_per_run` (5), `max_sources` (5,000 files kept) and `group_feeds` (`<feed id>:<group name>` pairs, the only way a group is named). See [actor-assessment.md](actor-assessment.md). |
 | `[respond]` | Response engine: enforcement queue, approval expiry, blocklist file and format, `never_act_on` ranges, proxy guard, notification caps, retention. See [blocking.md](blocking.md) for the blocklist files and how to consume them. |
 | `[known_sources]` | Named addresses and ranges the operator owns, such as a scanner. The traps answer and log them as usual; the agents leave them out. Empty by default. See [Known sources](#known-sources). |
 | `[rules]` | Rule matching: Sigma rules and STIX indicators on the sensor's events, YARA rules on captured files and event text, the match loop, and their bounds. Off by default. See [operations.md](operations.md#rule-matching). |
@@ -69,7 +70,8 @@ out:
 - the tuner and its ranking, detection drafts and blocklist candidates;
 - the chain ledger, interval data, behaviour and indicator statistics, and campaigns;
 - the event export, STIX bundles, OTX, InternetDB, MalwareBazaar, reverse DNS, sightings,
-  connectors and the daily digest.
+  connectors and the daily digest;
+- the actor assessment, which removes the stored assessment of a source that becomes known.
 
 A record counts as known when any of its addresses is known. Actions on IPv6 sources apply
 to the /64, so a /64 that holds one known address is never acted on.
