@@ -70,6 +70,7 @@ API_LITERALS = {
     "/api/settings/known/remove",
     "/api/settings/indicators/save",
     "/api/settings/behaviours/save",
+    "/api/settings/switches/save",
 }
 # Suffixes appended after an id: GET /api/records/{id}/transcript|replies and
 # POST /api/queue/{id}/approve|reject.

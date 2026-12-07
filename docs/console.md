@@ -51,8 +51,8 @@ and [operations.md](operations.md#rules).
 
 ## Settings
 
-Settings sits in the System group of the navigation. It has four parts: Known sources,
-Indicators, Behaviour rules and Configuration.
+Settings sits in the System group of the navigation. It has five parts: Known sources,
+Indicators, Behaviour rules, Feature switches and Configuration.
 
 ### Known sources
 
@@ -188,11 +188,65 @@ save, with the same 400, 409 and 503 answers. Each save writes an audit record t
 `reports/response/` (`*-behaviours-*.json`, with the same fields) before the file, synced to
 disk with its folder.
 
+### Feature switches
+
+The Feature switches part, above Configuration, turns a short, fixed list of features on or
+off without editing `config.ini`: indicators, behaviour rules, the network class and its
+owner names, YARA over event text, and STIX indicators in the feed store. The list and what
+is never switched are in [configuration.md](configuration.md#feature-switches). The choices
+are stored in `settings.toml` in the state folder.
+
+- **Each switch.** Its label, `[section] key`, what it does, the `config.ini` value (or
+  "not set" with the default), the override (none, on or off), and the effective value with
+  where it comes from: set here, from `config.ini`, or the default. `config.ini` is read as
+  it is at each view and each save, and each value is read the way the feature's own module
+  reads it. A choice sets it on, off or "As config.ini". When this console runs with
+  another value than the effective one, the row says so: the console keeps the value it
+  started with until it is restarted.
+- **A switch `config.ini` keeps from applying.** When `config.ini` lacks the switch's
+  section and has `[DEFAULT]` keys, or another key of the section refers to the switched
+  one, the row says why and offers no choice; a save that sets it is refused (400).
+- **`config.ini` that cannot be read.** The part says so, shows no `config.ini` values,
+  and a save is refused (503).
+- **Save.** Sends only the switches whose choice changed. A save that changes nothing is
+  answered at once.
+- **Confirmation.** Every change asks first. The confirmation lists each key with its old
+  and new effective value, one sentence for what turning it on or off makes possible, such
+  as playbook triggers that can notify through the connectors `config.ini` turns on, or
+  what the actor stage sends the analyst model, and which processes pick it up: the next
+  pipeline run, the match loop after a restart, this console after a restart. It also
+  names what a hand-edited file holds that the save drops. A confirmation holds for the
+  file and the `config.ini` values it was shown against; when either changes before it is
+  confirmed, it is asked again.
+- **A hand-edited file.** A section or key that is not a switch, or a value its parser
+  refuses, is listed as left out; `config.ini` decides it. A save writes the switches only.
+- **A refused file.** A file whose content is refused (not TOML, too large, not UTF-8, a
+  value outside a `[section]` table) is named with its reason, and `config.ini` alone
+  decides every switch. A save replaces it after a confirmation that says so.
+- **A file that cannot be read.** A link, not a regular file, or a read error is named,
+  `config.ini` alone decides every switch, and a save is refused (503) until it is fixed by
+  hand.
+
+`POST /api/settings/switches/save` takes `values` (a switch id such as `actor.enabled`
+mapped to `on`, `off` or `config`), `confirmed`, `confirm_hash` and `file_sha256`; the body
+is capped at 2 KiB. A change is answered 409 with `needs_confirmation`, `confirm_hash` (the
+SHA-256 of the file text the save writes), `file_sha256` (of the file on disk, or `none`),
+`switches` (each key with `before`, `after`, `note` and `pickup`), `dropped` and
+`replaces_refused_file`. The confirmed save sends the same `values` with both hashes. Other
+values are not saved under them, and a file changed since is answered 409 again with the
+changes as they now are. Each save writes an audit record to `reports/response/`
+(`*-switches-*.json`: who, when, a change id, each key's override and effective value
+before and after, and the SHA-256 of the file before and after) before the file, synced to
+disk. Setting every switch back to "As config.ini" removes the file. A write that fails
+after its record leaves a second record with the same change id, marked
+`"result": "failed"`.
+
 ### Configuration
 
 The Configuration part lists every section and key of `config.ini` as the console read it
 when it started, grouped by section, with the documentation page for each section that has
-one.
+one. A key a feature switch overrides is marked with its effective value and "from
+settings.toml"; a key or section `config.ini` lacks is added, marked.
 
 - A value is shown for keys that hold no secret, path or address, such as ports, limits and
   switches. Every other key shows "set" or "not set". What is never shown is in
@@ -208,7 +262,7 @@ Configuration is changed in `config.ini`. The SSH trap, the listeners, the match
 the console read it when they start, so a change to their sections takes effect after a
 restart of that process. The scheduled agents run reads it again at each run. GET
 `/api/settings` serves every part to a signed-in session; the console has no route that
-writes `config.ini`.
+writes `config.ini`. The feature switches are kept in their own file beside it.
 
 ## Feeds: adding a feed
 

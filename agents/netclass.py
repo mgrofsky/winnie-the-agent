@@ -450,6 +450,12 @@ def _on(value) -> bool:
     return str(value).strip().lower() in ("1", "true", "yes", "on")
 
 
+def flag_value(raw: Optional[str]) -> bool:
+    """``[netclass] enabled`` or ``names`` as this module reads it: absent is on, an empty
+    value or any word other than ``1 true yes on`` is off."""
+    return _on("true" if raw is None else raw)
+
+
 @dataclass(frozen=True)
 class NetSettings:
     enabled: bool = True
@@ -473,8 +479,8 @@ class NetSettings:
             if value is not None and not os.path.isabs(value):
                 raise ConfigError(f"[netclass] {key} must be an absolute path")
             out[key] = value
-        return cls(enabled=_on(local.get("enabled", "true")), path=path,
-                   names=_on(local.get("names", "true")), **out)
+        return cls(enabled=flag_value(local.get("enabled")), path=path,
+                   names=flag_value(local.get("names")), **out)
 
 
 # ---- the classifier --------------------------------------------------------------------------

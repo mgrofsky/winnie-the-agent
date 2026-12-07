@@ -214,44 +214,50 @@ class TextFileScreen:
         return 200, {"ok": True, "changed": True, "removed": removal, "added": len(added),
                      "changed_entries": len(changed), "removed_entries": len(removed)}
 
-    def _audit(self, record: dict) -> None:
-        name = (f"{self.now().strftime('%Y%m%dT%H%M%SZ')}-{self.spec.kind}-"
-                f"{secrets.token_hex(3)}.json")
-        statefile.write_audit(self.reports / "response" / name, record)
-
     def _commit(self, change: dict, text: str, removal: bool) -> None:
-        record = {"timestamp": self.now().isoformat(timespec="seconds"), self.spec.kind: change}
-        try:
-            self._audit(record)
-        except OSError as exc:
-            log.error("%s: the console could not write an audit record (%s)", self.spec.kind,
-                      type(exc).__name__)
-            raise Refused(self.spec.write_failed[1]["error"],
-                          status=self.spec.write_failed[0]) from None
-        try:
-            if removal:
-                statefile.remove(self.path)
-            else:
-                statefile.write(self.path, text, self._check_back)
-        except (OSError, ValueError) as exc:
-            log.error("%s: the console could not write a change (%s)", self.spec.kind,
-                      type(exc).__name__)
-            failed = {"timestamp": self.now().isoformat(timespec="seconds"),
-                      self.spec.kind: {**change, "result": "failed",
-                                       "reason": type(exc).__name__}}
-            try:
-                self._audit(failed)
-            except OSError:
-                log.error("%s: the failed change has no second audit record", self.spec.kind)
-            raise Refused(self.spec.write_failed[1]["error"],
-                          status=self.spec.write_failed[0]) from None
-        log.info("%s: %s %s by %s (%d added, %d changed, %d removed)", self.spec.kind,
-                 change["action"], self.spec.file_name, change["by"], len(change["added"]),
-                 len(change["changed"]), len(change["removed"]))
-        if self.spec.on_change is not None:
-            self.spec.on_change()
+        commit(self.spec, path=self.path, reports=self.reports, now=self.now, change=change,
+               text=text, removal=removal)
 
-    def _check_back(self, raw: bytes) -> None:
-        """The stored bytes, read back before the swap, pass the save check."""
-        if self.spec.problems(raw.decode("utf-8")):
+
+def commit(spec: FileSpec, *, path: Path, reports: Path, now: Callable[[], datetime.datetime],
+           change: dict, text: str, removal: bool) -> None:
+    """Step 5 of a save: the audit record (``change`` under ``spec.kind``), synced; then the
+    file at ``path``, written atomically and read back through ``spec.problems`` before the
+    swap, or removed. A write that fails after the record adds a second record with the
+    same change id marked failed. Raises ``Refused`` (500) when either fails. ``change``
+    holds ``action``, ``by`` and the ``added``, ``changed`` and ``removed`` lists."""
+
+    def audit(record: dict) -> None:
+        name = f"{now().strftime('%Y%m%dT%H%M%SZ')}-{spec.kind}-{secrets.token_hex(3)}.json"
+        statefile.write_audit(reports / "response" / name, record)
+
+    def check_back(raw: bytes) -> None:
+        if spec.problems(raw.decode("utf-8")):
             raise ValueError("the stored text does not pass the check")
+
+    try:
+        audit({"timestamp": now().isoformat(timespec="seconds"), spec.kind: change})
+    except OSError as exc:
+        log.error("%s: the console could not write an audit record (%s)", spec.kind,
+                  type(exc).__name__)
+        raise Refused(spec.write_failed[1]["error"], status=spec.write_failed[0]) from None
+    try:
+        if removal:
+            statefile.remove(path)
+        else:
+            statefile.write(path, text, check_back)
+    except (OSError, ValueError) as exc:
+        log.error("%s: the console could not write a change (%s)", spec.kind,
+                  type(exc).__name__)
+        failed = {"timestamp": now().isoformat(timespec="seconds"),
+                  spec.kind: {**change, "result": "failed", "reason": type(exc).__name__}}
+        try:
+            audit(failed)
+        except OSError:
+            log.error("%s: the failed change has no second audit record", spec.kind)
+        raise Refused(spec.write_failed[1]["error"], status=spec.write_failed[0]) from None
+    log.info("%s: %s %s by %s (%d added, %d changed, %d removed)", spec.kind,
+             change["action"], spec.file_name, change["by"], len(change["added"]),
+             len(change["changed"]), len(change["removed"]))
+    if spec.on_change is not None:
+        spec.on_change()

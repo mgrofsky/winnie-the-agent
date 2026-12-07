@@ -222,10 +222,11 @@ class Lab:
 
 def start(root: Path | str, port: int = 0, token: str = "",
           now: datetime.datetime | None = None, actions: bool = True,
-          feeds_enabled: bool = True, known_sources=None) -> Lab:
+          feeds_enabled: bool = True, known_sources=None, switch_config=None) -> Lab:
     """Build the fixture tree under ``root``, dated around ``now`` (the wall clock by
     default), and serve the console on 127.0.0.1:``port``. ``known_sources`` is an
-    ``agents.knownsources.KnownSources`` (none by default)."""
+    ``agents.knownsources.KnownSources`` (none by default); ``switch_config`` reads
+    config.ini for the feature switches (an empty configuration by default)."""
     stack = ExitStack()
     stack.enter_context(public_for_tests(FIXTURE_NET))
     try:
@@ -241,7 +242,8 @@ def start(root: Path | str, port: int = 0, token: str = "",
                   # config.ini has them.
                   indicators=load_indicators(), behaviours=load_rules(),
                   actions=actions, configuration=lab_configuration(),
-                  **({"known_sources": known_sources} if known_sources is not None else {}))
+                  **({"known_sources": known_sources} if known_sources is not None else {}),
+                  **({"switch_config": switch_config} if switch_config is not None else {}))
         server = build_server(UiSettings(bind="127.0.0.1", port=port, token=token,
                                          actions=actions, operator=OPERATOR), api)
     except BaseException:

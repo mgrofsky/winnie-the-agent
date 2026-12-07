@@ -364,9 +364,15 @@ def configured_path(cp, repo_root: Path = REPO_ROOT) -> Path:
     return (Path(raw) if Path(raw).is_absolute() else repo_root / raw) if raw else DEFAULT_DIR
 
 
+def enabled_value(raw: Optional[str]) -> bool:
+    """``[indicators] enabled`` as this module reads it: absent is on, an empty value or any
+    word other than ``1 true yes on`` is off."""
+    return _on("true" if raw is None else raw)
+
+
 def enabled(cp) -> bool:
     section = cp["indicators"] if cp is not None and "indicators" in cp else {}
-    return _on(section.get("enabled", "true"))
+    return enabled_value(section.get("enabled"))
 
 
 def from_config(cp, repo_root: Path = REPO_ROOT) -> Optional[IndicatorSet]:
