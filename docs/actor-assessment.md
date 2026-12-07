@@ -32,10 +32,12 @@ written `_`):
 | `updated` | When the file was last written |
 | `key`, `asked` | The hash of what a model call sends, and whether the model was asked for it |
 
-A row is `{category, text, origin}`, with `group` on a feed row that names a tracked group,
-`rule` on a rule match row and `baseline: true` on a baseline row. The text is built in code
-from record fields, at most 160 characters. Visitor-supplied strings (announced clients, reverse DNS names) are cleaned of
-control characters, clipped to 60 characters and quoted. Each category holds at most eight
+A row is `{category, text, origin}`, with `group` on a feed or OTX row that names a tracked
+group, `rule` on a rule match row and `baseline: true` on a baseline row. The text is built
+in code from record fields, at most 160 characters. Visitor-supplied strings (announced
+clients, reverse DNS names) are cleaned of control characters, clipped to 60 characters and
+quoted. Third-party strings from OTX pulses (names, authors, adversaries, malware families)
+are cleaned, clipped to 40 characters and quoted the same way. Each category holds at most eight
 rows; past that, the last row says how many were left out. Counts that grow while a source
 stays active (records, days, sessions, commands) are written as ranges such as "5 to 19".
 
@@ -45,10 +47,30 @@ stays active (records, days, sessions, commands) are written as ranges such as "
    network class, the confirmed reverse DNS name.
 2. **Location**: country, and city when the location database holds one.
 3. **Prior activity**: what local threat data says about the source and its uploads (the feeds
-   that are on and list it, MalwareBazaar families, InternetDB tags, CVE and port counts), and
-   the source's history on this sensor (records, days, first seen). A feed match is the one
-   stored on the record when it was written. The origin of each row
-   names where it came from: `feed:<id>`, `malwarebazaar`, `internetdb` or `sensor`.
+   that are on and list it, MalwareBazaar families, InternetDB tags, CVE and port counts, the
+   OTX pulses that name the source address or an upload's hash), and the source's history on
+   this sensor (records, days, first seen). A feed match is the one stored on the record when
+   it was written. The origin of each row names where it came from: `feed:<id>`,
+   `malwarebazaar`, `internetdb`, `otx` or `sensor`.
+
+### OTX rows
+
+With the [OTX pulse lookup](integrations.md#otx-pulse-lookups) on (`[connector.otx] lookup`
+is `read` or `true`), the stage reads the stored answers; it never makes a request. For a
+source with pulses it adds, in prior activity, origin `otx`:
+
+- the pulse count on the source address, with the newest pulse's name and author;
+- the pulse count on the hashes of the source's uploads, with the newest pulse's name and
+  author;
+- the malware families the pulses name (at most three, then how many more);
+- the ATT&CK technique ids the pulses name (at most six, then how many more);
+- a row naming a tracked group, under the rule below.
+
+A pulse names a group only when it lists the source address, its author is in
+`[connector.otx] lookup_authors` and its `adversary` is set and is a plain name. Anyone can
+publish a pulse, so a pulse by any other author, or one on an upload's hash, names no group;
+when such a pulse names an adversary, an Against row says so. Rows that name a group come
+first in the category, so the row cap never drops one.
 4. **Tactics**: the furthest stage reached and the ATT&CK techniques.
 5. **Tooling**: indicator matches with their class (framework, tool, research), rule matches by
    title (a source that hides its titles shows the rule id), malware families, announced
@@ -71,6 +93,9 @@ an answer may cite them, but they never count toward a check below.
 - One short visit only: a single record of one connection or under a minute.
 - A research-class indicator matched but the answer is not `research`: the source announces
   a research scanner's client, which anyone can send.
+- An OTX pulse on the source address names an adversary, but its author is not in
+  `lookup_authors` (anyone can publish a pulse), or a pulse names an adversary for an
+  uploaded file (a visitor chooses what it uploads).
 
 ## Labels
 
@@ -81,7 +106,7 @@ an answer may cite them, but they never count toward a check below.
 | `automated` | Automated scanning or botnet | Every skill tier seen is AUTOMATED and no stage past login. Medium confidence with two or more records or a behaviour match |
 | `low_skill` | Low-skill operator | A stage past login and LOW skill, with no MEDIUM or HIGH |
 | `experienced` | Experienced operator | A stage past login and HIGH skill |
-| `tracked_group` | Linked to a tracked group | A prior activity row from a feed the operator declared as tracking a named group |
+| `tracked_group` | Linked to a tracked group | A prior activity row from a feed the operator declared as tracking a named group, or from an OTX pulse by an author the operator declared |
 
 The rules give `tracked_group` first, then `research`, then the others. Rule answers other
 than `research` and `automated` are low confidence. "Past login" means a stage after initial
@@ -90,19 +115,22 @@ access.
 `tracked_group` is never reached from a feed's name or anything a visitor sent. Only feeds
 listed in `[actor] group_feeds` (`<feed id>:<group name>`) name a group, and only when one of
 the source's kept records holds a match from that feed on the source address. A group feed's
-match on an uploaded file's hash is shown as a prior activity row without a group.
+match on an uploaded file's hash is shown as a prior activity row without a group. An OTX
+pulse names a group under the author rule in [OTX rows](#otx-rows).
 
 ## The analyst model
 
 With `[actor] model = true` the analyst model is asked about every source that went past
 login, whatever the rules said, and about a source whose rules answer is not `research` when
-a feed or MalwareBazaar row names it. The sources that
+a feed, MalwareBazaar or OTX row names it. The sources that
 went furthest are asked first, at most `max_calls_per_run` a run, within the shared
 `[agents] max_llm_calls_per_run` and `max_analyst_calls_per_day`.
 
 **What the model sees.** The fixed set of labels and confidences, and the numbered evidence and
 against rows, baseline rows marked as such, inside an untrusted-data block with a random end
-marker. Never a transcript, a command, a password or an InternetDB row.
+marker. Never a transcript, a command, a password or an InternetDB row. OTX rows are in the
+prompt, quoted and clipped inside that block like announced clients, so the checks below
+can count them; the group rule is enforced in code whatever the model answers.
 
 **What it returns.** `{assessment, confidence, cites, against}`: a label, a confidence and row
 numbers. No free text.
@@ -113,9 +141,11 @@ Baseline rows are never counted.
 
 - Every number is a row the prompt held.
 - An answer other than `unknown` cites at least two counted rows from at least two categories.
-- `tracked_group` cites a prior activity row of a group feed that lists the source address.
+- `tracked_group` cites a prior activity row that names a group: a group feed's row that
+  lists the source address, or an OTX row under the author rule.
 - `high` cites counted rows from at least three categories, one of them a tactics row or a
-  prior activity row from threat data (a feed or MalwareBazaar, not the sensor's history).
+  prior activity row from threat data (a feed, MalwareBazaar or OTX, not the sensor's
+  history).
 
 An answer that fails a check keeps the rules answer, basis `rules`; the stage counts it in
 `model_rejected`. A checked answer and a failed one are both kept under the hash of the prompt
@@ -139,6 +169,8 @@ The assessment never changes a judgement, a queue item, a playbook condition, a 
 tuner change or any export. The modules that act (response, tuner, detection, STIX, OTX,
 export, playbooks, the match loop, triage, sightings, tracked sources, source state and every
 connector) do not import it or name its folder, and a test fails if one does. It shows in the console and the `actors` command only.
+The same holds for the OTX pulse answers: only the actor stage reads them, and a test fails
+if a module that acts imports `agents.otxlookup` or names `otx_lookup.json`.
 
 ## Running it
 

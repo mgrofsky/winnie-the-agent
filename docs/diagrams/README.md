@@ -77,7 +77,8 @@ Each dashed rectangle is a trust zone:
   event log, the quarantine and the rule files, and writes rule matches, per-source state and
   its own state files. It has no path to the approval queue, the connectors or a model.
 - **Agent outputs (local)**: reports, state, overlay, detection drafts, tracked and sightings
-  copies, InternetDB files, OTX candidates, `feeds.toml` and `rulematches.sqlite`.
+  copies, InternetDB files, OTX candidates and pulse answers, `feeds.toml` and
+  `rulematches.sqlite`.
 - **Operator approval**: the approval queue, the operator, the console and enforce.
 - **Model providers (internet)**: the persona and analyst model APIs.
 - **Third-party services (internet)**: Shodan InternetDB, notify connectors, the S3 bucket, the
@@ -105,7 +106,9 @@ Each dashed rectangle is a trust zone:
 16. Ship asks Shodan InternetDB: addresses out, no key; checked answers to internetdb.json.
 17. Or ship hands the wanted list and answers through the operator's object store.
 18. Ship (the exporter on AWS) sends new indicators to the day's OTX pulse with its key; off and
-    dry by default.
+    dry by default. With `lookup` on it also asks OTX which pulses name each candidate address
+    or hash, with its key, and keeps the checked answers in otx_lookup.json, which the actor
+    stage reads; off by default.
 19. Run-all (agents container) writes the candidates from records and upload hashes; ship only
     reads them.
 20. Run-all writes the STIX 2.1 bundle when enabled, as a local file.
@@ -137,8 +140,8 @@ Each dashed rectangle is a trust zone:
   call a model too (Telnet shell; SQL, HTTP and Redis answers), budgeted and schema-checked, with
   their own key.
 - **"Nothing outside the honeypot changes without the operator's approval."** That covers
-  enforce actions. Notifications, exports, lookups, feed downloads, MalwareBazaar lookups and OTX
-  submission run without approval once enabled in the configuration.
+  enforce actions. Notifications, exports, lookups, feed downloads, MalwareBazaar lookups, OTX
+  submission and OTX pulse lookups run without approval once enabled in the configuration.
 - **"Loopback only" on the console** is where it listens. Testing a feed from the Feeds screen
   makes one outbound HTTPS request from the console process, with the feed's key when it has one.
 - **"(internet)" on the provider zones** means outside the sensor. A provider can also be a

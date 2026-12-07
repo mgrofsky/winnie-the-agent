@@ -1596,6 +1596,10 @@ writes the candidates and does nothing else. The process that sends needs tcp 44
 `otx.alienvault.com`. `addresses_file` limits it to the addresses listed there, as for the
 exporter's InternetDB lookups; on AWS the host firewall writes it.
 
+The same section can also ask OTX which pulses name each candidate, for the actor
+assessment (`lookup`, off by default). See
+[OTX pulse lookups](integrations.md#otx-pulse-lookups).
+
 ## Threat feeds
 
 Winnie can fetch published lists of bad addresses and file hashes, keep them in a local

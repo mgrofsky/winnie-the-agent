@@ -70,6 +70,9 @@ State (``<state-dir>/otx_state.json``): the day's pulse id, the day's count, the
 and every indicator sent (at most ``max_entries``, oldest dropped first), so nothing is
 sent twice. One event per run with the counts goes to the export's event file. Failures
 never raise and never stop the other stages.
+
+The pulse lookup for the actor assessment (``lookup`` and the ``lookup_*`` keys) reads the
+same candidates and is ``agents.otxlookup``; nothing here reads its answers.
 """
 
 from __future__ import annotations
