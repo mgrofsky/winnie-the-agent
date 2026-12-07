@@ -1,7 +1,7 @@
 # Field statistics
 
-One sensor on the public internet logged this over 2.7 weeks. The operator's own test traffic
-and duplicate export lines are left out.
+One sensor on the public internet logged this over 19 days. The operator's own test traffic and
+duplicate export lines are left out.
 
 The summary is in the main [README](../../README.md).
 
@@ -195,7 +195,7 @@ One SSH client string, `SSH-2.0-libssh-0.2`, made 3,792 of the 8,034 SSH connect
   relay, hands-on activity, exploit attempts, secret hunting, credential guessing, other
   flagged events, reconnaissance, and connection lines (open, close, limits, and errors). An
   address counts under the highest activity among its events; an address with only connection
-  lines counts as reconnaissance.
+  lines counts as reconnaissance. An activity with no events has no row in the table.
 - Login attempt times from each address are split into runs at pauses longer than 10 minutes.
   An address guesses at a near-constant interval when a run of at least 10 attempts has gaps
   whose coefficient of variation is under 0.1.

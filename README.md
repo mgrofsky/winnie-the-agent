@@ -21,8 +21,8 @@ Enforcement waits for a person's approval.
 <!-- field-stats:start -->
 ## Field statistics
 
-One sensor on the public internet logged this over 2.7 weeks. The operator's own test traffic
-and duplicate export lines are left out.
+One sensor on the public internet logged this over 19 days. The operator's own test traffic and
+duplicate export lines are left out.
 
 | | |
 |---|---|
@@ -107,7 +107,8 @@ The diagram's colors, trust boundaries, and numbered flows are explained in
 
 The lab is a demo on your own machine. Every port is bound to 127.0.0.1, it needs no
 provider keys or cloud accounts, and the walkthrough in [docs/install.md](docs/install.md)
-takes you from a clone to one SSH session you can see in the operator console. It is not a
+takes you from a clone to one SSH session you can see in the operator console. It needs
+Docker with Compose 2.24.4 or newer. It is not a
 deployment: for a sensor on the internet, read the
 [isolated-host guidance](docs/operations.md#before-you-deploy) and the
 [AWS deployment guide](deploy/aws/README.md).
