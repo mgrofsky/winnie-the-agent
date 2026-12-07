@@ -287,7 +287,8 @@ The published file (`known_sources.json` beside the overlay) is owner-only, so t
 the pipeline run as the same user, as they do under the compose files. When the known
 sources cannot be put together (the console file's content is refused, or a console entry
 has a name `config.ini` also uses), each pipeline run refuses to run and first publishes an
-empty list, so the traps stop honoring the console entries until the problem is fixed: save
+empty list marked `"withdrawn": true`, so the traps stop honoring the console entries, and
+a process that reads the published file stops its export, until the problem is fixed: save
 again from the console over a malformed file, or remove the entry marked "name also in
 config.ini". The `config.ini` entries stay in force.
 
@@ -316,11 +317,21 @@ names it; the AWS template sets it for its exporter. Such a process:
 - never writes or removes the published file, whatever else is configured;
 - runs on its own `[known_sources]` when no file has been published yet, and says so once
   in its log;
-- refuses the run when the file is malformed or refused, and refuses this pass when the file
-  cannot be read this time: nothing is exported, the export cursor stays where it was, and
-  the next pass reads the file again and sends those events;
-- refuses to start when its own state folder holds `known_sources.toml`: a process either
-  keeps the console's file or reads the published one.
+- holds the file to the console's limits: up to 64 entries (with `[known_sources]`), 256
+  addresses and ranges per entry, ranges no wider than `/16` (IPv4) or `/48` (IPv6), at
+  most 2 MiB;
+- refuses the pass when the file is malformed or refused, when the pipeline withdrew the
+  list (`"withdrawn": true`), or when the file cannot be read this time: nothing is
+  exported, the export cursor stays where it was, and the next pass reads the file again
+  and sends those events;
+- refuses to start when its own state folder holds `known_sources.toml`, and refuses to run
+  the console (`ui`), the one writer of that file: a process either keeps the console's file
+  or reads the published one. `python -m agents known` still lists what it honors.
+
+When the export stops on a withdrawn list, its log names `known_sources.toml` in the agents'
+state folder. Fix that file from the console of the agents (save over a malformed file, or
+remove the entry marked "name also in config.ini") or remove it; the next pipeline run
+publishes the entries again, and the exporter's next pass resumes from where it stopped.
 
 The published file changes when a pipeline run publishes, so a console entry reaches the
 exporter after the next pipeline run, not at the moment of the save. Events exported before

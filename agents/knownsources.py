@@ -30,7 +30,9 @@ An agents process that does not share the console's state folder (an exporter wi
 state) takes the console entries from the published file instead, when
 ``WINNIE_KNOWN_PUBLISHED`` names it: ``union`` then reads that file in place of a console
 file, and the process never publishes or withdraws. A console file in its own state folder
-is refused at start (``reader_conflict``).
+is refused at start (``reader_conflict``), and so is the console (``READER_NO_CONSOLE``). A
+list a pipeline run withdrew (``"withdrawn": true``) is an empty list to the traps and a
+refusal to such a process (``WITHDRAWN``).
 """
 
 from __future__ import annotations
@@ -587,6 +589,9 @@ def union(config, state_dir) -> KnownSources:
 # ---- a reader of the published file (a process without the console file) --------------------
 
 _ABSENT_LOGGED: set = set()
+READER_NO_CONSOLE = ("WINNIE_KNOWN_PUBLISHED is set: this process reads the published known "
+                     "sources and does not run the console; edit them in the console of the "
+                     "process that owns them")
 
 
 def published_reader() -> Optional[Path]:
@@ -612,7 +617,7 @@ def reader_conflict(state_dir) -> Optional[str]:
 def _published_entries(path: Path) -> Entries:
     """The entries of the published file at ``path``; none, said once at info level, when
     no file is there (no pipeline run has published one)."""
-    entries = read_published(path)
+    entries = _read_file(path, PUBLISHED_FILE, _parse_withdrawn_refused)
     if not entries and _signature(path) is None and str(path) not in _ABSENT_LOGGED:
         _ABSENT_LOGGED.add(str(path))
         log.info("known sources: no %s published yet; [%s] in config.ini alone applies",
@@ -657,14 +662,41 @@ def published_path(config, base_dir=None, override=None) -> Optional[Path]:
     return runtime.overlay_path(config, base_dir, override).parent / PUBLISHED_FILE
 
 
-def published_text(console: Entries) -> str:
-    doc = {"version": PUBLISHED_VERSION,
-           "entries": [{"name": name, "networks": [str(n) for n in nets]}
-                       for name, nets in console]}
+def published_text(console: Entries, withdrawn: bool = False) -> str:
+    """The published file's text. ``withdrawn``: an empty list written because the
+    console's file was refused, marked ``"withdrawn": true``."""
+    doc: dict = {"version": PUBLISHED_VERSION,
+                 "entries": [{"name": name, "networks": [str(n) for n in nets]}
+                             for name, nets in console]}
+    if withdrawn:
+        if console:
+            raise ConfigError("a withdrawn list holds no entries")
+        doc["withdrawn"] = True
     return json.dumps(doc, indent=1) + "\n"
 
 
+WITHDRAWN = (f"the console's known sources were withdrawn by the pipeline because "
+             f"{CONSOLE_FILE} in the agents' state folder is refused (malformed, or an entry "
+             "reuses a config.ini name); fix or remove it there, and the next pipeline run "
+             "publishes the entries again")
+
+
 def parse_published(raw: bytes) -> Entries:
+    """The entries of a published file's bytes; a withdrawn list holds none. Raises
+    ConfigError (no value quoted)."""
+    return _parse_published(raw)[0]
+
+
+def _parse_withdrawn_refused(raw: bytes) -> Entries:
+    """As ``parse_published``, for a process that reads the file to decide what to leave
+    out of an export: a withdrawn list is refused (``WITHDRAWN``), not taken as empty."""
+    entries, withdrawn = _parse_published(raw)
+    if withdrawn:
+        raise ConfigError(WITHDRAWN)
+    return entries
+
+
+def _parse_published(raw: bytes) -> tuple[Entries, bool]:
     if len(raw) > MAX_FILE_BYTES:
         raise ConfigError(f"the file is larger than {MAX_FILE_BYTES} bytes")
     try:
@@ -672,7 +704,11 @@ def parse_published(raw: bytes) -> Entries:
     except (UnicodeDecodeError, ValueError, RecursionError):
         raise ConfigError("the file is not JSON") from None
     if not isinstance(doc, dict) or doc.get("version") != PUBLISHED_VERSION \
-            or set(doc) != {"version", "entries"} or not isinstance(doc["entries"], list):
+            or set(doc) - {"withdrawn"} != {"version", "entries"} \
+            or not isinstance(doc["entries"], list):
+        raise ConfigError("the file is not in the expected form")
+    withdrawn = "withdrawn" in doc
+    if withdrawn and (doc["withdrawn"] is not True or doc["entries"]):
         raise ConfigError("the file is not in the expected form")
     if len(doc["entries"]) > MAX_ENTRIES:
         raise ConfigError(f"more than {MAX_ENTRIES} entries")
@@ -686,22 +722,22 @@ def parse_published(raw: bytes) -> Entries:
             raise ConfigError(f"[{SECTION}] {name}: named twice")
         seen.add(name)
         out.append((name, nets))
-    return tuple(out)
+    return tuple(out), withdrawn
 
 
 def read_published(path) -> Entries:
-    """The entries of a published file. Raises ConfigError (no value quoted); a missing
-    file holds none."""
+    """The entries of a published file, as the traps read it: a withdrawn list holds none,
+    as an empty one does. Raises ConfigError (no value quoted); a missing file holds none."""
     return _read_file(Path(path), PUBLISHED_FILE, parse_published)
 
 
-def publish(path: Path, console: Entries) -> bool:
+def publish(path: Path, console: Entries, withdrawn: bool = False) -> bool:
     """Write the console entries (only those) to ``path`` for the traps, an empty list
-    when there are none. Nothing is written when the file already says the same. True
-    when the file was written. Raises ConfigError for a target that is not a regular
-    file, OSError when writing fails."""
-    body = published_text(console)
-    if parse_published(body.encode("utf-8")) != tuple(console):
+    when there are none, marked when ``withdrawn``. Nothing is written when the file
+    already says the same. True when the file was written. Raises ConfigError for a target
+    that is not a regular file, OSError when writing fails."""
+    body = published_text(console, withdrawn)
+    if _parse_published(body.encode("utf-8")) != (tuple(console), withdrawn):
         raise ConfigError("the entries do not survive being written")
     refused = target_refused(path)
     if refused:
@@ -740,8 +776,10 @@ def publish_console(config, state_dir, base_dir=None, override=None) -> Optional
 def withdraw_console(config, state_dir, base_dir=None, override=None) -> Optional[dict]:
     """For a run that refuses because the union cannot be built (a console file whose
     content is refused, or a console entry with a name ``config.ini`` uses; never a file
-    that could not be read this time, ``ReadError``): publish an empty list, so
-    the traps stop honoring entries the operator may have meant to remove. None when there
+    that could not be read this time, ``ReadError``): publish an empty list marked
+    withdrawn, so the traps stop honoring entries the operator may have meant to remove and
+    a reader of the published file (``WINNIE_KNOWN_PUBLISHED``) refuses its pass rather
+    than take the list as empty. None when there
     is nothing to withdraw: no overlay configured, neither a console file nor a published
     file, or a process that reads the published file (``published_reader``)."""
     path = published_path(config, base_dir, override)
@@ -750,7 +788,7 @@ def withdraw_console(config, state_dir, base_dir=None, override=None) -> Optiona
     if _signature(console_path(state_dir)) is None and _signature(path) is None:
         return None
     try:
-        written = publish(path, ())
+        written = publish(path, (), withdrawn=True)
     except ConfigError as exc:
         return {"error": str(exc)[:300]}
     except OSError as exc:

@@ -139,7 +139,10 @@ An agents process with its own state folder, such as an exporter that runs
 file when the environment variable `WINNIE_KNOWN_PUBLISHED` holds its path (for example
 `/overlay/known_sources.json` on a read-only mount of the overlay folder). That process
 honors `[known_sources]` in its own config file and the entries of that file, read with the
-same checks as the traps read it, and never writes or removes it. Without the variable, it
+same checks as the traps read it, and never writes or removes it. A list the pipeline
+withdrew because the console file was refused (`"withdrawn": true`) stops that process's
+run, where the traps take it as an empty list. The process does not run the console
+(`ui` is refused). Without the variable, it
 honors its own `[known_sources]` only (see
 [operations.md](operations.md#a-process-with-its-own-state-folder)).
 

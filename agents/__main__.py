@@ -963,8 +963,11 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
     overlay = runtime.overlay_path(cp, base, args.overlay)
     from agents import knownsources
 
-    # A process either keeps the console's known sources file or reads the published one.
-    conflict = knownsources.reader_conflict(state)
+    # A process either keeps the console's known sources file or reads the published one;
+    # a reader never runs the console, the one writer of that file.
+    conflict = knownsources.reader_conflict(state) or (
+        knownsources.READER_NO_CONSOLE if args.command == "ui"
+        and knownsources.published_reader() is not None else None)
     if conflict:
         results[args.command] = {"error": conflict}
         log.error("%s", conflict)

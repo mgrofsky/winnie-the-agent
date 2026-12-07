@@ -294,6 +294,118 @@ def test_a_read_error_stops_this_pass_and_the_events_go_out_on_the_next(tmp_path
     assert _snapshot(published) == before
 
 
+def _agents_run(tmp_path, monkeypatch, args):
+    """A pipeline run of the agents, which own the console file, in their own state folder."""
+    argv = [*args]
+    argv[argv.index("--state-dir") + 1] = str(tmp_path / "agentstate")
+    with monkeypatch.context() as m:
+        m.delenv(runtime.KNOWN_PUBLISHED_ENV, raising=False)
+        return cli.run(["tune", "--no-llm", *argv])
+
+
+def test_a_withdrawn_list_stops_the_export_until_a_good_run_publishes(tmp_path,
+                                                                      monkeypatch):
+    args, s3, published = _setup(tmp_path, monkeypatch)
+    console = knownsources.console_path(tmp_path / "agentstate")
+    knownsources.write_console(tmp_path / "agentstate", (
+        knownsources.console_entry("scanner", [PUBLISHED_IP]),))
+    out = _agents_run(tmp_path, monkeypatch, args)
+    assert out["known_sources_published"] == {"status": "written", "entries": 1}
+    console.write_text("not toml = = =\n")                 # the agents' file is refused
+    out = _agents_run(tmp_path, monkeypatch, args)
+    assert out["known_sources_published"]["status"] == "withdrawn"
+    assert json.loads(published.read_text()) == {"version": 1, "entries": [],
+                                                 "withdrawn": True}
+    monkeypatch.setenv(runtime.KNOWN_PUBLISHED_ENV, str(published))
+    cursor = tmp_path / "exportstate" / ship.CURSOR_FILE
+    out = cli.run(["ship", *args])
+    assert "withdrawn by the pipeline" in out["ship"]["error"]
+    assert knownsources.CONSOLE_FILE in out["ship"]["error"]
+    assert PUBLISHED_IP not in out["ship"]["error"]
+    assert s3.puts == [] and not cursor.exists()
+    knownsources.write_console(tmp_path / "agentstate", (
+        knownsources.console_entry("scanner", [PUBLISHED_IP]),))
+    out = _agents_run(tmp_path, monkeypatch, args)
+    assert out["known_sources_published"] == {"status": "written", "entries": 1}
+    assert "withdrawn" not in json.loads(published.read_text())
+    out = cli.run(["ship", *args])
+    assert out["ship"]["skipped_known"] == 1
+    assert _shipped(s3) == {CONFIG_IP, ORDINARY_IP}
+
+
+def test_a_withdrawn_list_is_cleared_by_removing_the_console_file(tmp_path, monkeypatch):
+    args, _s3, published = _setup(tmp_path, monkeypatch)
+    knownsources.console_path(tmp_path / "agentstate").parent.mkdir()
+    knownsources.console_path(tmp_path / "agentstate").write_text("not toml = = =\n")
+    _agents_run(tmp_path, monkeypatch, args)
+    assert json.loads(published.read_text())["withdrawn"] is True
+    knownsources.console_path(tmp_path / "agentstate").unlink()
+    out = _agents_run(tmp_path, monkeypatch, args)
+    assert out["known_sources_published"] == {"status": "written", "entries": 0}
+    assert json.loads(published.read_text()) == {"version": 1, "entries": []}
+
+
+def test_the_traps_read_a_withdrawn_list_as_an_empty_one(tmp_path, monkeypatch, caplog):
+    import configparser
+    monkeypatch.delenv(runtime.KNOWN_PUBLISHED_ENV, raising=False)
+    overlay = tmp_path / "overlay.json"
+    published = tmp_path / knownsources.PUBLISHED_FILE
+    cp = configparser.ConfigParser()
+    cp.read_string(f"[scenario]\noverlay = {overlay}\n[known_sources]\nmonitor = {CONFIG_IP}\n")
+    _publish(published, ("scanner", [PUBLISHED_IP]))
+    view = knownsources.for_traps(cp)
+    assert view.entry_for(PUBLISHED_IP) == "scanner"
+    knownsources.publish(published, (), withdrawn=True)
+    with caplog.at_level(logging.INFO, logger="agents.knownsources"):
+        assert view.refresh() is True
+    assert view.error is None and caplog.records == []
+    assert view.entry_for(PUBLISHED_IP) is None and view.entry_for(CONFIG_IP) == "monitor"
+    assert knownsources.read_published(published) == ()
+    # The same as the plain empty list.
+    knownsources.publish(published, ())
+    view.refresh()
+    assert view.error is None and view.names() == ["monitor"]
+
+
+@pytest.mark.parametrize("raw", [
+    b'{"version": 1, "entries": [], "withdrawn": false}',
+    b'{"version": 1, "entries": [], "withdrawn": 1}',
+    b'{"version": 1, "entries": [{"name": "a", "networks": ["198.51.100.10"]}], '
+    b'"withdrawn": true}',
+    b'{"version": 1, "entries": [], "withdrawn": true, "other": 1}',
+    b'{"version": 1, "withdrawn": true}',
+    b'{"version": 2, "entries": [], "withdrawn": true}'])
+def test_the_withdrawn_mark_is_held_to_one_form(raw):
+    with pytest.raises(knownsources.ConfigError):
+        knownsources.parse_published(raw)
+
+
+def test_a_withdrawn_list_takes_no_entries():
+    with pytest.raises(knownsources.ConfigError):
+        knownsources.published_text((knownsources.console_entry("a", [PUBLISHED_IP]),), True)
+
+
+def test_a_reader_does_not_run_the_console_and_creates_no_console_file(tmp_path,
+                                                                      monkeypatch):
+    args, _s3, published = _setup(tmp_path, monkeypatch,
+                                  f"[known_sources]\nmonitor = {CONFIG_IP}\n")
+    _publish(published, ("scanner", [PUBLISHED_IP]))
+    monkeypatch.setenv(runtime.KNOWN_PUBLISHED_ENV, str(published))
+    state = tmp_path / "exportstate"
+    for extra in ([], ["--actions"]):
+        out = cli.run(["ui", *args, *extra])
+        assert out["ui"]["error"] == knownsources.READER_NO_CONSOLE
+    assert not knownsources.console_path(state).exists()
+    assert not knownsources.console_path(state).with_name(
+        knownsources.CONSOLE_FILE + ".lock").exists()
+    # The read-only listing shows the union and creates nothing.
+    out = cli.run(["known", *args])
+    assert "scanner" in out["known"]["text"] and "monitor" in out["known"]["text"]
+    assert not knownsources.console_path(state).exists()
+    monkeypatch.delenv(runtime.KNOWN_PUBLISHED_ENV)
+    assert cli._publishes_known(type("A", (), {"dry_run": False, "command": "ship"})())
+
+
 def test_a_read_error_after_a_pass_leaves_the_cursor_where_it_was(tmp_path, monkeypatch):
     args, s3, published = _setup(tmp_path, monkeypatch)
     _publish(published, ("scanner", [PUBLISHED_IP]))

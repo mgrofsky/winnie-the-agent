@@ -248,11 +248,15 @@ answers with indices only. A session's login name also appears in its triage tra
   until the file reads. In the AWS deployment the exporter, the one container with outbound
   access and the instance role, reads one more file written by the agents container: the
   published `known_sources.json`, through a read-only mount of the overlay folder
-  (`WINNIE_KNOWN_PUBLISHED`). It is read without following a link, at most 2 MiB, in the
-  strict published form with the console's limits. A malformed or refused file stops the
-  export pass, and a file that cannot be read this time stops that pass only; neither can
-  widen what is exported, since the file can only leave sources out. The exporter never
-  writes or removes the file.
+  (`WINNIE_KNOWN_PUBLISHED`). It is read without following a link, in the strict published
+  form, and held to the console's limits: up to 64 entries with `[known_sources]`, 256
+  addresses and ranges per entry, ranges no wider than `/16` (IPv4) or `/48` (IPv6), at
+  most 2 MiB. A party that can write the file can suppress the export of the sources it
+  lists, within those limits, or stop the export with a malformed or withdrawn file. A
+  malformed, refused, withdrawn (`"withdrawn": true`, written when the agents' console file
+  is refused) or unreadable list stops the export pass and keeps the cursor; it never
+  widens what is exported. The exporter never writes or removes the file and does not run
+  the console.
 - **Output used elsewhere.** Addresses reach enforcement only through an approved enforce
   action. Everything the sensor writes (blocklist candidates, the approved blocklist, Sigma
   drafts, exported events) is evidence from a host that talks to attackers, and a system
