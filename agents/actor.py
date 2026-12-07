@@ -123,9 +123,7 @@ class Row(Strict):
     def _leave_out_empty(self, handler):
         out = handler(self)
         if isinstance(out, dict):
-            for key in ("group", "rule"):
-                if not out.get(key):
-                    out.pop(key, None)
+            return {k: v for k, v in out.items() if v or k not in ("group", "rule")}
         return out
 
     @property

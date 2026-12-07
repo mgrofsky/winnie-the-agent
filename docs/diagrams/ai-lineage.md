@@ -175,6 +175,12 @@ lighter strokes on dark fills.
     before the request is sent.
 12. **Export.** With `[connector.s3_events]` on, `python -m agents ship` copies every
     complete log line to an S3 bucket, passwords hashed by default (`agents/ship.py`).
+13. **Actor assessment.** With `[actor] model` on (it is off by default), the actor stage
+    sends one source's numbered evidence rows, built in code from its triage records and
+    wrapped as untrusted data, to the analyst provider (`agents/actor.py`). The answer is a
+    label, a confidence and row numbers. Code checks every number and the citation rules;
+    an answer that fails becomes `unknown`. It is written to `reports/actors/` and shown in
+    the console; nothing acts on it. See [Actor assessment](../actor-assessment.md).
 
 ## Records of model calls
 
@@ -193,6 +199,9 @@ lighter strokes on dark fills.
 - **Traps.** Each event keeps the request (capped), `rung` and the `llm` flag. The answer text
   is not kept. A call refused by the budget or failed shows only as the `fallback` rung.
 - **Triage.** Each record keeps `llm_used`, `analysis_reused` and `analysis_key`.
+- **Actor assessment.** Each source's file in `reports/actors/` keeps `basis` (`model` for a
+  checked model answer), `asked` and `key`, the hash of the prompt and rows sent. The stage's
+  result counts calls, reused answers and refused answers (`model_rejected`).
 - **Tune.** A record in `reports/tuner/` keeps the changes, the rejections and the snapshot.
 - **Detect.** Each draft is marked `author: winnie detect agent (draft, needs human review)`,
   and `provenance.json` sits beside the drafts.

@@ -792,6 +792,18 @@ three is laid out as above (headline, who, volume, target, what they did, what i
 not seen), or as its paragraph when the record has no parts. Attacker and model strings
 are rendered inside escaped code spans.
 
+### Actor assessment
+
+`python -m agents actors`, and `run-all` right after triage, reads the triage records
+(`triage.load_records`) and writes one assessment per source (an IPv4 address or an IPv6
+/64) to `reports/actors/`: a label, a confidence, and evidence rows built in code in six
+fixed categories, with the rows against. Rules give the answer; with `[actor] model` on, the
+analyst model may be asked for sources that went past login or that threat data names, and
+its answer (a label, a confidence and row numbers) is checked in code before it is kept. A
+stored answer is reused until the rows sent change. The assessment is display only: the
+console and the `actors` command show it, and the respond, tuner, detect, STIX, OTX and export
+modules never import it. See [actor-assessment.md](actor-assessment.md).
+
 ### Tuner
 
 `python -m agents tune` looks at the last 14 days of triage records and:
