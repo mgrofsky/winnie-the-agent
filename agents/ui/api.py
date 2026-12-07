@@ -1136,6 +1136,8 @@ class Api:
                                      known=self.known_sources))
         self._facets_lock = threading.Lock()
         self._facets: tuple[object, dict] = (None, {})
+        # (index generation, entry count, entries without known sources), see _entries_shown.
+        self._hidden_entries: Optional[tuple] = None
         self._alarm_lock = threading.Lock()
         self._alarm: tuple[float, object] = (float("-inf"), None)
         self._judged: tuple[object, dict, dict, dict] = (None, {}, {}, {})
@@ -1326,12 +1328,21 @@ class Api:
             return recs
         return recs.hidden
 
-    def _entries_shown(self, entries: list, query: Optional[dict[str, str]]) -> list:
-        """Event index entries, without known sources' unless the query asks for them."""
+    def _entries_shown(self, entries: list, info: dict,
+                       query: Optional[dict[str, str]]) -> list:
+        """Event index entries, without known sources' unless the query asks for them. The
+        filtered list is kept per index generation (``info["generation"]``), so a request
+        filters only when the index changed. The cache is one tuple, swapped whole."""
         if not self.known_sources or self._show_known(query):
             return entries
+        generation = info.get("generation")
+        cached = self._hidden_entries
+        if cached is not None and cached[0] == generation and cached[1] == len(entries):
+            return cached[2]
         known = self.known_sources
-        return [e for e in entries if e[activity.SRC] is None or not known.holds(e[activity.SRC])]
+        shown = [e for e in entries if e[activity.SRC] is None or not known.holds(e[activity.SRC])]
+        self._hidden_entries = (generation, len(entries), shown)
+        return shown
 
     def _known_label(self, src: object) -> Optional[str]:
         """The ``[known_sources]`` entry of a raw source address, or None."""
@@ -1994,7 +2005,7 @@ class Api:
         per = _int(query, "per", activity.PAGE_SIZE, 1, activity.MAX_PAGE_SIZE)
         show = self._show_known(query)
         entries, info = self.events.snapshot()
-        entries = self._entries_shown(entries, query)
+        entries = self._entries_shown(entries, info, query)
         log_id = info["log_id"]
         if (before is not None or after is not None) and query.get("log_id") != log_id:
             return 409, {"error": "the event log changed since this list was loaded",
@@ -2081,7 +2092,7 @@ class Api:
         after = self._offset_param(query, "after")
         show = self._show_known(query)
         entries, info = self.events.snapshot()
-        entries = self._entries_shown(entries, query)
+        entries = self._entries_shown(entries, info, query)
         log_id = info["log_id"]
         if after is not None and query.get("log_id") != log_id:
             return 409, {"error": "the event log changed since this map was loaded",

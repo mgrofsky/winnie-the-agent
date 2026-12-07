@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import configparser
+import ipaddress
 
 import pytest
 
@@ -182,3 +183,124 @@ def test_lookups_are_cached_and_bounded():
         known.entry_for(f"203.0.113.{i % 256}")
     assert len(known._cache) <= knownsources._CACHE_MAX
     assert known.entry_for("192.0.2.4") == "scanner"
+
+
+def test_the_cache_drops_the_least_recently_used_one_at_a_time():
+    known = _known(scanner="192.0.2.0/24")
+    known.entry_for("192.0.2.1")
+    for i in range(knownsources._CACHE_MAX - 1):
+        known.entry_for(f"2001:db8::{i:x}")
+    known.entry_for("192.0.2.1")                         # used again: now the newest
+    known.entry_for("198.51.100.1")                      # one past the cap
+    assert len(known._cache) == knownsources._CACHE_MAX
+    assert "192.0.2.1" in known._cache and "2001:db8::0" not in known._cache
+    assert "2001:db8::1" in known._cache
+
+
+def test_lookups_from_many_threads_never_raise():
+    import threading
+
+    known = _known(scanner="192.0.2.0/24", probe="2001:db8:5::/48")
+    errors, wrong = [], []
+
+    def work(seed):
+        try:
+            for i in range(3000):
+                last = (seed * 3000 + i) % 250
+                if known.entry_for(f"192.0.2.{last}") != "scanner":
+                    wrong.append(last)
+                if known.entry_for(f"203.0.{seed}.{i % 256}") is not None:
+                    wrong.append(i)
+                if known.entry_for(f"2001:db8:5::{i:x}") != "probe":
+                    wrong.append(i)
+        except Exception as exc:  # noqa: BLE001 - the test collects it
+            errors.append(exc)
+
+    threads = [threading.Thread(target=work, args=(n,)) for n in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == [] and wrong == []
+    assert len(known._cache) <= knownsources._CACHE_MAX
+
+
+class _Counting(dict):
+    probes = 0
+
+    def get(self, key, default=None):
+        _Counting.probes += 1
+        return super().get(key, default)
+
+
+def _max_config() -> knownsources.KnownSources:
+    """64 entries of 256 networks each, at every IPv4 and IPv6 prefix length allowed."""
+    entries = []
+    for e in range(knownsources.MAX_ENTRIES):
+        nets = []
+        for n in range(knownsources.MAX_NETWORKS):
+            if n % 2:
+                plen = 16 + (e * 7 + n) % 113
+                base = (0x2001_0db8 << 96) | (e << 80) | (n << 64)
+                net = ipaddress.ip_network((base, 128), strict=False).supernet(
+                    new_prefix=plen)
+            else:
+                plen = 8 + (e + n) % 25
+                net = ipaddress.ip_network(((10 << 24) | (e << 16) | (n << 8), 32)).supernet(
+                    new_prefix=plen)
+            nets.append(str(net))
+        entries.append((f"e{e}", ", ".join(dict.fromkeys(nets))))
+    return from_entries(entries)
+
+
+def test_the_table_answers_as_a_plain_scan_does():
+    import random
+
+    known = _max_config()
+    rng = random.Random(5)
+
+    def scan(text):
+        if "/" in text:
+            q = ipaddress.ip_network(text, strict=False)
+            hits = [name for name, nets in known.entries
+                    if any(q.version == n.version and q.subnet_of(n) for n in nets)]
+        else:
+            ip = ipaddress.ip_address(text)
+            ip = getattr(ip, "ipv4_mapped", None) or ip
+            hits = [name for name, nets in known.entries if any(ip in n for n in nets)]
+        return hits[0] if hits else None
+
+    probes = []
+    for _ in range(3000):
+        if rng.random() < 0.5:
+            probes.append(str(ipaddress.IPv4Address((10 << 24) | rng.getrandbits(24))))
+        else:
+            v6 = (0x2001_0db8 << 96) | (rng.getrandbits(6) << 80) | (rng.getrandbits(8) << 64) \
+                | rng.getrandbits(64)
+            probes.append(str(ipaddress.IPv6Address(v6)))
+            probes.append(str(ipaddress.ip_network((v6, 64), strict=False)))
+    probes += ["203.0.113.9", "::ffff:10.1.2.3", "2001:db9::1", "192.0.2.0/24"]
+    assert any(scan(p) for p in probes) and any(scan(p) is None for p in probes)
+    for p in probes:
+        assert known.entry_for(p) == scan(p), p
+
+
+def test_a_lookup_at_the_largest_configuration_probes_once_per_prefix_length():
+    known = _max_config()
+    assert sum(len(nets) for _, nets in known.entries) > 10_000
+    tables = known._table
+    for version in (4, 6):
+        object.__setattr__(known, "_table", {**known._table, version: tuple(
+            (plen, mask, _Counting(table)) for plen, mask, table in tables[version])})
+    for version, address, limit in ((4, "203.0.113.9", 25), (6, "2001:db8:ffff::1", 113)):
+        _Counting.probes = 0
+        known._cache.clear()
+        known.entry_for(address)
+        assert 0 < _Counting.probes <= min(limit, len(tables[version]))
+    # Many distinct misses stay cheap: well under a millisecond each on any machine.
+    import time
+
+    started = time.perf_counter()
+    for i in range(20_000):
+        known.entry_for(f"2001:db8:ffff::{i:x}")
+    assert time.perf_counter() - started < 5.0

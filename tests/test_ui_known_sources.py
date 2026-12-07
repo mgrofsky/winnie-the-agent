@@ -110,6 +110,48 @@ def test_with_no_known_sources_nothing_changes(tree):
     assert ok(plain, "/api/records", per=200, known=1)["total"] == 5
 
 
+class _Counted:
+    """KnownSources that counts its lookups."""
+
+    def __init__(self, known):
+        self.known, self.filtered = known, 0
+
+    def __bool__(self):
+        return bool(self.known)
+
+    def names(self):
+        return self.known.names()
+
+    def entry_for(self, address):               # labelling the items shown
+        return self.known.entry_for(address)
+
+    def holds(self, address):                   # filtering events
+        self.filtered += 1
+        return self.known.holds(address)
+
+
+def test_filtered_events_are_kept_until_the_index_changes(tree):
+    counted = _Counted(KNOWN)
+    api = _api(tree, known=counted)
+    ok(api, "/api/activity", window="7d")
+    first = counted.filtered
+    assert first >= len(api.events.snapshot()[0])
+    for _ in range(5):
+        ok(api, "/api/activity", window="7d")
+        ok(api, "/api/map")
+    assert counted.filtered == first             # the same index: nothing filtered again
+    with open(tree.log, "a", encoding="utf-8") as f:
+        for line in map_lines(tree.now - datetime.timedelta(seconds=5), 3, seed=3,
+                              sources=[KNOWN_IP]):
+            f.write(json.dumps(line) + "\n")
+    body = ok(api, "/api/map")
+    assert counted.filtered > first             # the index grew: filtered once more
+    assert KNOWN_IP not in _srcs(body["items"], "src")
+    again = counted.filtered
+    ok(api, "/api/activity", window="7d")
+    assert counted.filtered == again
+
+
 def test_the_console_cannot_change_the_list(tree):
     api = _api(tree, lines=False)
     for path in ("/api/known", "/api/known_sources", "/api/records"):

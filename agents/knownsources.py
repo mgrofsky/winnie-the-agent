@@ -20,6 +20,8 @@ from __future__ import annotations
 
 import ipaddress
 import re
+import threading
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Iterable, Optional, Union
 
@@ -31,6 +33,7 @@ MAX_ADDRESS_CHARS = 64           # one address or range as written
 MIN_PREFIX = {4: 8, 6: 16}       # the widest range accepted, per IP version
 _NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 _CACHE_MAX = 4096                # addresses remembered by ``entry_for``
+_MISS = object()
 
 Network = Union[ipaddress.IPv4Network, ipaddress.IPv6Network]
 
@@ -94,12 +97,36 @@ def parse_entry(key: str, value: object) -> tuple[Network, ...]:
     return tuple(nets)
 
 
+def _tables(entries) -> dict[int, tuple[tuple[int, int, dict[int, int]], ...]]:
+    """Per IP version, one table per prefix length in use: ``(prefix length, mask,
+    {network as an integer: index of the first entry holding it})``, shortest first. A
+    lookup probes one dict per prefix length (at most 25 for IPv4, 113 for IPv6), whatever
+    the number of networks."""
+    by_len: dict[int, dict[int, dict[int, int]]] = {4: {}, 6: {}}
+    for index, (_name, nets) in enumerate(entries):
+        for net in nets:
+            table = by_len[net.version].setdefault(net.prefixlen, {})
+            table.setdefault(int(net.network_address), index)
+    out = {}
+    for version, bits in ((4, 32), (6, 128)):
+        out[version] = tuple(
+            (plen, ((1 << bits) - 1) ^ ((1 << (bits - plen)) - 1), table)
+            for plen, table in sorted(by_len[version].items()))
+    return out
+
+
 @dataclass(frozen=True)
 class KnownSources:
-    """The named entries of ``[known_sources]``, in file order. Empty when unset."""
+    """The named entries of ``[known_sources]``, in file order. Empty when unset. Safe to
+    share between threads: the tables are read only and the lookup cache is locked."""
 
     entries: tuple[tuple[str, tuple[Network, ...]], ...] = ()
-    _cache: dict = field(default_factory=dict, compare=False, repr=False)
+    _cache: OrderedDict = field(default_factory=OrderedDict, compare=False, repr=False)
+    _lock: threading.Lock = field(default_factory=threading.Lock, compare=False, repr=False)
+    _table: dict = field(default_factory=dict, compare=False, repr=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "_table", _tables(self.entries))
 
     def __bool__(self) -> bool:
         return bool(self.entries)
@@ -115,12 +142,19 @@ class KnownSources:
         if not self.entries or not isinstance(address, str) or not address \
                 or len(address) > MAX_ADDRESS_CHARS + 16:
             return None
-        if address in self._cache:
-            return self._cache[address]
-        name = self._lookup(address)
-        if len(self._cache) >= _CACHE_MAX:
-            self._cache.clear()
-        self._cache[address] = name
+        with self._lock:
+            hit = self._cache.get(address, _MISS)
+            if hit is not _MISS:
+                self._cache.move_to_end(address)
+                return hit
+        try:
+            name = self._lookup(address)
+        except Exception:  # noqa: BLE001 - a lookup never raises; nothing matches
+            name = None
+        with self._lock:
+            self._cache[address] = name
+            while len(self._cache) > _CACHE_MAX:
+                self._cache.popitem(last=False)      # the least recently used, one at a time
         return name
 
     def holds(self, address: object) -> bool:
@@ -131,19 +165,22 @@ class KnownSources:
         try:
             if "/" in text:
                 net = _unmapped(ipaddress.ip_network(text, strict=False))
-                for name, nets in self.entries:
-                    if any(net.version == n.version and net.subnet_of(n) for n in nets):
-                        return name
-                return None
-            ip = ipaddress.ip_address(text)
+                value, version, longest = int(net.network_address), net.version, net.prefixlen
+            else:
+                ip = ipaddress.ip_address(text)
+                if ip.version == 6 and ip.ipv4_mapped is not None:
+                    ip = ip.ipv4_mapped
+                value, version, longest = int(ip), ip.version, ip.max_prefixlen
         except ValueError:
             return None
-        if ip.version == 6 and ip.ipv4_mapped is not None:
-            ip = ip.ipv4_mapped
-        for name, nets in self.entries:
-            if any(ip in n for n in nets):
-                return name
-        return None
+        best = None
+        for plen, mask, table in self._table[version]:
+            if plen > longest:
+                break                            # an entry narrower than the query
+            index = table.get(value & mask)
+            if index is not None and (best is None or index < best):
+                best = index
+        return None if best is None else self.entries[best][0]
 
     def networks(self) -> list[Network]:
         """Every entry's networks, for the exclusion lists of the stages that share (STIX,
