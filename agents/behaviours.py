@@ -99,7 +99,8 @@ from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError,
 
 from agents import REPO_ROOT
 from agents.chain import ITEMS_PER_SLOT, SERVICES, Ledger
-from agents.indicators import ID_PATTERN, Confidence, IndicatorClass
+from agents.indicators import (ID_PATTERN, MAX_TECHNIQUES, Confidence, IndicatorClass,
+                               check_techniques)
 from agents.interval import TIMES_KEPT, measure
 
 log = logging.getLogger("agents.behaviours")
@@ -151,6 +152,13 @@ class _Rule(Strict):
     # Where the rule's facts come from (links pinned to a commit or tag) and plain notes.
     sources: list[str] = Field(default_factory=list, max_length=5)
     notes: str = Field(default="", max_length=1000)
+    # ATT&CK technique ids the rule stands for, when known.
+    techniques: list[str] = Field(default_factory=list, max_length=MAX_TECHNIQUES)
+
+    @field_validator("techniques")
+    @classmethod
+    def _techniques(cls, v: list[str]) -> list[str]:
+        return check_techniques(v)
 
     @field_validator("sources")
     @classmethod
@@ -1267,7 +1275,8 @@ _LOGGED_INACTIVE: set[tuple[str, str, str]] = set()
 def _inactive(rule: PathSet, data_dir: Path, exc: PathsFileError) -> dict:
     where = (Path(data_dir) / rule.paths_file).as_posix()
     entry = {"id": rule.id, "kind": rule.kind, "file": where, "state": exc.state,
-             "reason": exc.reason, "fix": f"run {FETCH_COMMAND}"}
+             "reason": exc.reason, "fix": f"run {FETCH_COMMAND}",
+             "enabled": bool(rule.enabled)}
     key = (rule.id, where, exc.reason)
     if key not in _LOGGED_INACTIVE and len(_LOGGED_INACTIVE) < 4 * MAX_RULES:
         _LOGGED_INACTIVE.add(key)

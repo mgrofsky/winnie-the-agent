@@ -601,7 +601,8 @@ class MatchLoop:
         s = self.settings
         ledger = self._load_ledger(now)
         cp = ledger["checkpoint"]
-        reader = rulematch.MatchReader(rulematch.store_path(self.state_dir))
+        reader = rulematch.MatchReader(rulematch.store_path(self.state_dir),
+                                       titles=self.rules_settings.titles())
         rows = reader.after_seq(cp["seq"], s.loop_max_matches_per_turn)
         engine = EngineState(self.state_dir)
         proxy = self._proxy_suspected(engine, now) if rows else False

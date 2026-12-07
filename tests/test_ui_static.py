@@ -57,6 +57,11 @@ API_LITERALS = {
     "/api/map",
     "/api/feeds",
     "/api/feeds/switch",
+    "/api/feeds/titles",
+    "/api/rules",
+    "/api/rules/covered",
+    "/api/rules/switch",
+    "/api/rules/bulk_off",
     "/api/feeds/add",
     "/api/feeds/remove",
     "/api/feeds/test",
@@ -290,8 +295,10 @@ def test_every_section_has_a_number_key():
     text = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
     sections = re.findall(r'\{ key: "([a-z]+)", label: "[A-Za-z ]+", hash: "#/', text)
     n = len(sections)
-    assert "activity" in sections and "map" in sections and "feeds" in sections and n == 9
-    assert f"/^[1-{n}]$/.test(ev.key)" in text and f"Keys: 1-{n} switch sections" in text
+    assert "activity" in sections and "feeds" in sections and "rules" in sections and n == 10
+    # 1-9 for the first nine, 0 for the tenth.
+    assert "/^[0-9]$/.test(ev.key)" in text and "Keys: 1-9 and 0 switch sections" in text
+    assert 'SECTIONS[ev.key === "0" ? 9 : Number(ev.key) - 1]' in text
 
 
 def test_every_screen_says_what_it_is():

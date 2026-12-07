@@ -110,6 +110,11 @@
     map: "/api/map",
     feeds: "/api/feeds",
     feedSwitch: "/api/feeds/switch",
+    feedTitles: "/api/feeds/titles",
+    rules: "/api/rules",
+    rulesCovered: "/api/rules/covered",
+    rulesSwitch: "/api/rules/switch",
+    rulesBulk: "/api/rules/bulk_off",
     feedAdd: "/api/feeds/add",
     feedRemove: "/api/feeds/remove",
     feedTest: "/api/feeds/test",
@@ -143,6 +148,7 @@
     { key: "activity", label: "Activity", hash: "#/activity" },
     { key: "map", label: "Map", hash: "#/map" },
     { key: "feeds", label: "Feeds", hash: "#/feeds" },
+    { key: "rules", label: "Rules", hash: "#/rules" },
   ];
 
   const state = {
@@ -770,7 +776,7 @@
       ["Monitor", ["overview", "activity", "map"]],
       ["Investigate", ["records", "digests"]],
       ["Respond", ["queue", "playbooks"]],
-      ["System", ["decoy", "feeds"]],
+      ["System", ["decoy", "feeds", "rules"]],
     ];
     for (const [name, keys] of groups) {
       const group = el("div", { cls: "nav-group", attrs: { role: "group", "aria-label": name } },
@@ -781,7 +787,7 @@
         const a = link(sec.hash, icon(key), el("span", { cls: "nav-label", text: sec.label }));
         a.setAttribute("title", sec.label);
         a.setAttribute("aria-label", sec.label);
-        a.setAttribute("aria-keyshortcuts", String(i + 1));
+        a.setAttribute("aria-keyshortcuts", String((i + 1) % 10));
         if (key === "queue") {
           shell.badge = el("span", { cls: "nav-badge" });
           shell.badge.hidden = true;
@@ -826,7 +832,7 @@
       el("div", "header-right", shell.mode, who, shell.updated, refresh));
     shell.main = el("main", "main");
     const hint = el("div", { cls: "footer-hint",
-      text: "Keys: 1-9 switch sections, r refreshes, / searches records or activity, Esc closes a confirmation." });
+      text: "Keys: 1-9 and 0 switch sections, r refreshes, / searches records or activity, Esc closes a confirmation." });
     // [geoip] attribution (free databases require credit), plain text.
     const credit = str(state.session.attribution);
     document.body.replaceChildren(header, nav, shell.main, el("footer", "console-footer", hint,
@@ -889,6 +895,7 @@
     if (a === "activity" && b === "session" && c !== undefined) return { view: viewActivitySession, key: "activity" };
     if (a === "map" && !b) return { view: viewMap, key: "map" };
     if (a === "feeds" && !b) return { view: viewFeeds, key: "feeds" };
+    if (a === "rules" && !b) return { view: viewRules, key: "rules" };
     return { view: viewNotFound, key: null };
   }
 
@@ -995,8 +1002,9 @@
     if (target instanceof Element && target.closest("input, select, textarea, button, [contenteditable]")) return;
     if (ev.key === "r") {
       manualRefresh();
-    } else if (/^[1-9]$/.test(ev.key)) {
-      location.hash = SECTIONS[Number(ev.key) - 1].hash;
+    } else if (/^[0-9]$/.test(ev.key)) {
+      // 1-9 are the first nine sections and 0 the tenth.
+      location.hash = SECTIONS[ev.key === "0" ? 9 : Number(ev.key) - 1].hash;
     } else if (ev.key === "/") {
       const search = shell.main.querySelector("input[data-search]");
       if (search) {
@@ -5632,6 +5640,209 @@
     if ((flying || m.flights.length) && !m.paused && !m.still) kick(m);
   }
 
+  // ---- screen: rules --------------------------------------------------------------------
+
+  const RULE_ID_RE = /^[a-z0-9][a-z0-9_.-]{1,63}$/;
+  const RULE_KIND_LABEL = { indicator: "Indicator", behaviour: "Behaviour" };
+
+  function viewRules(route, main) {
+    setTitle("Rules");
+    const actions = state.session.actions === true;
+    const noticeBox = el("div", { attrs: { "aria-live": "polite" } });
+    const lists = el("div");
+    // Outside the polled part, so a refresh never clears an open preview.
+    const bulkBox = section("Turn off shipped rules a rule source covers");
+    main.append(pageHead("Shipped rules"),
+      intro("The indicator and behaviour rules that ship with the sensor, with how many records " +
+        "matched each recently and which fetched rules fired on the same records. A switch turns a " +
+        "shipped rule on or off for triage and the behaviours command; the rule file stays in place."),
+      noticeBox);
+    if (!actions) {
+      main.append(el("p", "readonly-line",
+        "Read-only. Change the switches in ", el("code", { text: "rule_choices.toml" }),
+        " in the state directory, or restart the console with actions enabled."));
+    }
+    main.append(lists, bulkBox.node);
+    const ctx = {
+      actions,
+      editable: false,
+      sources: [],
+      say: (level, ...kids) => noticeBox.replaceChildren(notice(level, ...kids)),
+      reload: () => refreshView("manual"),
+    };
+    bulkBox.body.append(bulkForm(ctx));
+    return {
+      refresh: (kind) => fill(lists, () => apiGet(API.rules), (data) => drawRules(obj(data), ctx),
+        kind !== "initial"),
+    };
+  }
+
+  function drawRules(d, ctx) {
+    ctx.editable = ctx.actions && d.writable === true;
+    ctx.sources = arr(d.sources).filter((s) => typeof s === "string" && FEED_ID_RE.test(s));
+    if (ctx.fillSources) ctx.fillSources(ctx.sources, ctx.editable);
+    const out = [];
+    if (str(d.error)) {
+      out.push(notice("bad", "The rule choices file is refused (", el("span", { cls: "mono wrap", text: str(d.error) }),
+        "). The shipped defaults apply and the switches are read-only until it is fixed or removed."));
+    }
+    const sections = obj(d.sections);
+    for (const [key, label] of [["indicators", "[indicators]"], ["behaviours", "[behaviours]"]]) {
+      if (sections[key] === false) {
+        out.push(notice("warn", label + " is off in config.ini: these rules do not run whatever their switch says."));
+      }
+    }
+    const items = arr(d.rules).map(obj)
+      .filter((r) => (r.kind === "indicator" || r.kind === "behaviour") && typeof r.id === "string" && RULE_ID_RE.test(r.id));
+    for (const kind of ["indicator", "behaviour"]) {
+      const mine = items.filter((r) => r.kind === kind);
+      const box = section(kind === "indicator" ? "Indicators" : "Behaviour rules", { flush: true });
+      box.body.append(mine.length ? ruleTable(mine, ctx) : empty("None shipped."));
+      out.push(box.node);
+    }
+    out.push(el("p", { cls: "muted", text: "Counts are records of the last " + num(d.days) + " days (" +
+      num(d.records_read) + " read" + (d.records_cut === true ? ", cut at the reading limit" : "") + ")." }));
+    return out;
+  }
+
+  function ruleDomId(r, part) {
+    return "rule-" + r.kind + "-" + r.id.replace(/\./g, "_") + "-" + part;
+  }
+
+  function coveredText(r) {
+    const covered = arr(r.covered_by).map(obj);
+    const tech = arr(r.technique_sources).map(obj);
+    if (!covered.length && !tech.length) return el("span", { cls: "faint", text: "-" });
+    const box = el("div", "stack");
+    for (const c of covered) {
+      const author = str(c.author) ? " (by " + str(c.author) + ")" : "";
+      box.append(el("span", null, mono(str(c.signal)), " ", el("span", { text: str(c.title) + author }),
+        el("span", { cls: "muted", text: ", " + plural(c.records, "record", "records") })));
+    }
+    if (typeof r.covered_by_more === "number" && r.covered_by_more > 0) {
+      box.append(el("span", { cls: "faint", text: "and " + num(r.covered_by_more) + " more" }));
+    }
+    for (const t of tech) {
+      box.append(el("span", { cls: "muted" }, "Same technique: ", mono(str(t.technique)), " in ",
+        mono(str(t.source)), ", " + plural(t.records, "record", "records")));
+    }
+    return box;
+  }
+
+  function ruleTable(items, ctx) {
+    const columns = [{ label: "Rule" }, { label: "Kind" }, { label: "Class" }, { label: "Techniques" },
+      { label: "On" }, { label: "Recent records", num: true }, { label: "Also covered by" }];
+    const rows = items.map((r) => {
+      const nameNode = el("strong", { text: str(r.name) || r.id, attrs: { id: ruleDomId(r, "name") } });
+      const cell = el("div", "stack", el("div", null, nameNode, " ", el("span", { cls: "muted mono", text: r.id })),
+        str(r.inactive) ? el("span", { cls: "faint", text: "Waiting for its data file: " + str(r.inactive) }) : null);
+      const sw = el("input", { attrs: { type: "checkbox", role: "switch", "aria-labelledby": ruleDomId(r, "name") } });
+      sw.checked = r.on === true;
+      sw.disabled = !ctx.editable;
+      sw.addEventListener("change", () => switchRule(r, sw, ctx));
+      const changed = typeof r.chosen === "boolean" && r.chosen !== r.default_on;
+      const onCell = el("label", "feed-switch", sw,
+        el("span", { cls: "muted", attrs: { "aria-hidden": "true" }, text: r.on === true ? "On" : "Off" }),
+        changed ? el("span", { cls: "faint", text: " (shipped " + (r.default_on === true ? "on" : "off") + ")" }) : null);
+      const techniques = arr(r.techniques).filter((t) => typeof t === "string");
+      return { cells: [cell, el("div", "stack", el("span", { text: lookup(RULE_KIND_LABEL, r.kind, r.kind) }),
+        el("span", { cls: "faint", text: str(r.type) })),
+      str(r.class) || el("span", { cls: "faint", text: "-" }),
+      techniques.length ? el("span", { cls: "mono", text: techniques.join(", ") }) : el("span", { cls: "faint", text: "-" }),
+      onCell, num(r.records), coveredText(r)] };
+    });
+    return table(columns, rows);
+  }
+
+  async function switchRule(r, sw, ctx) {
+    const on = sw.checked;
+    const name = str(r.name) || r.id;
+    sw.disabled = true;
+    try {
+      await apiPost(API.rulesSwitch, { kind: r.kind, id: r.id, on: on });
+      ctx.say("ok", name + (on ? " is on." : " is off.") + " Triage uses it from its next run.");
+    } catch (err) {
+      if (err.status === 401) return;
+      sw.checked = !on;
+      ctx.say("bad", "Turning " + name + (on ? " on" : " off") + " was refused: ",
+        el("span", { cls: "mono wrap", text: err.message }));
+    }
+    await ctx.reload();
+  }
+
+  // The bulk action: choose a source and a minimum, preview the list, confirm, apply.
+  function bulkForm(ctx) {
+    const source = el("select", { attrs: { name: "source", id: "rules-bulk-source" } });
+    const min = el("input", { attrs: { type: "number", name: "min_records", id: "rules-bulk-min", min: "1",
+      max: "10000", value: "5" } });
+    const days = el("input", { attrs: { type: "number", name: "days", id: "rules-bulk-days", min: "1",
+      max: "30", value: "7" } });
+    const go = button("Preview", () => runPreview(), "btn-small");
+    const result = el("div", { attrs: { "aria-live": "polite" } });
+    const node = el("div", "stack",
+      el("p", { cls: "muted", text: "A shipped rule is covered when every record of the window it matched, and at " +
+        "least the minimum, also has a match of a rule from the source. Each can be turned back on with its switch." }),
+      el("div", "rules-bulk-fields",
+        el("label", "field", el("span", { text: "Rule source" }), source),
+        el("label", "field", el("span", { text: "Minimum records" }), min),
+        el("label", "field", el("span", { text: "Days" }), days), go),
+      result);
+    ctx.fillSources = (sources, editable) => {
+      const keep = source.value;
+      source.replaceChildren(...sources.map((s) => el("option", { attrs: { value: s }, text: s })));
+      if (sources.includes(keep)) source.value = keep;
+      go.disabled = !editable || !sources.length;
+    };
+    go.disabled = true;
+
+    async function runPreview() {
+      const params = { source: source.value, min_records: String(min.value), days: String(days.value) };
+      result.replaceChildren(el("p", { cls: "muted", text: "Reading records..." }));
+      let p = null;
+      try {
+        p = obj(await apiGet(API.rulesCovered, params));
+      } catch (err) {
+        if (err.status === 401) return;
+        result.replaceChildren(notice("bad", "The preview was refused: ", el("span", { cls: "mono wrap", text: err.message })));
+        return;
+      }
+      const list = arr(p.rules).map(obj).filter((r) => typeof r.id === "string" && RULE_ID_RE.test(r.id));
+      const cut = p.records_cut === true;
+      const cutNote = cut ? notice("warn", "Only " + plural(p.records_read, "record", "records") +
+        " of the window were read (the reading limit was reached), so this list may be incomplete " +
+        "and cannot be applied. Preview with fewer days.") : null;
+      if (!list.length) {
+        result.replaceChildren(...[cutNote, empty("No shipped rule that is on is covered by " + str(p.source) +
+          " with these settings.")].filter(Boolean));
+        return;
+      }
+      const rows = list.map((r) => ({ cells: [el("span", null, el("strong", { text: str(r.name) || r.id }), " ",
+        el("span", { cls: "muted mono", text: r.id })), lookup(RULE_KIND_LABEL, r.kind, r.kind), num(r.records)] }));
+      const listTable = table([{ label: "Would turn off" }, { label: "Kind" }, { label: "Records", num: true }], rows);
+      const apply = button("Turn these off", () => openConfirm(apply, {
+        title: "Turn off " + plural(list.length, "shipped rule", "shipped rules") + " covered by " + str(p.source) + "?",
+        rows: [["Source", mono(str(p.source))], ["Minimum records", num(p.min_records)], ["Days", num(p.days)]],
+        note: "One audited change. Each rule can be turned back on with its switch; nothing is deleted.",
+        confirmLabel: "Turn off",
+        danger: true,
+        onConfirm: async () => {
+          try {
+            const out = obj(await apiPost(API.rulesBulk, { source: p.source, min_records: p.min_records,
+              days: p.days, preview_hash: p.preview_hash }));
+            result.replaceChildren(notice("ok", "Turned off " + plural(out.turned_off, "shipped rule", "shipped rules") + "."));
+          } catch (err) {
+            if (err.status === 401) return;
+            result.replaceChildren(notice("bad", "Turning them off was refused: ", el("span", { cls: "mono wrap", text: err.message })));
+          }
+          await ctx.reload();
+        },
+      }), "btn-small btn-danger");
+      apply.disabled = !ctx.editable || cut;
+      result.replaceChildren(...[cutNote, listTable, apply].filter(Boolean));
+    }
+    return node;
+  }
+
   // ---- screen: feeds --------------------------------------------------------------------
 
   const FEED_KIND_LABEL = { address: "Addresses", hash: "File hashes", domain: "Domains", url: "URLs",
@@ -5823,12 +6034,38 @@
         : num(f.entries);
       const kindCell = f.rule === true
         ? el("div", "stack", el("span", { text: str(lookup(FEED_KIND_LABEL, f.kind, f.kind)) }),
-          el("span", { cls: "faint", text: str(lookup(FEED_FORMAT_LABEL, f.format, f.format)) }))
+          el("span", { cls: "faint", text: str(lookup(FEED_FORMAT_LABEL, f.format, f.format)) }),
+          titlesSwitch(f, ctx))
         : str(lookup(FEED_KIND_LABEL, f.kind, f.kind));
       return { cells: [feedCell, kindCell, onCell, keyCell, fetched, count, next, lastError, tools] };
     });
     wrap = table(columns, rows);
     return wrap;
+  }
+
+  // A rule source's "show titles" switch: off shows each rule's id in place of its title,
+  // with no author, everywhere the sensor shows or sends a match.
+  function titlesSwitch(f, ctx) {
+    const box = el("input", { attrs: { type: "checkbox", id: feedDomId(f.id, "titles") } });
+    box.checked = f.show_titles !== false;
+    box.disabled = !ctx.editable;
+    box.addEventListener("change", async () => {
+      const show = box.checked;
+      const name = str(f.name) || f.id;
+      box.disabled = true;
+      try {
+        await apiPost(API.feedTitles, { id: f.id, show_titles: show });
+        ctx.say("ok", show ? name + " shows its rule titles." :
+          name + " shows rule ids in place of titles and no author.");
+      } catch (err) {
+        if (err.status === 401) return;
+        box.checked = !show;
+        ctx.say("bad", "Changing the titles of " + name + " was refused: ",
+          el("span", { cls: "mono wrap", text: err.message }));
+      }
+      await ctx.reload();
+    });
+    return el("label", "feed-titles", box, el("span", { cls: "muted", text: " Show rule titles" }));
   }
 
   async function switchFeed(f, sw, ctx) {

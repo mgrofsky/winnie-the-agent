@@ -204,6 +204,38 @@ def _ui(args, cp: ConfigParser, base: Path, *, data_dir: Path, reports: Path, st
     except feeds.ConfigError as exc:
         feed_error = str(exc)[:200]
         log.warning("%s; the console's Feeds screen is read-only", feed_error)
+    from agents import suricata
+
+    try:
+        suricata_settings = suricata.SuricataSettings.from_config(cp)
+        suricata_titles: Optional[bool] = suricata_settings.show_titles
+        suricata_on = suricata_settings.enabled
+    except Exception:  # noqa: BLE001 - an unreadable [suricata] hides every rule title
+        suricata_titles, suricata_on = None, False
+    try:
+        from agents import rulematch
+
+        rules_on = rulematch.RulesSettings.from_config(cp, state, detections).enabled
+    except Exception:  # noqa: BLE001 - an unreadable [rules] counts as rule matching off
+        rules_on = False
+
+    def shipped_rules():
+        # The configured shipped rules, listed even when their section is off.
+        from agents.behaviours import load_rules, paths_from_config
+        from agents.indicators import DEFAULT_DIR as INDICATORS_DIR
+        from agents.indicators import load_indicators
+
+        def on(section: str) -> bool:
+            value = cp[section].get("enabled", "true") if section in cp else "true"
+            return str(value).strip().lower() in ("1", "true", "yes", "on")
+
+        raw = str(cp["indicators"].get("path", "")).strip() if "indicators" in cp else ""
+        ind_path = (Path(raw) if Path(raw).is_absolute() else REPO_ROOT / raw) if raw \
+            else INDICATORS_DIR
+        rules_dir, data_dir = paths_from_config(cp)
+        return (load_indicators(ind_path), load_rules(rules_dir, data_dir),
+                {"indicators": on("indicators"), "behaviours": on("behaviours")})
+
     api = Api(ApiPaths(reports=reports, state=state, data=data_dir, detections=detections,
                        overlay=overlay, source_state=source_state,
                        log=Path(log_path) if log_path else None, budget_state=budget_state),
@@ -219,7 +251,9 @@ def _ui(args, cp: ConfigParser, base: Path, *, data_dir: Path, reports: Path, st
               sensor=sensor_label(cp), sightings=sightings, geo=geo,
               shodan=internetdb_reader(cp, state), indicators=indicators_from_config(cp),
               map_home=map_home, map_label=map_label, rule_kinds=_rule_kinds(cp),
-              feed_settings=feed_settings, feed_settings_error=feed_error)
+              feed_settings=feed_settings, feed_settings_error=feed_error,
+              suricata_show_titles=suricata_titles, suricata_on=suricata_on,
+              rules_on=rules_on, shipped_rules=shipped_rules)
     try:
         serve(settings, api)
     except (ValueError, OSError) as exc:
@@ -324,7 +358,7 @@ def _rule_kinds(cp: ConfigParser) -> dict[str, str]:
 
 def _behaviours(cp: ConfigParser, log_path: Optional[str], sample: int = 5,
                 use_rdns: bool = False, validate: bool = False,
-                rules_path: Optional[str] = None) -> dict:
+                rules_path: Optional[str] = None, state: Optional[Path] = None) -> dict:
     """``behaviours``: the configured behaviour rules and indicators evaluated over the log,
     read only (no model, no records, and nothing written to the state directory), with each
     record's identity counted per class. Reverse DNS stays off unless ``use_rdns`` (its
@@ -333,7 +367,10 @@ def _behaviours(cp: ConfigParser, log_path: Optional[str], sample: int = 5,
     are not an error. With ``validate`` and no log, only the rule files are checked: a
     refused file is an error. ``rules_path`` (``--rules``), a folder of rule files or one
     file, is read in place of ``[behaviours] path``, so one log can be checked against
-    copies of a rule with other thresholds."""
+    copies of a rule with other thresholds. The operator's choices in ``state``'s
+    ``rule_choices.toml`` (the console's Rules screen) turn shipped rules and indicators on
+    or off as in triage; rules read with ``--rules`` are taken as written."""
+    from agents import rulechoices
     from agents.behaviours import from_config as rules_from_config
     from agents.behaviours import load_rules, paths_from_config
     from agents.indicators import from_config as indicators_from_config
@@ -355,18 +392,25 @@ def _behaviours(cp: ConfigParser, log_path: Optional[str], sample: int = 5,
         return out
     if not log_path or not Path(log_path).is_file():
         return {"error": f"no log file at {log_path}"}
+    choices, choices_error = rulechoices.load_or_default(state)
     if rules_path is not None:
         rules = load_rules(rules_dir, data_dir)
     else:
-        rules = rules_from_config(cp)
+        rules = rulechoices.apply_behaviours(rules_from_config(cp), choices)
     if rules is None:
         return {"error": "[behaviours] enabled is off"}
-    indicators = indicators_from_config(cp)
+    indicators = rulechoices.apply_indicators(indicators_from_config(cp), choices)
     rdns = rdns_from_config(cp, None, force=True) if use_rdns else None
     report = behaviour_report(log_path, rules, indicators=indicators, rdns=rdns, sample=sample)
     report["rule_errors"] = rules.errors
     report["inactive_rules"] = rules.inactive
     report["indicator_errors"] = indicators.errors if indicators is not None else []
+    report["rules_off_by_choice"] = sorted(
+        [f"behaviour {r}" for r, on in choices.behaviours.items()
+         if not on and rules_path is None]
+        + [f"indicator {r}" for r, on in choices.indicators.items() if not on])
+    if choices_error:
+        report["rule_choices_error"] = choices_error
     out = {"text": json.dumps(report, indent=2), **{k: v for k, v in report.items()
                                                      if k not in ("rules", "indicators",
                                                                   "identity")}}
@@ -510,7 +554,7 @@ def _match_loop(cp, *, state: Path, reports: Path, data_dir, log_path, source_st
 
 
 def _decide_bulk(args, ids: list, state: Path, reports: Path, detections: Path, settings,
-                 connectors, sensor) -> dict:
+                 connectors, sensor, titles=None) -> dict:
     """``approve`` / ``reject`` with several ids, ``--all`` (and its filters) or
     ``--dry-run``: each item through the single-item call, one after another."""
     from agents.respond import (BulkError, approve, bulk_decide, bulk_text, new_batch,
@@ -546,9 +590,9 @@ def _decide_bulk(args, ids: list, state: Path, reports: Path, detections: Path, 
                            expired_suppress_hours=settings.expired_suppress_hours,
                            never_act_on=settings.never_act_on,
                            track_before_enforce=settings.track_before_enforce,
-                           sensor=sensor_name, batch=batch)
+                           sensor=sensor_name, batch=batch, titles=titles)
         return reject(aid, state, by=args.by, suppress_hours=settings.reject_suppress_hours,
-                      reports_dir=reports, batch=batch)
+                      reports_dir=reports, batch=batch, titles=titles)
 
     try:
         out = bulk_decide(verb, ids, state, run, dry_run=args.dry_run)
@@ -732,7 +776,7 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
     if args.command == "behaviours":
         results["behaviours"] = _behaviours(cp, log_path, sample=args.sample,
                                             use_rdns=args.rdns, validate=args.validate,
-                                            rules_path=args.rules)
+                                            rules_path=args.rules, state=state)
         return results
     if args.command == "wordlists":
         results["wordlists"] = _wordlists(cp, args.target)
@@ -775,18 +819,23 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
             results[args.command] = {"error": str(exc)[:200]}
             return results
     if args.command == "queue":
+        from agents import ruletitles
         from agents.respond import list_queue
 
-        results["queue"] = list_queue(state, include_closed=args.all,
-                                      expired_suppress_hours=settings.expired_suppress_hours)
+        titles = ruletitles.from_config(cp, state, detections)
+        results["queue"] = [ruletitles.hide_approval(a, titles) for a in list_queue(
+            state, include_closed=args.all,
+            expired_suppress_hours=settings.expired_suppress_hours)]
         return results
     if args.command in ("approve", "reject"):
+        from agents import ruletitles
         from agents.respond import ApprovalError, approve, reject
 
+        titles = ruletitles.from_config(cp, state, detections)
         ids = [i for i in [args.target, args.item, *args.more] if i is not None]
         if len(ids) > 1 or args.all or args.dry_run or filters:
             results["approvals"] = _decide_bulk(args, ids, state, reports, detections,
-                                                settings, _connectors, _sensor)
+                                                settings, _connectors, _sensor, titles)
             return results
         try:
             if args.command == "approve":
@@ -797,11 +846,12 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
                     blocklist_ttl_days=settings.blocklist_ttl_days,
                     expired_suppress_hours=settings.expired_suppress_hours,
                     never_act_on=settings.never_act_on,
-                    track_before_enforce=settings.track_before_enforce, sensor=_sensor())
+                    track_before_enforce=settings.track_before_enforce, sensor=_sensor(),
+                    titles=titles)
             else:
                 results["approval"] = reject(args.target or "", state, by=args.by,
                                              suppress_hours=settings.reject_suppress_hours,
-                                             reports_dir=reports)
+                                             reports_dir=reports, titles=titles)
         except ApprovalError as exc:
             results["approval"] = {"error": str(exc)}
         return results
@@ -1235,6 +1285,12 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
 
             return reader_from_config(cp, state)
 
+        def _titles():
+            # Which rule sources' titles are hidden ([feeds] and [suricata] show_titles).
+            from agents import ruletitles
+
+            return ruletitles.from_config(cp, state, detections)
+
         def _rule_reader():
             # The local rule match store, read only; None when [rules] is off or a setting
             # is bad. Never raises: a problem here leaves rule matches off records, never
@@ -1246,7 +1302,7 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
                 if settings.enabled:
                     return rulematch.MatchReader(rulematch.store_path(state), alert_slack_s=(
                         settings.suricata.slack_s if settings.suricata is not None
-                        else rulematch.DEFAULT_ALERT_SLACK))
+                        else rulematch.DEFAULT_ALERT_SLACK), titles=settings.titles())
             except Exception as exc:  # noqa: BLE001 - the type only; triage still runs
                 log.warning("rule matches are off this run (%s)", type(exc).__name__)
             return None
@@ -1338,7 +1394,11 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
 
                 from agents.triage import MAX_RECORDS_PER_RUN, RECORD_RETENTION_DAYS
 
+                from agents import rulechoices
+
                 def _triage():
+                    # The operator's Rules screen choices over the shipped defaults.
+                    choices, _ = rulechoices.load_or_default(state)
                     return run_triage(
                         log_path, reports, llm, max_llm_calls=max_calls, dry_run=args.dry_run,
                         state_dir=state,
@@ -1347,7 +1407,9 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
                         retention_days=float(agents_cfg.get("record_retention_days",
                                                             RECORD_RETENTION_DAYS)),
                         geo=_geo(), shodan=_shodan(),
-                        indicators=indicators_from_config(cp), rules=rules_from_config(cp),
+                        indicators=rulechoices.apply_indicators(indicators_from_config(cp),
+                                                                choices),
+                        rules=rulechoices.apply_behaviours(rules_from_config(cp), choices),
                         analyses_store=_analyses_store(cp, state, llm),
                         rdns=rdns_from_config(cp, state), feeds=_feed_matcher(),
                         bazaar=_bazaar_reader(), rule_matches=_rule_reader(),
@@ -1365,7 +1427,8 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
                     reports, state, detections, source_state_path(args.source_state),
                     connectors=None if args.dry_run else _connectors(),
                     scenario_name=scenario.scenario.name if scenario is not None else None,
-                    seed=seed, dry_run=args.dry_run, settings=_settings(), sensor=_sensor())
+                    seed=seed, dry_run=args.dry_run, settings=_settings(), sensor=_sensor(),
+                    titles=_titles())
                 if args.dry_run:
                     print(json.dumps(res, indent=2, default=str))
                 return {"runs": len(res["runs"]), "skipped": len(res["skipped"]),
@@ -1382,7 +1445,7 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
 
             def _digest():
                 text = digest(reports, day=args.day, dry_run=args.dry_run, geo=_geo(),
-                              kinds=_rule_kinds(cp))
+                              kinds=_rule_kinds(cp), titles=_titles())
                 if args.dry_run or args.command == "digest":
                     print(text)
                 return "printed" if args.dry_run else "written"

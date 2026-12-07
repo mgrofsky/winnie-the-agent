@@ -2515,6 +2515,18 @@ Known limits:
   `rule matching did not finish, N events`.
 - Rule authors are credited wherever a rule's title is shown, as the Detection Rule License
   that SigmaHQ's rules carry asks.
+- **Hiding titles.** A rule source whose provider asks that rule titles stay private can be
+  set to `show_titles = false`: in `feeds.toml` (under `[catalog.<id>]` or on a custom
+  source), with the "Show rule titles" switch on the Feeds screen, or, for Suricata alerts,
+  `[suricata] show_titles = false` in config.ini. Its matches then show the rule id in place
+  of the title and no author everywhere: records, the console, the digest, notifications,
+  queued approvals and the match store. Turning titles off hides them when they are read,
+  including matches stored earlier; digests already written to `reports/daily/` are not
+  rewritten. Matches are stored with the rule id while titles are off, so turning titles
+  back on shows them for matches stored from then on, not for those stored while they were
+  hidden. A source removed on the Feeds screen while hiding its titles stays hidden
+  (`[titles] hidden` in `feeds.toml`). When the catalog or `feeds.toml` is refused, or
+  `[suricata]` does not read, every title is hidden.
 
 ### Playbook rule triggers
 

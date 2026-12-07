@@ -103,6 +103,8 @@ MAX_CATALOG_FEEDS = 200
 MAX_OPERATOR_BYTES = 256 * 1024
 MAX_CUSTOM_FEEDS = 100
 MAX_OPERATOR_TABLES = 500
+# Rule source ids whose titles stay hidden after the source is gone ([titles] hidden).
+MAX_HIDDEN_TITLES = 500
 MAX_STATE_BYTES = 1024 * 1024
 MAX_URL_LEN = 2048
 MAX_ATTRIBUTION_LEN = 200
@@ -194,6 +196,9 @@ class FeedDef:
     value_path: Optional[str] = None
     path: Optional[str] = None             # a folder source's folder
     redirect_hosts: tuple = ()             # catalog only: hosts one redirect may go to
+    # A rule source: whether its rules' titles and authors are shown and sent. False: the
+    # rule id stands in for the title and the author is empty (agents/ruletitles.py).
+    show_titles: bool = True
 
 
 _FEED_FIELDS = tuple(f.name for f in fields(FeedDef))
@@ -389,6 +394,11 @@ def _feed_def(raw: object, where: str, *, custom: bool, error=CatalogError,
                     "max_bytes")
     if fmt == "folder" and max_bytes is not None:
         raise error(f"{where}: max_bytes is for fetched feeds")
+    show_titles = raw.get("show_titles", True)
+    if not isinstance(show_titles, bool):
+        raise error(f"{where}: show_titles must be true or false")
+    if not rule and "show_titles" in raw:
+        raise error(f"{where}: show_titles is for rule sources")
 
     allowed = _FORMAT_KEYS[fmt]
     for key in _ALL_FORMAT_KEYS:
@@ -425,7 +435,8 @@ def _feed_def(raw: object, where: str, *, custom: bool, error=CatalogError,
                    allow_empty=allow_empty, allow_query=allow_query, max_bytes=max_bytes,
                    max_entries=max_entries, column=column, has_header=has_header,
                    list_path=list_path, value_path=value_path,
-                   path=path if fmt == "folder" else None, redirect_hosts=redirect_hosts)
+                   path=path if fmt == "folder" else None, redirect_hosts=redirect_hosts,
+                   show_titles=show_titles)
 
 
 def _read_toml(path: Path, cap: int, error, what: str) -> dict:
@@ -473,10 +484,12 @@ def load_catalog(path) -> tuple[FeedDef, ...]:
 
 @dataclass(frozen=True)
 class FeedChoice:
-    """The operator's setting for one catalog feed."""
+    """The operator's setting for one catalog feed. ``show_titles`` None keeps the catalog
+    entry's own."""
     enabled: bool = False
     secret_env: Optional[str] = None
     secret_file: Optional[str] = None
+    show_titles: Optional[bool] = None
 
 
 @dataclass(frozen=True)
@@ -491,6 +504,9 @@ class CustomFeed:
 class OperatorFeeds:
     catalog: dict = field(default_factory=dict)        # id -> FeedChoice
     custom: tuple = ()                                 # CustomFeed, in file order
+    # ``[titles] hidden``: the ids of rule sources that hid their titles, sorted, so their
+    # stored titles stay hidden once the source is removed or leaves the catalog.
+    hidden_titles: tuple = ()
 
 
 _SECRET_KEYS = ("secret_env", "secret_file")
@@ -537,9 +553,29 @@ def parse_operator(text: str) -> OperatorFeeds:
     return _operator_from_doc(doc)
 
 
+def _hidden_titles(raw: object) -> tuple:
+    """``[titles]``: ``hidden`` a list of distinct rule source ids, at most
+    ``MAX_HIDDEN_TITLES``. Raises ``OperatorError``."""
+    if not isinstance(raw, dict) or set(raw) - {"hidden"}:
+        raise OperatorError("[titles] holds only hidden = [\"<source id>\", ...]")
+    ids = raw.get("hidden", [])
+    if not isinstance(ids, list):
+        raise OperatorError("[titles] hidden must be a list of rule source ids")
+    if len(ids) > MAX_HIDDEN_TITLES:
+        raise OperatorError(f"[titles] hidden lists more than {MAX_HIDDEN_TITLES} ids")
+    for fid in ids:
+        if not isinstance(fid, str) or not feedstore.FEED_ID_RE.fullmatch(fid):
+            raise OperatorError("[titles] hidden: an id must match [a-z0-9][a-z0-9_-]{0,47}")
+    if len(set(ids)) != len(ids):
+        raise OperatorError("[titles] hidden: an id is listed twice")
+    return tuple(sorted(ids))
+
+
 def _operator_from_doc(doc: dict) -> OperatorFeeds:
-    if set(doc) - {"catalog", "custom"}:
-        raise OperatorError("the feed file holds only [catalog.<id>] and [[custom]] tables")
+    if set(doc) - {"catalog", "custom", "titles"}:
+        raise OperatorError("the feed file holds only [catalog.<id>], [[custom]] and [titles] "
+                            "tables")
+    hidden = _hidden_titles(doc["titles"]) if "titles" in doc else ()
     tables = doc.get("catalog", {})
     if not isinstance(tables, dict):
         raise OperatorError("catalog must be a table of [catalog.<id>] tables")
@@ -563,7 +599,7 @@ def _operator_from_doc(doc: dict) -> OperatorFeeds:
             raise OperatorError(f"custom feed {i} ({item.feed.id}): the id is used twice")
         seen.add(item.feed.id)
         custom.append(item)
-    return OperatorFeeds(catalog=choices, custom=tuple(custom))
+    return OperatorFeeds(catalog=choices, custom=tuple(custom), hidden_titles=hidden)
 
 
 def feed_choice(raw: object, where: str) -> FeedChoice:
@@ -571,11 +607,14 @@ def feed_choice(raw: object, where: str) -> FeedChoice:
     ``OperatorError`` whose message starts with ``where``."""
     if not isinstance(raw, dict):
         raise OperatorError(f"{where}: must be a table")
-    unknown = set(raw) - {"enabled", *_SECRET_KEYS}
+    unknown = set(raw) - {"enabled", "show_titles", *_SECRET_KEYS}
     if unknown:
         raise OperatorError(f"{where}: unknown field(s) {', '.join(sorted(unknown))[:200]}")
     env, path = _secrets(raw, where)
-    return FeedChoice(_enabled(raw, where, False), env, path)
+    show = raw.get("show_titles")
+    if show is not None and not isinstance(show, bool):
+        raise OperatorError(f"{where}: show_titles must be true or false")
+    return FeedChoice(_enabled(raw, where, False), env, path, show)
 
 
 def custom_feed(raw: object, where: str = "custom feed") -> CustomFeed:
@@ -630,7 +669,7 @@ def operator_text(op: OperatorFeeds) -> str:
     for fid in sorted(op.catalog):
         choice = op.catalog[fid]
         lines += ["", f"[catalog.{fid}]", f"enabled = {_toml_value(choice.enabled)}"]
-        for key in _SECRET_KEYS:
+        for key in (*_SECRET_KEYS, "show_titles"):
             if getattr(choice, key) is not None:
                 lines.append(f"{key} = {_toml_value(getattr(choice, key))}")
     defaults = FeedDef("x", "x", "https://x", "lines", "address", 60, False, 1)
@@ -647,6 +686,10 @@ def operator_text(op: OperatorFeeds) -> str:
         for key in _SECRET_KEYS:
             if getattr(item, key) is not None:
                 lines.append(f"{key} = {_toml_value(getattr(item, key))}")
+    if op.hidden_titles:
+        lines += ["", "# Rule sources whose titles stay hidden, also after the source is gone.",
+                  "[titles]",
+                  "hidden = [" + ", ".join(_toml_value(i) for i in op.hidden_titles) + "]"]
     return "\n".join(lines) + "\n"
 
 
@@ -681,6 +724,8 @@ class ActiveFeed:
     custom: bool
     secret_env: Optional[str] = None
     secret_file: Optional[str] = None
+    # The operator's choice when given, else the entry's own (``FeedDef.show_titles``).
+    show_titles: bool = True
 
     @property
     def interval_minutes(self) -> int:
@@ -704,13 +749,17 @@ def resolve(catalog: tuple, op: OperatorFeeds) -> tuple[list[ActiveFeed], list[s
             raise OperatorError(f"{where}: a keyed feed needs secret_env or secret_file")
         if not feed.needs_key and (choice.secret_env or choice.secret_file):
             raise OperatorError(f"{where}: a secret is set for a feed that needs no key")
+        if choice.show_titles is not None and not is_rule(feed):
+            raise OperatorError(f"{where}: show_titles is for rule sources")
         out.append(ActiveFeed(feed, choice.enabled, False, choice.secret_env,
-                              choice.secret_file))
+                              choice.secret_file,
+                              feed.show_titles if choice.show_titles is None
+                              else choice.show_titles))
     for item in op.custom:
         if item.feed.id in by_id:
             raise OperatorError(f"custom feed {item.feed.id}: the id is a catalog feed's id")
         out.append(ActiveFeed(item.feed, item.enabled, True, item.secret_env,
-                              item.secret_file))
+                              item.secret_file, item.feed.show_titles))
     unknown = sorted(set(op.catalog) - set(by_id))
     return out, unknown
 
@@ -880,6 +929,53 @@ def rule_sources_on(settings: FeedsSettings) -> frozenset:
         return frozenset()
     active, _unknown = load_feeds(settings)
     return frozenset(f.feed.id for f in active if f.enabled and is_rule(f.feed))
+
+
+def titles_hidden(settings: Optional[FeedsSettings]) -> Optional[frozenset]:
+    """The ids of the rule sources set to ``show_titles = false``, on or off; empty without
+    feed settings. None when the catalog or the operator file is refused: which sources hide
+    their titles is then unknown, so every title is hidden. Never raises."""
+    if settings is None:
+        return frozenset()
+    try:
+        op = load_operator(settings.operator_file)
+        hidden, shown = _titles_now(load_catalog(settings.catalog), op)
+    except (CatalogError, OperatorError):
+        return None
+    except Exception:  # noqa: BLE001 - an unreadable file hides every title, never raises
+        return None
+    # A source that is gone keeps its titles hidden: by ``[titles] hidden``, or by its own
+    # ``[catalog.<id>] show_titles = false`` left after the catalog entry went away. A source
+    # that exists now and shows its titles is not hidden by a stale entry.
+    return frozenset(hidden | (set(op.hidden_titles) - shown))
+
+
+def _titles_now(catalog: tuple, op: OperatorFeeds) -> tuple[set, set]:
+    """(ids hiding their titles, ids showing them) among the rule sources configured now,
+    with ``[catalog.<id>]`` tables naming no catalog feed counted as hiding when they say
+    ``show_titles = false``. Raises ``OperatorError``."""
+    active, unknown = resolve(catalog, op)
+    rules = [f for f in active if is_rule(f.feed)]
+    hidden = {f.feed.id for f in rules if not f.show_titles}
+    hidden |= {fid for fid in unknown if op.catalog[fid].show_titles is False}
+    return hidden, {f.feed.id for f in rules if f.show_titles}
+
+
+def remember_hidden(catalog: tuple, before: OperatorFeeds,
+                    after: OperatorFeeds) -> OperatorFeeds:
+    """``after`` with ``[titles] hidden`` holding every rule source id that hid its titles
+    before or after the change (or was listed already), less those that exist after it and
+    show their titles. Called on each change the console writes, so a removed custom source
+    and a catalog entry that later leaves the catalog stay hidden. Raises ``OperatorError``
+    past ``MAX_HIDDEN_TITLES``."""
+    hidden_before, _ = _titles_now(catalog, before)
+    hidden_after, shown_after = _titles_now(catalog, after)
+    keep = (set(before.hidden_titles) | set(after.hidden_titles) | hidden_before
+            | hidden_after) - shown_after
+    if len(keep) > MAX_HIDDEN_TITLES:
+        raise OperatorError(f"[titles] hidden would list more than {MAX_HIDDEN_TITLES} ids")
+    return OperatorFeeds(catalog=after.catalog, custom=after.custom,
+                         hidden_titles=tuple(sorted(keep)))
 
 
 def rule_sources(settings: FeedsSettings, kind: Optional[str] = None, *,

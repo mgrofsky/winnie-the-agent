@@ -94,6 +94,27 @@ def test_a_switch_turns_a_feed_on_and_the_file_on_disk_changes(signed_in, lab):
     assert seen.problems() == []
 
 
+def test_a_rule_source_titles_switch_writes_show_titles(signed_in, lab):
+    page, seen = signed_in
+    open_section(page, lab.base_url, "#/feeds")
+    row = catalog_rows(page).nth(2)
+    expect(row).to_contain_text("Lab Sigma")
+    titles = row.get_by_label("Show rule titles")
+    expect(titles).to_be_checked()
+    expect(catalog_rows(page).first.get_by_label("Show rule titles")).to_have_count(0)
+    titles.uncheck()
+    expect(page.locator("main")).to_contain_text("shows rule ids in place of titles")
+    assert wait_for_file(lab.feeds.operator_file,
+                         lambda op: op.catalog.get("lab-sigma") is not None
+                         and op.catalog["lab-sigma"].show_titles is False)
+    expect(catalog_rows(page).nth(2).get_by_label("Show rule titles")).not_to_be_checked()
+    catalog_rows(page).nth(2).get_by_label("Show rule titles").check()
+    expect(page.locator("main")).to_contain_text("shows its rule titles")
+    assert wait_for_file(lab.feeds.operator_file,
+                         lambda op: op.catalog["lab-sigma"].show_titles is True)
+    assert seen.problems() == []
+
+
 def fill_form(page, **values):
     form = page.get_by_role("form", name="Add a custom feed")
     for label, value in values.items():

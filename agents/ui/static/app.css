@@ -2401,3 +2401,16 @@ body.map-display:has(.sidebar) { display: block; }
   gap: var(--s2);
   margin-top: var(--s2);
 }
+
+.feed-titles {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s1);
+}
+
+.rules-bulk-fields {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--s3);
+}

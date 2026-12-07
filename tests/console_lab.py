@@ -39,7 +39,9 @@ for entry in (ROOT, TESTS):
 from ui_fixture import LAB_NETS, FakeGeo, Tree, build_tree  # noqa: E402
 
 from agents.addresses import public_for_tests  # noqa: E402
+from agents.behaviours import load_rules  # noqa: E402
 from agents.feeds import FeedsSettings  # noqa: E402
+from agents.indicators import load_indicators  # noqa: E402
 from agents.ui.api import Api  # noqa: E402
 from agents.ui.server import UiServer, UiSettings, build_server  # noqa: E402
 
@@ -141,6 +143,11 @@ def lab_feed_settings(tree: Tree, enabled: bool = True) -> FeedsSettings:
                          operator_file=tree.state / "feeds.toml", enabled=enabled)
 
 
+def lab_shipped_rules() -> tuple:
+    """The rules that ship in the package, for the Rules screen (the tree has none)."""
+    return load_indicators(), load_rules(), {"indicators": True, "behaviours": True}
+
+
 @dataclass
 class Lab:
     server: UiServer
@@ -178,7 +185,8 @@ def start(root: Path | str, port: int = 0, token: str = "",
         transport = LabFeedTransport()
         api = Api(tree.api_paths(), cache_seconds=0, operator=OPERATOR, geo=FakeGeo(nets=LAB_NETS),
                   sensor="fixture", map_home=(40.7, -74.0), map_label="Lab sensor",
-                  feed_settings=feeds, feed_transport=transport, feed_resolver=lab_resolver)
+                  feed_settings=feeds, feed_transport=transport, feed_resolver=lab_resolver,
+                  rules_on=True, shipped_rules=lab_shipped_rules)
         server = build_server(UiSettings(bind="127.0.0.1", port=port, token=token,
                                          actions=actions, operator=OPERATOR), api)
     except BaseException:

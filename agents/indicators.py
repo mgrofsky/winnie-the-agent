@@ -64,6 +64,18 @@ MAX_FILE_BYTES = 1 << 20
 MAX_MATCHES = 20               # matches kept per record
 
 TOOL_PATTERN = r"^([A-Za-z0-9][A-Za-z0-9 ._/+-]{0,39})?$"  # empty: derive from the label
+TECHNIQUE_RE = re.compile(r"T\d{4}(\.\d{3})?")
+MAX_TECHNIQUES = 10
+
+
+def check_techniques(v: list[str]) -> list[str]:
+    """ATT&CK technique ids, each once (``T1046``, ``T1110.001``)."""
+    for t in v:
+        if not isinstance(t, str) or not TECHNIQUE_RE.fullmatch(t):
+            raise ValueError(f"not an ATT&CK technique id: {str(t)[:20]!r}")
+    if len(set(v)) != len(v):
+        raise ValueError("a technique is listed twice")
+    return v
 HOST_MAX = 253
 
 Confidence = Literal["low", "medium", "high"]
@@ -125,6 +137,13 @@ class Indicator(Classed):
     sources: list[str] = Field(min_length=1, max_length=5)
     reported: str = Field(pattern=DAY_PATTERN)
     notes: str = Field(default="", max_length=600)
+    # ATT&CK technique ids the entry stands for (``T1046``, ``T1110.001``), when known.
+    techniques: list[str] = Field(default_factory=list, max_length=MAX_TECHNIQUES)
+
+    @field_validator("techniques")
+    @classmethod
+    def _techniques(cls, v: list[str]) -> list[str]:
+        return check_techniques(v)
 
     @field_validator("sources")
     @classmethod
