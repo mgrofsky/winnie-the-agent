@@ -63,7 +63,9 @@ FRAMEWORK_PATTERN = r"^([A-Za-z0-9][A-Za-z0-9 ._-]{0,39})?$"   # empty: no frame
 VALUE_MAX = 200
 MAX_ENTRIES = 1_000            # across all files
 MAX_FILE_BYTES = 1 << 20
-MAX_MATCHES = 20               # matches kept per record
+MAX_MATCHES = 20               # shipped matches kept per record
+MAX_OPERATOR_MATCHES = 10      # operator matches kept per record, after the shipped ones
+MAX_RECORD_MATCHES = MAX_MATCHES + MAX_OPERATOR_MATCHES
 
 TOOL_PATTERN = r"^([A-Za-z0-9][A-Za-z0-9 ._/+-]{0,39})?$"  # empty: derive from the label
 TECHNIQUE_RE = re.compile(r"T\d{4}(\.\d{3})?")
@@ -293,11 +295,16 @@ class IndicatorSet:
                 n = 1
             if n:
                 counts[ind.id] = n
-        out = [IndicatorMatch(id=i.id, framework=i.framework, tool=i.tool, klass=i.cls,
-                              label=i.label, confidence=i.confidence, count=counts[i.id])
-               for i in self.entries if counts[i.id]]
-        out.sort(key=lambda m: (-CONFIDENCE_RANK[m.confidence], -m.count, m.id))
-        return out[:MAX_MATCHES]
+        # Shipped matches are kept and cut as they are with no operator file; operator
+        # matches follow in their own allowance, so they never push a shipped match off.
+        kept = []
+        for origin, cap in (("shipped", MAX_MATCHES), ("operator", MAX_OPERATOR_MATCHES)):
+            out = [IndicatorMatch(id=i.id, framework=i.framework, tool=i.tool, klass=i.cls,
+                                  label=i.label, confidence=i.confidence, count=counts[i.id])
+                   for i in self.entries if counts[i.id] and i.origin == origin]
+            out.sort(key=lambda m: (-CONFIDENCE_RANK[m.confidence], -m.count, m.id))
+            kept += out[:cap]
+        return kept
 
     def provenance(self, ind_id: str) -> Optional[dict]:
         """Where an entry's fact comes from, for display; None when the id is not loaded."""

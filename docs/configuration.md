@@ -175,6 +175,9 @@ How the two sets combine:
   indicators as to shipped ones.
 - A match is stored on the record at triage, so an indicator labels the records written
   after it is added; existing records keep their matches.
+- A record keeps up to 20 shipped matches, chosen and ordered as with no operator file,
+  then up to 10 operator matches, strongest first. An operator entry never takes the place
+  of a shipped match.
 
 ## Operator lines in environment files
 

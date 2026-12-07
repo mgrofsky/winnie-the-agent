@@ -8,13 +8,14 @@ from __future__ import annotations
 import datetime
 import logging
 import os
+from collections import Counter
 from configparser import ConfigParser
 
 import pytest
 from agent_fakes import T0, trap_event, write_log
 
 from agents import indicators, statefile
-from agents.triage import load_records, run_triage
+from agents.triage import TriageRecord, load_records, run_triage
 
 ENTRY = """
 [[indicators]]
@@ -250,6 +251,50 @@ def test_the_pipeline_writes_an_operator_match_on_new_records_only(tmp_path):
     # The match carries no mark of where the entry came from.
     assert "origin" not in new.indicator_matches[0].model_dump(by_alias=True)
     assert old_path.read_bytes() == before
+
+
+def _broad(rid: str, confidence: str, origin: str = "shipped") -> indicators.Indicator:
+    ind = indicators.Indicator.model_validate({
+        "id": rid, "type": "user_agent", "match": "contains", "value": "labscan",
+        "tool": "LabScan", "label": f"Lab scanner {rid}", "confidence": confidence,
+        "sources": ["https://example.com/labscan"], "reported": "2026-01-15"})
+    ind._origin = origin
+    return ind
+
+
+def _old_cut(found: indicators.IndicatorSet, clients) -> list:
+    """The matches as one sorted list cut at ``MAX_MATCHES``: the stored list with no
+    operator file."""
+    out = [indicators.IndicatorMatch(id=i.id, framework=i.framework, tool=i.tool,
+                                     klass=i.cls, label=i.label, confidence=i.confidence,
+                                     count=clients["labscan/1.0"])
+           for i in found.entries]
+    out.sort(key=lambda m: (-indicators.CONFIDENCE_RANK[m.confidence], -m.count, m.id))
+    return [m.model_dump(mode="json", by_alias=True) for m in out[:indicators.MAX_MATCHES]]
+
+
+def test_operator_matches_never_push_a_shipped_match_off_a_record():
+    clients = Counter({"labscan/1.0": 3})
+    shipped = [_broad(f"lab-{i:02d}", ("low", "medium")[i % 2]) for i in range(25)]
+    operator = [_broad(f"op-{i:02d}", "high", "operator") for i in range(21)]
+    alone = indicators.IndicatorSet(shipped).match(clients, [])
+    both = indicators.IndicatorSet(shipped + operator).match(clients, [])
+    dumped = [m.model_dump(mode="json", by_alias=True) for m in both]
+    assert dumped[:indicators.MAX_MATCHES] == [m.model_dump(mode="json", by_alias=True)
+                                               for m in alone]
+    assert [m.id for m in both[indicators.MAX_MATCHES:]] == \
+        [f"op-{i:02d}" for i in range(indicators.MAX_OPERATOR_MATCHES)]
+    assert len(both) == indicators.MAX_RECORD_MATCHES == 30
+    # A record holds the full list.
+    assert TriageRecord.model_fields["indicator_matches"].metadata[0].max_length == 30
+
+
+def test_with_no_operator_file_the_stored_matches_are_as_before():
+    clients = Counter({"labscan/1.0": 2})
+    shipped = indicators.IndicatorSet(
+        [_broad(f"lab-{i:02d}", ("low", "medium", "high")[i % 3]) for i in range(27)])
+    got = [m.model_dump(mode="json", by_alias=True) for m in shipped.match(clients, [])]
+    assert got == _old_cut(shipped, clients)
 
 
 def test_with_no_file_every_answer_is_as_before(tmp_path):

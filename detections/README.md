@@ -171,6 +171,9 @@ shipped files stay as they are.
   switches them on and off as it does a shipped entry, marked "operator".
 - A match labels the records written from the next triage run on. It never changes a
   judgement, a blocklist reason or an export.
+- A record keeps its strongest 20 shipped matches as it does with no operator file, then
+  up to 10 operator matches of its own, strongest first, so an operator entry never takes
+  the place of a shipped match.
 
 The limits and the order are in
 [configuration.md](../docs/configuration.md#operator-indicators); the Settings part in
