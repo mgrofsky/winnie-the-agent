@@ -31,7 +31,9 @@ id = "{id}"
 type = "user_agent"
 match = "prefix"
 value = "{value}"
-tool = "LabScan"
+tool = "{tool}"
+framework = "{framework}"
+techniques = {techniques}
 class = "{cls}"
 label = "Our lab scanner"
 confidence = "{confidence}"
@@ -40,8 +42,10 @@ reported = "2026-01-15"
 """
 
 
-def entry(rid="op-lab", value="LabScan/", cls="tool", confidence="medium") -> str:
-    return ENTRY.format(id=rid, value=value, cls=cls, confidence=confidence)
+def entry(rid="op-lab", value="LabScan/", cls="tool", confidence="medium", tool="LabScan",
+          framework="", techniques='["T1046"]') -> str:
+    return ENTRY.format(id=rid, value=value, cls=cls, confidence=confidence, tool=tool,
+                        framework=framework, techniques=techniques)
 
 
 @pytest.fixture
@@ -200,13 +204,18 @@ def test_an_added_entry_waits_for_the_confirmation(tree):
     assert save(api, text)[0] == 200
 
 
-@pytest.mark.parametrize("change", [
-    {"value": "OtherScan/"}, {"cls": "research"}, {"confidence": "high"}])
-def test_a_change_of_what_an_entry_matches_waits_for_the_confirmation(tree, change):
+@pytest.mark.parametrize("before,change", [
+    ({}, {"value": "OtherScan/"}), ({}, {"cls": "research"}), ({}, {"confidence": "high"}),
+    ({}, {"tool": "OtherScan"}), ({}, {"tool": ""}), ({"tool": ""}, {"tool": "LabScan"}),
+    ({}, {"framework": "Example Framework"}),
+    ({"framework": "Example Framework"}, {"framework": ""}),
+    ({}, {"techniques": '["T1595"]'}), ({}, {"techniques": "[]"})])
+def test_a_change_of_what_an_entry_matches_waits_for_the_confirmation(tree, before, change):
     api = make_api(tree)
-    save(api, entry())
-    status, body = save(api, entry(**change), confirm=False)
+    assert save(api, entry(**before))[0] == 200
+    status, body = save(api, entry(**{**before, **change}), confirm=False)
     assert status == 409 and body["changed"] == ["op-lab"] and body["added"] == []
+    assert "chain and client-mix rules" in body["error"]
 
 
 def test_a_comment_label_or_removal_change_needs_no_confirmation(tree):

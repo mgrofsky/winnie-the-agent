@@ -119,11 +119,13 @@ The Indicators part holds the operator's own indicators, beside the shipped ones
   problems, and Save replaces it. A file that cannot be read (a link, not a regular file, a
   read error) is named, and Save is refused until it is fixed by hand.
 - **Confirmation.** A save that adds an entry, or changes an entry's `type`, `match`,
-  `value`, `protocol`, `class` or `confidence`, asks first. It lists the ids added, changed
-  and removed and says: new records are labelled by these from the next triage run; a
-  `research` class indicator can label a quiet source "Research scanner" in the actor
-  assessment; a playbook that uses `indicator_confidence_at_least` can be triggered by
-  them. A comment, label or removal needs no confirmation.
+  `value`, `protocol`, `class`, `confidence`, `framework`, `tool` or `techniques` (also to
+  or from empty), asks first. It lists the ids added, changed and removed and says: new
+  records are labelled by these from the next triage run; a `research` class indicator can
+  label a quiet source "Research scanner" in the actor assessment; a playbook that uses
+  `indicator_confidence_at_least` can be triggered by them; an entry's framework or tool
+  name joins it to the family of that name in the chain and client-mix rules. A comment,
+  label or removal needs no confirmation.
 - **When it takes effect.** At the next pipeline run, for the records it writes; existing
   records keep their matches. The console's own provenance, Rules screen and counts follow
   the file at once.

@@ -6673,7 +6673,8 @@
   const INDICATOR_CONFIRM_TEXT = "New records are labelled by these indicators from the next triage run; " +
     "existing records keep their matches. A research class indicator can label a quiet source " +
     "\"Research scanner\" in the actor assessment. A playbook that uses indicator_confidence_at_least " +
-    "can be triggered by them.";
+    "can be triggered by them. An entry's framework or tool name joins it to the family of that name in " +
+    "the chain and client-mix rules.";
   const INDICATOR_EFFECT = "A change takes effect at the next pipeline run, for the records it writes; " +
     "existing records keep their matches.";
   const INDICATOR_FILE_NOTE = {
