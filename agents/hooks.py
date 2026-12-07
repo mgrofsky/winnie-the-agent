@@ -451,7 +451,11 @@ def set_source_state(view: Optional[SourceStateView], seed: Optional[str] = None
 
 
 def source_entry(ip: str):
-    return _source_view.get(ip) if _source_view is not None else None
+    """The per-source entry for ``ip``; None for a known source, so a mode set before it
+    was named (tarpit, shallow, deepen) no longer shapes its replies."""
+    if _source_view is None or known_source(ip) is not None:
+        return None
+    return _source_view.get(ip)
 
 
 def source_mode(key: str) -> str:

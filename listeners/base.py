@@ -433,8 +433,11 @@ class ListenerContext:
         return s
 
     def source(self, ip: str) -> Optional[SourceEntry]:
-        """The live (unexpired) per-source entry for ``ip``, or None."""
+        """The live (unexpired) per-source entry for ``ip``, or None. None for a known
+        source: a mode set before it was named (tarpit, shallow, deepen) no longer applies."""
         try:
+            if self.is_known(ip):
+                return None
             return self.source_state.get(ip)
         except Exception:  # noqa: BLE001 - a bad address or state file means "no entry"
             return None

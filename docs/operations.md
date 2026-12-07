@@ -266,6 +266,15 @@ Records written before the entry was added are left out from then on as well. A 
 section stops the agent commands with an error that names the entry; fix it and run
 `python -m agents known` again.
 
+### After adding an entry
+
+- A block placed on the source before the entry stays in place. Lift it with
+  `python -m agents unblock <address-or-network>`.
+- Approvals queued for the source before the entry are refused when decided. Close them
+  with `python -m agents reject --all --source <address> --by <name>`.
+- A tarpit, shallow or deepen mode set for the source earlier no longer applies.
+- The tracked export leaves the source's entries out.
+
 ### In the console
 
 Records, the overview, Activity and the Map hide known sources by default and leave them

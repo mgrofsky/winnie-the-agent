@@ -983,7 +983,8 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
                 except ValueError:
                     blocklist_file = None
                 results["tracked_export"] = tracked.run_export(
-                    exp, tracked_target(reports, blocklist_file), state, dry_run=args.dry_run)
+                    exp, tracked_target(reports, blocklist_file), state, dry_run=args.dry_run,
+                    known=known)
         except tracked.ConfigError as exc:
             results["tracked_export"] = {"error": f"[{tracked.SECTION}]: {exc}"}
             log.error("%s", results["tracked_export"]["error"])
