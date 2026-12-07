@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import configparser
+import errno
 import json
 import os
 import stat
@@ -80,16 +81,45 @@ def test_a_link_or_an_oversized_file_is_refused(tmp_path):
     state = tmp_path / "state"
     state.mkdir()
     knownsources.console_path(state).symlink_to(other)
-    with pytest.raises(knownsources.ConfigError):
+    with pytest.raises(knownsources.ConfigError) as exc:
         knownsources.union(_config(), state)
+    assert not isinstance(exc.value, knownsources.ReadError)       # refused, not passing
     with pytest.raises(knownsources.ConfigError):
         knownsources.write_console(state, (_entry(),))
     assert other.read_text().count("scanner") == 1
     knownsources.console_path(state).unlink()
+    knownsources.console_path(state).mkdir()
+    with pytest.raises(knownsources.ConfigError) as exc:
+        knownsources.union(_config(), state)
+    assert not isinstance(exc.value, knownsources.ReadError)
+    knownsources.console_path(state).rmdir()
     knownsources.console_path(state).write_text(" " * (knownsources.MAX_FILE_BYTES + 1))
     with pytest.raises(knownsources.ConfigError) as exc:
         knownsources.union(_config(), state)
-    assert "larger" in str(exc.value)
+    assert "larger" in str(exc.value) and not isinstance(exc.value, knownsources.ReadError)
+
+
+def _read_fails(monkeypatch, errno_value=errno.EMFILE):
+    """Make each read of a known sources file fail as a passing error does."""
+    def broken(path, cap):
+        raise OSError(errno_value, os.strerror(errno_value))
+
+    monkeypatch.setattr(knownsources, "read_regular", broken)
+
+
+@pytest.mark.parametrize("code", [errno.EMFILE, errno.EIO, errno.EACCES])
+def test_a_file_that_cannot_be_read_is_a_read_error_with_the_same_message(tmp_path,
+                                                                           monkeypatch, code):
+    state = tmp_path / "state"
+    knownsources.write_console(state, (_entry(),))
+    _read_fails(monkeypatch, code)
+    with pytest.raises(knownsources.ReadError) as exc:
+        knownsources.union(_config(), state)
+    kind = "PermissionError" if code == errno.EACCES else "OSError"
+    assert str(exc.value) == f"{knownsources.CONSOLE_FILE} in the state folder cannot be " \
+                             f"read ({kind})"
+    assert isinstance(exc.value, knownsources.ConfigError)        # callers that refuse
+    assert isinstance(exc.value, ValueError)                      # still refuse
 
 
 def test_with_no_file_every_reader_is_as_before(tmp_path):
@@ -215,6 +245,100 @@ def test_a_trap_starts_quietly_when_nothing_was_ever_published(tmp_path, caplog)
         assert [r for r in caplog.records if r.levelno >= 30] == []
     finally:
         hooks.reset()
+
+
+def test_the_traps_keep_their_entries_through_a_read_error_and_read_again(tmp_path,
+                                                                          monkeypatch, caplog):
+    cp, published = _overlay_config(tmp_path, "[known_sources]\nlab = 192.0.2.0/28\n")
+    state = tmp_path / "state"
+    knownsources.write_console(state, (_entry(),))
+    knownsources.publish_console(cp, state)
+    known = knownsources.for_traps(cp)
+    assert known.holds(KNOWN_IP) and known.error is None
+    # The next run publishes a second entry; the trap's read of it fails this time.
+    knownsources.write_console(state, (_entry(), _entry("monitor", "203.0.113.9")))
+    knownsources.publish_console(cp, state)
+    caplog.clear()
+    with monkeypatch.context() as m:
+        _read_fails(m)
+        assert known.refresh() is False
+        assert known.refresh() is False
+        assert known.holds(KNOWN_IP) and known.holds("192.0.2.3")
+        assert not known.holds("203.0.113.9") and known.error
+    errors = [r for r in caplog.records if r.levelname == "ERROR"]
+    assert len(errors) == 1 and "198.51.100" not in errors[0].getMessage()
+    assert "last read stay in force" in errors[0].getMessage()
+    # The file has not changed since, and the next check still reads it.
+    assert known.refresh() is True
+    assert known.holds("203.0.113.9") and known.holds(KNOWN_IP) and known.error is None
+
+
+def test_the_console_view_reads_again_after_a_read_error_even_on_its_first_read(
+        tmp_path, monkeypatch):
+    state = tmp_path / "state"
+    knownsources.write_console(state, (_entry(),))
+    base = knownsources.from_entries([("lab", "192.0.2.0/28")])
+    with monkeypatch.context() as m:
+        _read_fails(m, errno.EIO)
+        view = knownsources.console_view(base, state)
+        assert view.names() == ["lab"] and view.error and view.generation == 0
+        assert view.refresh() is False
+    assert view.refresh() is True
+    assert view.names() == ["lab", "scanner"] and view.error is None
+    # Refused content keeps today's behaviour: config.ini's entries alone, read once.
+    knownsources.console_path(state).write_text("not toml = = =\n")
+    assert view.refresh() is True and view.names() == ["lab"] and view.error
+    with monkeypatch.context() as m:
+        calls = []
+        real = knownsources.read_regular
+        m.setattr(knownsources, "read_regular",
+                  lambda path, cap: (calls.append(path), real(path, cap))[1])
+        assert view.refresh() is False and calls == []          # unchanged: not read again
+
+
+def test_a_read_error_stops_a_run_without_withdrawing(tmp_path, monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv(runtime.OVERLAY_ENV, raising=False)
+    args = _cli(tmp_path)
+    state = tmp_path / "reports" / "state"
+    published = tmp_path / "overlay" / knownsources.PUBLISHED_FILE
+    knownsources.write_console(state, (_entry(),))
+    cli.run(["digest", *args])
+    before = published.read_bytes()
+    with monkeypatch.context() as m:
+        _read_fails(m)
+        out = cli.run(["digest", *args])
+    assert "cannot be read" in out["digest"]["error"]               # the run still refuses
+    assert "known_sources_published" not in out
+    assert published.read_bytes() == before
+    assert json.loads(published.read_text())["entries"][0]["name"] == "scanner"
+
+
+@pytest.mark.parametrize("argv", [["rules", "status"], ["rules"], ["actors", "--json"],
+                                  ["actors", "--source", "198.51.100.40"],
+                                  ["ship", "--dry-run"], ["tune", "--history"],
+                                  ["digest", "--dry-run"]])
+def test_a_command_that_only_reads_publishes_nothing(tmp_path, monkeypatch, argv):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv(runtime.OVERLAY_ENV, raising=False)
+    knownsources.write_console(tmp_path / "reports" / "state", (_entry(),))
+    out = cli.run([*argv, *_cli(tmp_path)])
+    assert "known_sources_published" not in out
+    assert not (tmp_path / "overlay" / knownsources.PUBLISHED_FILE).exists()
+    # The same with a refused console file: nothing is withdrawn either.
+    knownsources.console_path(tmp_path / "reports" / "state").write_text("not toml = = =\n")
+    out = cli.run([*argv, *_cli(tmp_path)])
+    assert "known_sources_published" not in out
+    assert not (tmp_path / "overlay" / knownsources.PUBLISHED_FILE).exists()
+
+
+@pytest.mark.parametrize("argv", [["rules", "match"], ["actors"], ["ship"], ["tune"]])
+def test_a_stage_that_writes_still_publishes(tmp_path, monkeypatch, argv):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv(runtime.OVERLAY_ENV, raising=False)
+    knownsources.write_console(tmp_path / "reports" / "state", (_entry(),))
+    out = cli.run([*argv, *_cli(tmp_path), "--no-llm"])
+    assert out["known_sources_published"] == {"status": "written", "entries": 1}
 
 
 def test_the_ssh_trap_checks_on_its_account_reload(tmp_path):
@@ -382,6 +506,9 @@ def test_the_console_saves_over_a_malformed_file(tmp_path, monkeypatch):
     cli.run(["ui", *args, "--actions"])
     status, body = seen["api"].post("/api/settings/known/save", {
         "name": "scanner", "networks": KNOWN_IP, "confirmed": True})
+    assert status == 409 and body["replaces_file"] is True
+    status, body = seen["api"].post("/api/settings/known/save", {
+        "name": "scanner", "networks": KNOWN_IP, "confirmed": True, "replace_file": True})
     assert status == 200, body
     assert knownsources.union(_config(), state).names() == ["scanner"]
     assert seen["api"].get("/api/settings", {})[1]["known_sources"]["problem"] is None

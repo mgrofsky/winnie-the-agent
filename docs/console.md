@@ -69,24 +69,37 @@ there. Entries added here are stored in `known_sources.toml` in the state folder
   confirmation lists the addresses and ranges as the server read them and names the widest
   of each family. Removing an entry asks too.
 - **A name in both lists.** A console entry whose name `config.ini` also uses is marked and
-  not in force; Remove takes it out and leaves the `config.ini` entry as it is.
+  not in force; Remove takes it out and leaves the `config.ini` entry as it is. The part
+  reads `[known_sources]` from `config.ini` each time it is shown and at each change, so a
+  name added there after the console started is marked at once. The console's own views and
+  decisions use the section as it read it at start until it is restarted.
 - **When it takes effect.** The part says it: at once for the console's decisions and
   views, within a minute for the match loop, at the next scheduled run for the pipeline,
   and after that run for the traps. Without a configured overlay the traps honor the
   `config.ini` entries only, and the part says so.
-- **A refused file.** A file the console cannot use is named with its reason, and the
-  `config.ini` entries stay in force. Saving an entry replaces a malformed file; a name in
-  both lists is cleared by removing the marked console entry.
+- **A refused file.** A file whose content the console cannot use is named with its
+  reason, and the `config.ini` entries stay in force. Saving an entry replaces a malformed
+  file after its own confirmation: "The existing file could not be parsed. Saving replaces
+  it; entries it held are not kept." A name in both lists is cleared by removing the marked
+  console entry.
+- **A file that could not be read.** A read that fails and passes (too many open files, an
+  I/O error, a permission change) is named as such. The entries last read stay listed and in
+  force, and every save and remove is refused, with nothing written, until the file reads
+  again.
 
 `POST /api/settings/known/save` adds an entry (`mode` `add`) or replaces one (`replace`),
-with the fields `name`, `networks` (text), `mode` and `confirmed`; a change that adds
-addresses without `confirmed: true` is answered 409 with `needs_confirmation`, `networks`
-(the first 20 as parsed), `more` and `widest`.
+with the fields `name`, `networks` (text), `mode`, `confirmed` and `replace_file`; a change
+that adds addresses without `confirmed: true` is answered 409 with `needs_confirmation`,
+`networks` (the first 20 as parsed), `more` and `widest`. Over a file whose content is
+refused, a save without `replace_file: true` is answered the same way with
+`replaces_file: true`. While the file cannot be read, a save or remove is answered 503 and
+nothing changes.
 `POST /api/settings/known/remove` takes `name`. Both need actions on, as every console
 write does, and write an audit record to `reports/response/` (`*-known-*.json`: who, when,
-the action, the entry name, and the addresses and ranges before and after) before the file.
-A write that fails after its record leaves a second record for the change, marked
-`"result": "failed"`.
+the action, the entry name, the addresses and ranges before and after, and a `change` id),
+synced to disk before the file is changed. A write that fails after its record leaves a
+second record with the same `change` id, marked `"result": "failed"`. A save that replaced a
+refused file records `replaced_unreadable_file`.
 
 ### Configuration
 

@@ -19,7 +19,8 @@ The console's Settings screen keeps its own entries in ``<state dir>/known_sourc
 (``CONSOLE_FILE``), with the same names, syntax and counts and a narrower widest range
 (/16 for IPv4, /48 for IPv6). ``union`` gives both lists together, and every stage reads
 the entries through it. A malformed file is a configuration error, as a malformed section
-is. A name used in ``config.ini`` is not used again in the file.
+is. A file that is there but cannot be read this time is a ``ReadError``: no reader takes it
+as empty. A name used in ``config.ini`` is not used again in the file.
 
 The traps cannot see the state folder: each pipeline run publishes the console entries
 (only those) beside the overlay as ``known_sources.json`` (``PUBLISHED_FILE``), and the
@@ -28,7 +29,9 @@ traps read it through ``LiveKnown``, which re-reads a file when it changes.
 
 from __future__ import annotations
 
+import configparser
 import contextlib
+import errno
 import fcntl
 import ipaddress
 import json
@@ -44,7 +47,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable, Optional, Union
 
-from agents.localfile import read_regular
+from agents.localfile import NotRegularFile, read_regular
 
 log = logging.getLogger("agents.knownsources")
 
@@ -63,6 +66,7 @@ MAX_FILE_BYTES = 2 * 1024 * 1024
 _NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 _CACHE_MAX = 4096                # addresses remembered by ``entry_for``
 _MISS = object()
+_NOT_A_FILE = ("is a link", "is not a regular file")   # what ``target_refused`` says
 
 Network = Union[ipaddress.IPv4Network, ipaddress.IPv6Network]
 Entries = tuple  # ((name, (network, ...)), ...)
@@ -71,6 +75,13 @@ Entries = tuple  # ((name, (network, ...)), ...)
 class ConfigError(ValueError):
     """``[known_sources]`` or the console file is malformed. Messages never include
     configured values."""
+
+
+class ReadError(ConfigError):
+    """A known sources file is there but could not be read this time (too many open files,
+    an I/O error, a permission change): not a statement about its content. A reader keeps
+    the entries it last read and tries again; a writer changes nothing. A link or anything
+    but a regular file in the file's place is refused content, not a read error."""
 
 
 def valid_name(name: object) -> bool:
@@ -338,6 +349,25 @@ def config_summary(config) -> dict:
     return {"entries": known.summary()[:MAX_ENTRIES], "error": error}
 
 
+def config_reader(path) -> Callable[[], Optional[KnownSources]]:
+    """A function that reads ``[known_sources]`` from the config file at ``path`` as it is
+    now, for the console's Settings screen, which shows a name added there after the console
+    started as a clash. It answers None when the file cannot be read or parsed or the
+    section is malformed; the caller then keeps the copy it read at start."""
+    target = Path(path)
+
+    def read() -> Optional[KnownSources]:
+        cp = configparser.ConfigParser()
+        try:
+            with open(target, encoding="utf-8") as handle:
+                cp.read_file(handle, source=str(target))
+            return from_config(cp)
+        except (OSError, UnicodeDecodeError, configparser.Error, ConfigError):
+            return None
+
+    return read
+
+
 # ---- the console file ------------------------------------------------------------------------
 
 def console_path(state_dir) -> Path:
@@ -370,13 +400,18 @@ def parse_console(raw: bytes) -> Entries:
 
 def _read_file(path: Path, what: str, parse: Callable[[bytes], Entries]) -> Entries:
     """The entries of ``path`` (a regular file, never through a link); none when there is
-    no file. Raises ConfigError naming ``what``, never a value."""
+    no file. Raises ConfigError naming ``what``, never a value: ReadError when the file
+    could not be read, ConfigError when what is there is refused."""
     try:
         raw = read_regular(path, MAX_FILE_BYTES)
     except FileNotFoundError:
         return ()
     except OSError as exc:
-        raise ConfigError(f"{what} cannot be read ({type(exc).__name__})") from None
+        message = f"{what} cannot be read ({type(exc).__name__})"
+        if isinstance(exc, NotRegularFile) or exc.errno == errno.ELOOP \
+                or target_refused(path) in _NOT_A_FILE:
+            raise ConfigError(message) from None       # a link or not a regular file
+        raise ReadError(message) from None
     try:
         return parse(raw)
     except ConfigError as exc:
@@ -410,15 +445,36 @@ def target_refused(path: Path) -> Optional[str]:
     except OSError as exc:
         return f"cannot be checked ({type(exc).__name__})"
     if stat.S_ISLNK(st.st_mode):
-        return "is a link"
+        return _NOT_A_FILE[0]
     if not stat.S_ISREG(st.st_mode):
-        return "is not a regular file"
+        return _NOT_A_FILE[1]
     return None
 
 
 def _write_atomic(path: Path, body: str) -> None:
+    """Replace the console file or the published file with ``body``
+    (``_replace_synced``)."""
+    _replace_synced(path, body)
+
+
+def write_record(path: Path, payload: dict) -> None:
+    """Write one audit record as JSON, as the console file is written: owner-only, synced,
+    then renamed into place, and the folder synced, so the record is on disk before the
+    change it describes. Raises OSError."""
+    _replace_synced(Path(path), json.dumps(payload, indent=2))
+
+
+def _sync_folder(folder: Path) -> None:
+    fd = os.open(str(folder), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _replace_synced(path: Path, body: str) -> None:
     """Replace ``path`` atomically (owner-only, 0600): a temporary file in its folder,
-    flushed and synced, then renamed over it."""
+    flushed and synced, renamed over it, then the folder synced so the rename lasts."""
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
@@ -432,6 +488,7 @@ def _write_atomic(path: Path, body: str) -> None:
         with contextlib.suppress(OSError):
             os.unlink(tmp)
         raise
+    _sync_folder(path.parent)
 
 
 def console_body(state_dir, entries: Entries) -> str:
@@ -613,8 +670,9 @@ def publish_console(config, state_dir, base_dir=None, override=None) -> Optional
 
 
 def withdraw_console(config, state_dir, base_dir=None, override=None) -> Optional[dict]:
-    """For a run that refuses because the union cannot be built (a console file that cannot
-    be read, or a console entry with a name ``config.ini`` uses): publish an empty list, so
+    """For a run that refuses because the union cannot be built (a console file whose
+    content is refused, or a console entry with a name ``config.ini`` uses; never a file
+    that could not be read this time, ``ReadError``): publish an empty list, so
     the traps stop honoring entries the operator may have meant to remove. None when there
     is nothing to withdraw: no overlay configured, or neither a console file nor a
     published file."""
@@ -649,8 +707,10 @@ class LiveKnown:
     the file changes (its mtime, size, inode or type). The console reads its own file this
     way and the traps the published file. A missing file holds no entries. A file that is
     refused or malformed leaves ``config.ini``'s entries alone in force, with ``error``
-    set and logged once per change, without values. Looks up as ``KnownSources`` does and
-    is safe to share between threads."""
+    set and logged once per change, without values. A file that cannot be read this time
+    (``ReadError``) leaves the entries in force as they were, logs one error, and is read
+    again at the next check. Looks up as ``KnownSources`` does and is safe to share
+    between threads."""
 
     live = True
 
@@ -676,14 +736,24 @@ class LiveKnown:
             sig = _signature(self.path)
             if sig == self._sig:
                 return False
-            self._sig = sig
             error = None
             entries: Entries = ()
             try:
                 entries = self.reader(self.path)     # a missing file holds none
                 combine(self.base, entries)
+            except ReadError as exc:
+                # Nothing is known about the content: the entries in force stay, and the
+                # signature stays unset, so the next check reads the file again.
+                self._sig = _MISS
+                error = str(exc)[:300]
+                if error != self.error:
+                    log.error("known sources: %s; the entries last read stay in force",
+                              error)
+                self.error = error
+                return False
             except ConfigError as exc:
                 error, entries = str(exc)[:300], ()
+            self._sig = sig
             if error != self.error:
                 if error:
                     log.error("known sources: %s; only [%s] in config.ini is in force",

@@ -285,11 +285,30 @@ Entries from `config.ini` are listed and changed only there.
 
 The published file (`known_sources.json` beside the overlay) is owner-only, so the traps and
 the pipeline run as the same user, as they do under the compose files. When the known
-sources cannot be read together (the console file cannot be read, or a console entry has a
-name `config.ini` also uses), each pipeline run refuses to run and first publishes an empty
-list, so the traps stop honoring the console entries until the problem is fixed: save again
-from the console over a malformed file, or remove the entry marked "name also in
+sources cannot be put together (the console file's content is refused, or a console entry
+has a name `config.ini` also uses), each pipeline run refuses to run and first publishes an
+empty list, so the traps stop honoring the console entries until the problem is fixed: save
+again from the console over a malformed file, or remove the entry marked "name also in
 config.ini". The `config.ini` entries stay in force.
+
+A console file that is there but cannot be read this time (too many open files, an I/O
+error, a permission change) is not a refused file. A pipeline run refuses to run and leaves
+the published file as it is; the traps and the console keep the entries they last read and
+read the file again at their next check; the console refuses every change until the file
+reads again. Each of them logs one error, without values.
+
+Commands that only read publish nothing: a `--dry-run`, `rules status`, `actors --source` or
+`actors --json`, and `tune --history`. The pipeline stages (`run-all`, `triage`, `respond`,
+`digest`, `tune`, `detect`, `ship`, `stix`, `rules match`, `actors`) publish at each run.
+
+### A process with its own state folder
+
+Console entries reach the processes that share the console's state folder (the agents run
+and the console) and, through the published file, the traps. A process started with its own
+`--state-dir` and its own config file, such as an exporter that runs `python -m agents ship`
+apart from the agents, does not see `known_sources.toml`: it honors `[known_sources]` in
+its own config file only. Put an address it must leave out in `[known_sources]` of that
+config file as well, or run it with the state folder the console uses.
 
 ### After adding an entry
 

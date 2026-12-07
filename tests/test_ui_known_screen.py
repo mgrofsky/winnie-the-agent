@@ -51,6 +51,14 @@ def audit(tree) -> list[dict]:
     return [json.loads(p.read_text()) for p in paths]
 
 
+def shape(record: dict) -> dict:
+    """A record's ``known_source`` without its change id, which is checked here."""
+    out = dict(record)
+    change = out.pop("change")
+    assert isinstance(change, str) and len(change) == 16 and int(change, 16) >= 0
+    return out
+
+
 def save(api, name="scanner", networks="198.51.100.7\n203.0.113.0/24", mode="add",
          confirmed=True, **extra):
     return api.post("/api/settings/known/save", {"name": name, "networks": networks, "mode": mode,
@@ -94,9 +102,9 @@ def test_an_add_writes_the_file_and_an_audit_record_first(tree):
     assert knownsources.read_console(tree.state)[0][0] == "scanner"
     (record,) = audit(tree)
     assert record["timestamp"] == NOW.isoformat(timespec="seconds")
-    assert record["known_source"] == {"action": "add", "name": "scanner", "before": None,
-                                      "after": ["198.51.100.7/32", "203.0.113.0/24"],
-                                      "by": "ui:" + OPERATOR}
+    assert shape(record["known_source"]) == {"action": "add", "name": "scanner", "before": None,
+                                             "after": ["198.51.100.7/32", "203.0.113.0/24"],
+                                             "by": "ui:" + OPERATOR}
     assert settings(api)["entries"][-1]["name"] == "scanner"
     assert save(api)[0] == 409                                  # exists: edit it instead
     assert len(audit(tree)) == 1
@@ -131,7 +139,7 @@ def test_a_removal_is_audited_and_leaves_the_others(tree):
     assert api.post("/api/settings/known/remove", {"name": "scanner"}) == (
         200, {"ok": True, "name": "scanner", "removed": True})
     assert [n for n, _ in knownsources.read_console(tree.state)] == ["monitor"]
-    assert audit(tree)[-1]["known_source"] == {
+    assert shape(audit(tree)[-1]["known_source"]) == {
         "action": "remove", "name": "scanner",
         "before": ["198.51.100.7/32", "203.0.113.0/24"], "after": None, "by": "ui:" + OPERATOR}
     assert api.post("/api/settings/known/remove", {"name": "scanner"})[0] == 404
@@ -163,6 +171,7 @@ def test_config_entries_are_never_changed_here(tree):
     ({"name": "scanner", "networks": "198.51.100.7", "extra": 1}, None),
     ({"name": "scanner", "networks": "198.51.100.7", "mode": "upsert"}, "mode"),
     ({"name": "scanner", "networks": "198.51.100.7", "confirmed": "yes"}, "confirmed"),
+    ({"name": "scanner", "networks": "198.51.100.7", "replace_file": 1}, "replace_file"),
 ])
 def test_each_refusal_writes_nothing(tree, payload, field):
     api = make_api(tree)
@@ -208,11 +217,75 @@ def test_a_refused_file_is_shown_and_a_save_replaces_it(tree):
     assert not api.known_sources.holds("10.1.2.3")
     with pytest.raises(ValueError):
         runtime.respond_settings(ConfigParser(), tree.state)
-    assert save(api, networks="198.51.100.7")[0] == 200
+    assert body["read_failed"] is False
+    # Replacing the file needs its own confirmation and flag, also when the addresses are
+    # confirmed.
+    for confirmed in (False, True):
+        status, answer = save(api, networks="198.51.100.7", confirmed=confirmed)
+        assert status == 409 and answer["needs_confirmation"] is True
+        assert answer["replaces_file"] is True
+        assert knownscreen.REPLACES_FILE in answer["error"]
+        assert answer["networks"] == ["198.51.100.7/32"] and "10.0.0.0" not in answer["error"]
+    assert "10.0.0.0" in console_file(tree).read_text() and audit(tree) == []
+    assert save(api, networks="198.51.100.7", replace_file="yes")[0] == 400
+    assert save(api, networks="198.51.100.7", replace_file=True)[0] == 200
     assert settings(api)["problem"] is None
     (record,) = audit(tree)
     assert record["known_source"]["before"] is None
     assert knownsources.CONSOLE_FILE in record["known_source"]["replaced_unreadable_file"]
+    # A readable file is never answered with the replacement confirmation.
+    status, answer = save(api, name="other", networks="203.0.113.8", confirmed=False)
+    assert status == 409 and "replaces_file" not in answer
+
+
+def _read_fails(monkeypatch, errno_value=24):
+    """Make every read of a known sources file fail as a passing error does (EMFILE)."""
+    def broken(path, cap):
+        raise OSError(errno_value, "Too many open files")
+
+    monkeypatch.setattr(knownsources, "read_regular", broken)
+
+
+def test_a_read_error_refuses_every_change_and_hides_no_entry(tree, monkeypatch):
+    api = make_api(tree)
+    assert save(api, networks="198.51.100.7")[0] == 200
+    assert save(api, name="monitor", networks="203.0.113.9")[0] == 200
+    before = console_file(tree).read_bytes()
+    with monkeypatch.context() as m:
+        _read_fails(m)
+        for status, body in (save(api, name="third", networks="203.0.113.10"),
+                             save(api, name="third", networks="203.0.113.10",
+                                  replace_file=True),
+                             save(api, networks="198.51.100.8", mode="replace"),
+                             api.post("/api/settings/known/remove", {"name": "monitor"})):
+            assert (status, body) == knownscreen.READ_FAILED
+            assert "198.51.100" not in body["error"] and "could not be read" in body["error"]
+        # The list keeps the entries last read, says the file could not be read, and the
+        # console still leaves them out.
+        body = settings(api)
+        assert body["read_failed"] is True and "cannot be read" in body["problem"]
+        assert [e["name"] for e in body["entries"]] == ["lab", "scanner", "monitor"]
+        assert api.known_sources.holds("198.51.100.7")
+    assert console_file(tree).read_bytes() == before and len(audit(tree)) == 2
+    # Read again, the change goes through.
+    assert save(api, name="third", networks="203.0.113.10")[0] == 200
+    assert settings(api)["read_failed"] is False
+
+
+def test_the_audit_record_is_on_disk_before_the_change(tree, monkeypatch):
+    api = make_api(tree)
+    steps = []
+    real_replace, real_sync = os.replace, knownsources._sync_folder
+    monkeypatch.setattr(knownsources.os, "replace",
+                        lambda src, dst: (steps.append(("replace", str(dst))),
+                                          real_replace(src, dst))[1])
+    monkeypatch.setattr(knownsources, "_sync_folder",
+                        lambda folder: (steps.append(("sync", str(folder))), real_sync(folder))[1])
+    assert save(api)[0] == 200
+    (record_path,) = (tree.reports / "response").glob("*-known-*.json")
+    assert steps == [("replace", str(record_path)), ("sync", str(record_path.parent)),
+                     ("replace", str(console_file(tree))), ("sync", str(tree.state))]
+    assert stat.S_IMODE(record_path.stat().st_mode) == 0o600
 
 
 def test_a_link_in_place_of_the_file_or_its_lock_is_refused(tree, tmp_path):
@@ -286,6 +359,43 @@ def test_a_name_config_ini_takes_later_is_a_problem_until_one_is_removed(tree):
     assert later.post("/api/settings/known/remove", {"name": "lab"})[0] == 409
 
 
+def test_a_name_added_to_config_ini_after_start_is_seen_without_a_restart(tree, tmp_path):
+    cfg = tmp_path / "config.ini"
+    cfg.write_text("[known_sources]\n")
+    api = make_api(tree, known=knownsources.NONE,
+                   known_config=knownsources.config_reader(cfg))
+    assert save(api, name="lab", networks="203.0.113.5")[0] == 200
+    assert settings(api)["problem"] is None
+    cfg.write_text("[known_sources]\nlab = 192.0.2.0/28\n")
+    body = settings(api)
+    assert "config.ini" in body["problem"] and body["read_failed"] is False
+    assert body["entries"] == [
+        {"name": "lab", "networks": ["192.0.2.0/28"], "from": "config"},
+        {"name": "lab", "networks": ["203.0.113.5/32"], "from": "console", "clash": True}]
+    # A save checks against config.ini as it is now; Remove clears the clash.
+    assert save(api, name="other", networks="203.0.113.7")[0] == 400
+    assert save(api, name="lab", networks="203.0.113.6", mode="replace")[0] == 409
+    assert api.post("/api/settings/known/remove", {"name": "lab"})[0] == 200
+    assert settings(api)["problem"] is None
+    # The console's own views keep the section as read at start (none here).
+    assert not api.known_sources.holds("192.0.2.3")
+    # A config file that cannot be read or parsed keeps the start copy for this screen.
+    cfg.write_text("not an ini file\n")
+    assert [e["from"] for e in settings(api)["entries"]] == []
+    cfg.unlink()
+    assert settings(api)["entries"] == []
+
+
+def test_the_config_reader_answers_none_when_it_cannot_read(tmp_path):
+    cfg = tmp_path / "config.ini"
+    read = knownsources.config_reader(cfg)
+    assert read() is None                                       # no file
+    cfg.write_text("[known_sources]\nlab = 10.0.0.0/4\n")
+    assert read() is None                                       # a malformed section
+    cfg.write_text("[known_sources]\nlab = 192.0.2.0/28\n")
+    assert read().names() == ["lab"]
+
+
 def test_a_refusal_found_before_writing_leaves_no_audit_record(tree, monkeypatch):
     api = make_api(tree)
     monkeypatch.setattr(knownsources, "console_text", lambda entries: "[known_sources]\n")
@@ -312,11 +422,17 @@ def test_a_write_that_fails_after_the_audit_record_leaves_a_failed_record(tree, 
     first = {"action": "add", "name": "scanner", "before": None,
              "after": ["198.51.100.7/32", "203.0.113.0/24"], "by": "ui:" + OPERATOR}
     failed = {**first, "result": "failed", "reason": "OSError"}
-    assert sorted(records, key=lambda r: "result" in r) == [first, failed]
+    records.sort(key=lambda r: "result" in r)
+    assert [shape(r) for r in records] == [first, failed]
+    # The failed record carries the change id of the record written before the change.
+    assert records[0]["change"] == records[1]["change"]
     status, _ = api.post("/api/settings/known/remove", {"name": "monitor"})
     removes = [a["known_source"] for a in audit(tree)
                if a["known_source"]["action"] == "remove"]
     assert status == 500 and sorted(r.get("result", "") for r in removes) == ["", "failed"]
+    assert len({r["change"] for r in removes}) == 1
+    # Each change has its own id.
+    assert len({a["known_source"]["change"] for a in audit(tree)}) == 3
 
 
 def test_the_confirmation_lists_what_the_server_parsed(tree):

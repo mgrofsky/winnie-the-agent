@@ -29,6 +29,12 @@ seen and what is still unproven. In short:
   impersonates a clinical interface; inbound messages may contain what looks like (or,
   from a misdirected real system, is) patient data. Do not expose it where real HL7
   senders could reach it by mistake.
+- **Known sources and separate processes.** Entries added in the console's Settings screen
+  reach the processes that share the console's state folder, and the traps through the file
+  each agents run publishes beside the overlay. A process with its own state folder and its
+  own config file, such as the AWS example's exporter (`config-ship.ini`), honors
+  `[known_sources]` in its own config file only; list an address it must leave out there too
+  (see [operations.md](operations.md#a-process-with-its-own-state-folder)).
 - **Captured credentials are sensitive data.** The event log, `reports/`, the quarantine
   and the approval queue hold attacker-supplied text and plain-text passwords, some of
   which will be real credentials reused from elsewhere. Restrict access, rotate and
