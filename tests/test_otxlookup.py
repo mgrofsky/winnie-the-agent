@@ -807,7 +807,7 @@ def test_the_cli_command(tmp_path, capsys):
 
 def test_the_cli_lookup_with_the_lookup_on_reaches_the_command(tmp_path, capsys):
     """``otx lookup`` with ``lookup = true`` reads ``[respond]`` for the candidates' folder
-    and runs; a dry test sends nothing and writes no answer file."""
+    and runs; a dry test says what it would ask, sends nothing and writes no answer file."""
     from agents.__main__ import main
 
     ini = tmp_path / "c.ini"
@@ -817,7 +817,7 @@ def test_the_cli_lookup_with_the_lookup_on_reaches_the_command(tmp_path, capsys)
     code = main(["otx", "lookup", "--test", "198.51.100.7", "--dry-run", "--config", str(ini),
                  "--reports-dir", str(tmp_path), "--state-dir", str(state)])
     said = capsys.readouterr()
-    assert code == 0 and "not looked up" in said.out + said.err
+    assert code == 0 and "would ask" in said.out and "nothing sent" in said.out
     assert not otxlookup.answer_path(state, otx.OtxSettings.from_config(None)).exists()
 
 
