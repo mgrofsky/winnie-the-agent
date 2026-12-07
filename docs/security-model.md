@@ -1007,11 +1007,14 @@ is never written.
     applies, read from `config.ini` as it is now, and a confirmation shown before
     `[actor] model` changed is asked again.
   - `[suricata] show_titles` on puts Suricata rule titles in place of rule ids in what is
-    stored from then on and in what is shown and sent: the console, the digest, approval
-    evidence, playbook connector payloads and the tracked export, and the actor stage's
-    evidence rows to the analyst model. The confirmation says so and that a rule set's
-    licence may restrict passing its titles on. Turning it off hides the titles again
-    everywhere a match is shown or sent.
+    stored from then on and in the console, the digest, the triage records in `reports/`,
+    approval evidence and its audit records, and the actor stage's evidence rows, which go
+    to the analyst model while `[actor] model` is on. Notifications, tickets, block calls
+    and the tracked export carry no rule titles. The confirmation says so and that a rule
+    set's licence may restrict passing its titles on. Turning it off hides the titles in
+    the console, new digests, approval evidence and the actor stage's rows; digests,
+    triage records and approval audit records already written keep them, and actor
+    assessment files keep them until the stage runs again.
 - **What a session cannot turn on.** Any connector, feed fetching, reverse DNS or anything
   else that makes a request to another host; anything that needs a credential; anything
   that by itself turns on model calls (`[actor] model`, `[agents]`, `[llm]`, `[listeners]

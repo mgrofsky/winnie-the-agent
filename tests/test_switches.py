@@ -70,11 +70,21 @@ def test_the_two_keys_that_decide_what_goes_out_say_so_plainly():
     a, t = switches.BY_ID["actor.enabled"], switches.BY_ID["suricata.show_titles"]
     assert "analyst model" in a.on_note and "max_calls_per_run" in a.on_note
     assert "reports/actors/" in a.on_note and "no model call" in a.off_note
+    for row in ("OTX pulse", "MalwareBazaar", "docs/actor-assessment.md"):
+        assert row in a.on_note
     assert a.readers == (switches.PIPELINE, switches.CONSOLE_RESTART)
-    for word in ("console", "digest", "approval evidence", "connector payloads",
-                 "tracked export", "analyst model", "licence"):
+    for word in ("console", "digest", "triage records in reports/",
+                 "evidence of queued approvals and their audit records",
+                 "actor stage's evidence rows", "analyst model", "licence"):
         assert word in t.on_note
+    # Notifications, tickets, block calls and the tracked export carry no rule titles.
+    for absent in ("tracked export", "connector", "payload", "notif", "ticket"):
+        assert absent not in t.on_note
     assert "Rule ids replace" in t.off_note
+    for kept in ("reports/daily/", "shows them as written", "approval audit records",
+                 "until the actor stage runs again"):
+        assert kept in t.off_note
+    assert "everywhere" not in t.on_note + t.off_note
     assert t.readers == (switches.PIPELINE, switches.CONSOLE_RESTART, switches.LOOP_RESTART)
 
 
@@ -525,13 +535,23 @@ def test_the_titles_switch_decides_what_a_stored_suricata_match_carries(tmp_path
 
 
 @pytest.mark.parametrize("on", [True, False])
-def test_the_titles_switch_reaches_the_digest(tmp_path, monkeypatch, on):
+def test_the_titles_switch_decides_what_the_written_digest_shows(tmp_path, monkeypatch, on):
+    from test_actor import rec, write
+
+    from agents import sigmamatch
+    from agents.triage import RuleMatchInfo
+
     args, state = _args_with_state(tmp_path, monkeypatch)
     _append(tmp_path, f"[suricata]\nshow_titles = {'false' if on else 'true'}\n")
     _write(state, f"[suricata]\nshow_titles = {'true' if on else 'false'}\n")
-    seen = _capture(monkeypatch, "agents.triage", "digest")
-    cli.run(["digest", *args])
-    assert seen[-1][1]["titles"].hides("suricata") is not on
+    write(tmp_path / "reports", rec("c1", headline="Probe", rule_matches=[RuleMatchInfo(
+        source_id="suricata", format=sigmamatch.SURICATA_FORMAT, kind="event",
+        rule_id="1:2000001", title="ET SCAN Example probe")]))
+    cli.run(["digest", "--day", "2026-11-01", *args])
+    text = (tmp_path / "reports" / "daily" / "2026-11-01.md").read_text()
+    shown = "ET SCAN Example probe" if on else "1:2000001"
+    assert f"Suricata alert 1:2000001, rule source says: {shown}" in text
+    assert ("ET SCAN Example probe" in text) is on
 
 
 @pytest.mark.parametrize("on", [True, False])

@@ -205,9 +205,11 @@ SWITCHES: tuple[Switch, ...] = (
            "per source to reports/actors/.", True, (PIPELINE, CONSOLE_RESTART), _actor,
            on_note="The actor stage runs in each pipeline run (run-all after triage, and the "
                    "actors command) and writes reports/actors/. While [actor] model is on in "
-                   "config.ini it sends evidence rows about sources (indicator, behaviour, "
-                   "feed and rule matches with their titles, network labels) to the analyst "
-                   "model, within [actor] max_calls_per_run.",
+                   "config.ini it sends evidence rows about sources to the analyst model, "
+                   "within [actor] max_calls_per_run: among them indicator, behaviour, feed "
+                   "and rule matches with their titles, OTX pulse and MalwareBazaar rows, "
+                   "network labels and location (docs/actor-assessment.md lists every row "
+                   "and what is never sent).",
            off_note="The actor stage writes no assessment and makes no model call; the "
                     "console shows no assessment after a restart. Files already in "
                     "reports/actors/ stay on disk.",
@@ -216,14 +218,17 @@ SWITCHES: tuple[Switch, ...] = (
            "Store and show Suricata rule titles in place of rule ids, while [suricata] is "
            "on.", True, (PIPELINE, CONSOLE_RESTART, LOOP_RESTART), _suricata_titles,
            on_note="Suricata alerts matched from now on are stored with their rule titles, "
-                   "and the titles are shown and sent wherever a match goes: the console, the "
-                   "digest, approval evidence, playbook connector payloads and the tracked "
-                   "export, and the actor stage's evidence rows, which go to the analyst "
-                   "model while [actor] model is on. Matches stored while this was off keep "
-                   "their rule ids. A rule set's licence may restrict passing its titles on.",
-           off_note="Rule ids replace Suricata rule titles in every match stored from now on "
-                    "and wherever a stored match is shown or sent, including matches stored "
-                    "with titles.",
+                   "and the titles appear in the console, the digest, the triage records in "
+                   "reports/, the evidence of queued approvals and their audit records, and "
+                   "the actor stage's evidence rows, which go to the analyst model while "
+                   "[actor] model is on. Matches stored while this was off keep their rule "
+                   "ids. A rule set's licence may restrict passing its titles on.",
+           off_note="Rule ids replace Suricata rule titles in matches stored from now on, and "
+                    "in the console, new digests, approval evidence and the actor stage's "
+                    "evidence rows. Files written while titles were on keep them: digests in "
+                    "reports/daily/ (the console shows them as written), triage records in "
+                    "reports/ and approval audit records in reports/response/; actor "
+                    "assessment files keep them until the actor stage runs again.",
            empty_is_default=True),
 )
 

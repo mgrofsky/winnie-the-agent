@@ -250,7 +250,8 @@ def test_the_actor_and_titles_switches_say_what_turning_them_on_sends(page, tmp_
         expect(box).to_contain_text("off → on (set here)")
         expect(box).to_contain_text("within [actor] max_calls_per_run")
         expect(box).to_contain_text("asks the analyst model nothing")
-        expect(box).to_contain_text("playbook connector payloads")
+        expect(box).to_contain_text("the evidence of queued approvals")
+        expect(box).not_to_contain_text("tracked export")
         expect(box).to_contain_text("A rule set's licence may restrict passing its titles on.")
         with page.expect_response(lambda r: r.url.endswith(ROUTE)) as answer:
             box.get_by_role("button", name="Save").click()
