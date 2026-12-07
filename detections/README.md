@@ -58,7 +58,9 @@ Nothing here is deployed, sent, or enforced automatically.
 
 `detections/indicators/*.toml` hold indicator entries that triage matches against each
 campaign and SSH session; `[indicators] enabled` and `path` in `config.ini` turn them off or
-point at other files. Each `[[indicators]]` entry has:
+point at other files. A single shipped indicator or behaviour rule is turned on or off
+without editing its file in `rule_choices.toml` or on the console's Rules screen
+([docs/operations.md](../docs/operations.md#rule-choices)). Each `[[indicators]]` entry has:
 
 | Key | Values |
 |---|---|
@@ -71,6 +73,7 @@ point at other files. Each `[[indicators]]` entry has:
 | `framework`, `tool`, `label` | the framework, a short tool or operator name (up to 40 characters), and a longer label |
 | `confidence` | `low`, `medium` or `high` |
 | `sources`, `reported`, `notes` | the https pages that state the fact, the report date, and each source's own qualification |
+| `techniques` | optional: ATT&CK technique ids such as `T1046` or `T1110.001`, each once, at most 10 |
 
 Types, each compared with one kind of value so an entry for one service never matches
 another service's client:
@@ -235,7 +238,8 @@ campaign's source wrote or deleted; `[behaviours] enabled` and `path`
 turn them off or point at other files, and `data_path` names the folder of rule data files
 (default `detections/data`). Each `[[rules]]`
 entry has `id`, `kind`, `label`, `confidence`, `description`, optional `enabled`,
-`sources` and `notes`, and the kind's thresholds:
+`sources`, `notes` and `techniques` (ATT&CK technique ids, each once, at most 10, as on an
+indicator), and the kind's thresholds:
 
 | Kind | Thresholds | Matches when |
 |---|---|---|
@@ -374,8 +378,8 @@ each pinned file into the data folder and `python -m agents wordlists verify` ch
 ([docs/operations.md](../docs/operations.md#rule-wordlists)). At load the file is checked
 against `paths_sha256` and each distinctive digest must name one of its paths. A rule whose
 file is missing, over a cap, malformed or mismatched is inactive: it is logged once per
-process with the file and the reason, `python -m agents behaviours --validate` lists it,
-and every other rule loads.
+process with the file and the reason, `python -m agents behaviours --validate` lists it
+(with the reason and the file's own `enabled`), and every other rule loads.
 
 `artex.toml` ships two rules. `artex-api-wordlist` (`path_set`, medium confidence, `min_paths = 40`,
 `min_distinctive = 5`, `window_seconds = 600`) reads the ARTEX api-recon wordlist,
@@ -412,6 +416,46 @@ judgement and never put a source in `blocklist-candidates.csv`. The shipped entr
 rules, with an example record, are in [docs/web-deception.md](../docs/web-deception.md).
 The console's Records screen filters by framework, technique, behaviour and indicator
 from its Signals row ([docs/operations.md](../docs/operations.md#records)).
+
+## Published sources
+
+The [indicator lists](indicators/) and [behavior rules](behaviours/)
+keep source references, matching conditions and confidence labels alongside the rules.
+
+ARTEX is one example in that library. Its [client indicators](indicators/agentic-frameworks.toml)
+and [request-pattern rules](behaviours/artex.toml) draw on these sources:
+
+- [Microsoft analysis](https://www.microsoft.com/en-us/security/blog/2026/11/25/what-defenders-need-to-know-artex-agentic-ai-framework-threat-actors-abuse/): user-agent strings and observed behavior.
+- [Wiz field observations](https://www.wiz.io/blog/artex-in-the-wild-storm-0940-expands-targeting-of-it-and-software-vendors): client strings, reconnaissance paths and use of discovered routes.
+- [API wordlist source](https://github.com/BaaRai/ARTEX/blob/becc47a58fa8859274a9fcd5cd9e599173f5445b/skills/api-recon/wordlists/api.txt): the paths used by the path-set rule, pinned to the reviewed commit. The file is AGPL-3.0 and is fetched at install with `python -m agents wordlists fetch`; the rule is inactive until then.
+- [Google Threat Intelligence Group and Mandiant report](https://cloud.google.com/blog/topics/threat-intelligence/artex-and-friends-enter-agentic-offensive-frameworks): short-lived web shells with "ephemeral, somewhat-incremental file names" and a tiny test blob written and deleted in about 330 to 400 ms, the shapes of the [file rules](behaviours/files.toml).
+- [Request sequence source](https://github.com/BaaRai/ARTEX/blob/becc47a58fa8859274a9fcd5cd9e599173f5445b/server/target_fingerprint.go): the optional GET/HEAD fingerprint sequence, pinned to the reviewed commit.
+- [Datadog Security Labs report](https://securitylabs.datadoghq.com/articles/artex-agentic-attacks-aws-environments/): user agents the agents chose at run time and placeholder S3 object keys requested before guessing.
+- [Google Threat Intelligence report](https://cloud.google.com/blog/topics/threat-intelligence/artex-and-friends-enter-agentic-offensive-frameworks): the `artex-probe-` file names written during access probing.
+- [Wiz intent ID analysis](https://www.wiz.io/blog/agentic-offensive-frameworks-intent-ids-artex-cairn): `artex-verify` user agents carrying an intent number.
+
+HexStrike and CyberStrikeAI are further examples, in the same
+[indicator file](indicators/agentic-frameworks.toml) and in
+[hexstrike.toml](behaviours/hexstrike.toml):
+
+- [HexStrike server source](https://github.com/0x4m4/hexstrike-ai/blob/d689933ff579d839c676c82b231f8e98326c5f04/hexstrike_server.py): the HTTP framework and browser agent user agents, the generated exploit template's user agent, the reflected XSS test marker and the HEAD directory check sequence, pinned to the reviewed commit.
+- [CyberStrikeAI web shell client source](https://github.com/Sycun/CyberStrikeAI/tree/b089077058c49ebeb0485fe875bbfe5107d70987/internal/handler): the web shell client's user agent and its form-encoded OS probe command, pinned to a commit of a maintained copy of the project.
+
+The [secret-file rule](behaviours/secrets.toml) takes its list of secret files
+from the hunting query for commands that read several kinds of credential and secret files
+in the Microsoft analysis above. The [paired page loads rule](behaviours/pages.toml),
+off by default, follows the [PentAGI browser tool](https://github.com/vxcontrol/pentagi/blob/cffed9485aa1cca70762cd08a57ac62a80406258/backend/pkg/tools/browser.go),
+which fetches each page's content and its screenshot at the same time.
+
+These sources inform the patterns; Winnie defines the matching thresholds and confidence
+labels. Client strings can be changed or copied, and other tools can send the same requests.
+A match does not confirm ARTEX, HexStrike, CyberStrikeAI, an AI agent, or the identity of
+the operator.
+
+The [regular-interval rule](behaviours/interval.toml) names a pace, not a tool:
+many authentication attempts across many user names at a steady short gap from one source
+on one service. [Hydra's `-W` option](https://github.com/vanhauser-thc/thc-hydra/blob/v9.5/hydra.c#L534),
+the wait between connects per task, is one way a password guessing tool produces it.
 
 ## Promoting a draft
 
