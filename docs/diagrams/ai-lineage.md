@@ -127,7 +127,7 @@ tune, detect and the actor assessment.
 |---|---|
 | Blue box (`#1d4ed8` on `#dbeafe`) | Application code: the model clients, the session summary parser, the export stage |
 | Green box (`#15803d` on `#dcfce7`) | Safeguard: a check or change on its row, and the operator's decisions |
-| Amber box (`#b45309` on `#fef3c7`) | Untrusted input or third party: visitors, what they send, the event log as read |
+| Amber box (`#b45309` on `#fef3c7`) | Untrusted input or third party: visitors, what they send, the event log as read, the actor assessment's evidence rows (OTX pulse text) |
 | Purple box (`#6d28d9` on `#ede9fe`) | A model provider |
 | Gray box (`#4b5563` on `#f3f4f6`) | Bundled or stored data: prompts, settings, records, the overlay, drafts, the event log |
 | Red box (`#dc2626` on `#fee2e2`) | A credential |
@@ -194,8 +194,8 @@ lighter strokes on dark fills.
     in which baseline rows never count; an answer that fails keeps the rules answer. It is
     written to `reports/actors/` and shown in the console; nothing acts on it. OTX pulse text
     (pulse names, authors and adversaries) reaches the analyst model only inside the
-    untrusted block, and only when the OTX lookup (`[connector.otx] lookup`, `read` or `true`)
-    and `[actor] model` are both on. See [Actor assessment](../actor-assessment.md).
+    untrusted block, and only when the OTX lookup (`[connector.otx] enabled`, with `lookup`
+    `read` or `true`) and `[actor] model` are both on. See [Actor assessment](../actor-assessment.md).
 
 ## Records of model calls
 

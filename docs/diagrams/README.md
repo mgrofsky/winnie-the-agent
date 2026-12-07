@@ -93,7 +93,7 @@ Each dashed rectangle is a trust zone:
   answers come from third parties and are treated as untrusted data.
 - **Agents container**: the agent steps, from match to ship.
 - **Match loop container**: a separate, optional container with no network. It reads the
-  event log, the quarantine, the rule files and `known_sources.toml`, and writes rule matches,
+  event log, the quarantine, the rule files, Suricata's `eve.json` and `known_sources.toml`, and writes rule matches,
   per-source state and its own state files. It has no path to the approval queue, the connectors or a model.
 - **Agent outputs (local)**: reports (actor assessments among them), state, overlay, detection
   drafts, tracked and sightings copies, InternetDB files, OTX candidates and pulse answers
