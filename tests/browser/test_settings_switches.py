@@ -231,6 +231,38 @@ def test_a_switch_config_ini_holds_shows_why_and_has_no_control(page, tmp_path):
         console.stop()
 
 
+def test_the_actor_and_titles_switches_say_what_turning_them_on_sends(page, tmp_path):
+    ini = tmp_path / "config.ini"
+    ini.write_text("[actor]\nenabled = false\nmodel = false\n[suricata]\nshow_titles = false\n")
+    console = start(tmp_path / "out", switch_config=_reader(ini))
+    try:
+        page.goto(console.sign_in_url)
+        page.get_by_role("navigation", name="Sections").wait_for()
+        open_settings(page, console)
+        actor_row = row(page, "actor.enabled")
+        expect(actor_row).to_contain_text("[actor] enabled")
+        expect(actor_row).to_contain_text("[actor] model is off in config.ini now")
+        expect(row(page, "suricata.show_titles")).to_contain_text("[suricata] show_titles")
+        choice(page, "Actor assessment").select_option("on")
+        choice(page, "Suricata rule titles").select_option("on")
+        part(page).get_by_role("button", name="Save switches").click()
+        box = confirmation(page)
+        expect(box).to_contain_text("off → on (set here)")
+        expect(box).to_contain_text("within [actor] max_calls_per_run")
+        expect(box).to_contain_text("asks the analyst model nothing")
+        expect(box).to_contain_text("playbook connector payloads")
+        expect(box).to_contain_text("A rule set's licence may restrict passing its titles on.")
+        with page.expect_response(lambda r: r.url.endswith(ROUTE)) as answer:
+            box.get_by_role("button", name="Save").click()
+        assert answer.value.status == 200
+        expect(box).to_be_hidden()
+        assert switches.read(console.tree.state).values == {"actor.enabled": True,
+                                                            "suricata.show_titles": True}
+        assert_nothing_injected(page)
+    finally:
+        console.stop()
+
+
 def test_a_read_only_console_offers_no_save(page, tmp_path):
     console = start(tmp_path / "ro", actions=False)
     try:
@@ -260,6 +292,8 @@ def test_at_380_px_nothing_overlaps_or_is_cut_off(page, tmp_path):
         open_settings(page, console)
         choice(page, "STIX indicators in the feed store").select_option("config")
         choice(page, "YARA over event text").select_option("off")
+        choice(page, "Actor assessment").select_option("off")
+        choice(page, "Suricata rule titles").select_option("off")
         part(page).get_by_role("button", name="Save switches").click()
         expect(confirmation(page)).to_be_visible()
         width = page.evaluate("() => document.documentElement.clientWidth")
@@ -269,7 +303,9 @@ def test_at_380_px_nothing_overlaps_or_is_cut_off(page, tmp_path):
         assert len(boxes) >= 40
         assert all(b[0] >= -0.5 and b[2] <= width + 0.5 for b in boxes), (boxes, width)
         for row_sel in ('[data-switch="rules.stix_feed_store"] > *',
-                        '[data-switch="behaviours.enabled"] > *'):
+                        '[data-switch="behaviours.enabled"] > *',
+                        '[data-switch="actor.enabled"] > *',
+                        '[data-switch="suricata.show_titles"] > *'):
             kids = page.evaluate(BOXES, row_sel)
             for i, a in enumerate(kids):
                 for b in kids[i + 1:]:

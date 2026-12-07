@@ -120,6 +120,15 @@ class ConfigError(ValueError):
 
 # ---- settings ------------------------------------------------------------------------------
 
+def flag_value(raw: Optional[str], name: str, default: bool = True) -> bool:
+    """A ``[suricata]`` true-or-false key such as ``show_titles``: absent or empty is
+    ``default``; a word other than ``true false yes no on off 1 0`` raises ConfigError."""
+    value = (raw or "").strip().lower()
+    if value not in ("", "true", "false", "yes", "no", "on", "off", "1", "0"):
+        raise ConfigError(f"[suricata] {name} must be true or false")
+    return default if not value else value in ("true", "yes", "on", "1")
+
+
 @dataclass(frozen=True)
 class SuricataSettings:
     """``[suricata]``. ``sensor_networks``: ``sensor_addresses`` and ``[listeners]
@@ -163,10 +172,7 @@ class SuricataSettings:
             return value
 
         def flag(name: str, default: bool) -> bool:
-            value = (local.get(name, "") or "").strip().lower()
-            if value not in ("", "true", "false", "yes", "no", "on", "off", "1", "0"):
-                raise ConfigError(f"[suricata] {name} must be true or false")
-            return default if not value else value in ("true", "yes", "on", "1")
+            return flag_value(local.get(name, ""), name, default)
 
         raw = (local.get("enabled", "") or "").strip().lower()
         if raw not in ("", "true", "false", "yes", "no", "on", "off", "1", "0"):
