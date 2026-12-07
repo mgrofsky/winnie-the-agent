@@ -230,6 +230,11 @@ def _bucket(n: int) -> str:
     return "100 or more" if n >= 100 else "0"
 
 
+def _count(n: int, word: str, plural: str = "") -> str:
+    """``_bucket`` with its noun: "1 record", "2 to 4 records"."""
+    return f"{_bucket(n)} " + (word if n == 1 else plural or word + "s")
+
+
 def _day(ts: Optional[str]) -> str:
     return ts[:10] if isinstance(ts, str) and re.match(r"^\d{4}-\d{2}-\d{2}", ts or "") else ""
 
@@ -267,7 +272,7 @@ def _network_rows(source: str, recs: list[TriageRecord]) -> list[Row]:
         count = max(r.src_address_count for r in recs) or len(
             {a for r in recs for a in r.src_addresses})
         rows.append(_row("network", f"IPv6 network {source}"
-                         + (f", {_bucket(count)} addresses" if count else ""), "record"))
+                         + (f", {_count(count, "address", "addresses")}" if count else ""), "record"))
     else:
         rows.append(_row("network", f"Address {source}", "record"))
     geo = next((r.src_geo for r in reversed(recs) if r.src_geo is not None
@@ -311,7 +316,8 @@ def _prior_rows(recs: list[TriageRecord], group_feeds: Mapping[str, str]) -> lis
         for f in r.files:
             for m in f.feed_matches:
                 feeds.setdefault(m.feed_id, (m.feed_name, set()))[1].add("file")
-    for fid in sorted(feeds):
+    # Feeds that name a group come first, so the row cap never drops one.
+    for fid in sorted(feeds, key=lambda f: (f not in group_feeds, f)):
         name, what = feeds[fid]
         name = clean_text(name, 60)
         group = group_feeds.get(fid, "")
@@ -330,15 +336,15 @@ def _prior_rows(recs: list[TriageRecord], group_feeds: Mapping[str, str]) -> lis
         if shodan.tags:
             parts.append("tags " + ", ".join(sorted(shodan.tags)[:4]))
         if shodan.vulns:
-            parts.append(f"{_bucket(len(shodan.vulns))} known CVEs")
+            parts.append(f"{_count(len(shodan.vulns), "known CVE")}")
         if shodan.ports:
-            parts.append(f"{_bucket(len(shodan.ports))} open ports")
+            parts.append(f"{_count(len(shodan.ports), "open port")}")
         if parts:
             rows.append(_row("prior_activity", "InternetDB: " + "; ".join(parts),
                              INTERNETDB_ORIGIN))
     first = _day(recs[0].first_seen)
     days = {_day(r.first_seen) for r in recs} - {""}
-    text = f"On this sensor: {_bucket(len(recs))} records on {_bucket(len(days))} days"
+    text = f"On this sensor: {_count(len(recs), "record")} on {_count(len(days), "day")}"
     rows.append(_row("prior_activity", text + (f", first {first}" if first else ""), "sensor"))
     return _capped(rows, "prior_activity", "threat data facts")
 
@@ -362,7 +368,8 @@ def _tooling_rows(recs: list[TriageRecord]) -> list[Row]:
     for r in recs:
         for m in r.indicator_matches:
             indicators.setdefault(m.id, (m.label, m.cls))
-    for iid in sorted(indicators):
+    # Research-class indicators come first, so the row cap never drops one.
+    for iid in sorted(indicators, key=lambda i: (indicators[i][1] != "research", i)):
         label, cls = indicators[iid]
         rows.append(_row("tooling", f"Indicator ({cls}): {clean_text(label, 100)}", "indicator"))
     rules: dict[tuple[str, str], str] = {}
@@ -394,11 +401,11 @@ def _behaviour_rows(recs: list[TriageRecord]) -> list[Row]:
     logins = sum(r.auth_successes for r in recs)
     parts = []
     if sessions:
-        parts.append(f"{_bucket(sessions)} sessions")
+        parts.append(f"{_count(sessions, "session")}")
     if commands:
-        parts.append(f"{_bucket(commands)} commands")
+        parts.append(f"{_count(commands, "command")}")
     if logins:
-        parts.append(f"{_bucket(logins)} logins")
+        parts.append(f"{_count(logins, "login")}")
     if parts:
         rows.append(_row("behaviour", "Activity: " + ", ".join(parts), "record"))
     matched: dict[str, str] = {}
@@ -409,7 +416,7 @@ def _behaviour_rows(recs: list[TriageRecord]) -> list[Row]:
         rows.append(_row("behaviour", f"Behaviour: {clean_text(matched[bid], 120)}", "behaviour"))
     tokens = {t for r in recs for t in r.honeytokens}
     if tokens:
-        rows.append(_row("behaviour", f"Reused {_bucket(len(tokens))} planted honeytokens",
+        rows.append(_row("behaviour", f"Reused {_count(len(tokens), "planted honeytoken")}",
                          "record"))
     signals = sorted({s for r in recs for s in r.high_signal})
     for s in signals:
@@ -569,13 +576,13 @@ def check_answer(out: ActorModelOutput, evidence: list[Row], against: list[Row])
 
 def ask_model(llm: JsonLLM, evidence: list[Row], against: list[Row]) -> Optional[ActorModelOutput]:
     """The model's answer, or None when it is unusable. LLMUnavailable (and the budget
-    errors) propagate."""
+    errors) and LLMRequestError (a rejected request, not an answer) propagate."""
     nonce = secrets.token_hex(8)
     payload = "\n".join(f"[{n}] {line}" for n, line in prompt_rows(evidence, against))
     user = untrusted_block("evidence rows about one source", payload, nonce)
     try:
         out = llm.complete_json(SYSTEM_PROMPT, user, ActorModelOutput)
-    except (LLMOutputError, LLMRequestError, ValidationError, ValueError) as exc:
+    except (LLMOutputError, ValidationError, ValueError) as exc:
         log.warning("actor model output dropped: %s", type(exc).__name__)
         return None
     if not isinstance(out, ActorModelOutput):
@@ -745,7 +752,7 @@ def run_actors(reports_dir: os.PathLike | str, settings: ActorSettings,
     model work for the run and leaves the rules answer in place."""
     now = now or datetime.datetime.now(datetime.timezone.utc)
     out = {"sources": 0, "written": 0, "unchanged": 0, "removed": 0, "model_calls": 0,
-           "model_reused": 0, "model_rejected": 0, "model_stopped": None,
+           "model_reused": 0, "model_rejected": 0, "model_errors": 0, "model_stopped": None,
            "assessments": dict.fromkeys(KEYS, 0)}
     if not settings.enabled:
         out["status"] = "disabled"
@@ -785,6 +792,12 @@ def run_actors(reports_dir: os.PathLike | str, settings: ActorSettings,
                     if checked is None:
                         out["model_rejected"] += 1
                     answer, asked = checked or UNKNOWN, True
+                except LLMRequestError as exc:
+                    # A rejected request (a bad key, say) is no answer: the rules answer
+                    # stands and nothing is stored under the key.
+                    out["model_errors"] += 1
+                    log.warning("actor model request rejected: %s", str(exc)[:100])
+                    key = ""
                 except LLMUnavailable as exc:
                     # Nothing is stored under the key: the next run asks again.
                     model_ok, out["model_stopped"] = False, str(exc)[:100]
@@ -843,9 +856,26 @@ def as_text(a: Assessment) -> str:
     return "\n".join(lines)
 
 
+def shown(a: Assessment, titles: Optional[ruletitles.TitlePolicy]) -> Assessment:
+    """``a`` with each rule match row of a source that hides its titles showing the rule
+    id, as the console shows it; the same object when nothing changes."""
+    if titles is None or not titles.active:
+        return a
+
+    def row(r: Row) -> Row:
+        source, _, rule_id = r.rule.partition("/")
+        if not r.rule or not titles.hides(source):
+            return r
+        return r.model_copy(update={"text": f"Rule match: {rule_id}"[:ROW_TEXT_MAX]})
+
+    return a.model_copy(update={"evidence": [row(r) for r in a.evidence],
+                                "against": [row(r) for r in a.against]})
+
+
 def command(reports_dir: os.PathLike | str, source: Optional[str], as_json: bool,
-            settings: ActorSettings) -> dict:
-    """``actors --source <addr>``: one stored assessment, as text or as JSON."""
+            settings: ActorSettings, titles: Optional[ruletitles.TitlePolicy] = None) -> dict:
+    """``actors --source <addr>``: one stored assessment, as text or as JSON, with rule
+    titles hidden as ``titles`` says."""
     if source is None:
         return {"error": "--source needs an address or an IPv6 /64"}
     group = source_group(source)
@@ -855,6 +885,7 @@ def command(reports_dir: os.PathLike | str, source: Optional[str], as_json: bool
     if a is None:
         return {"source": group, "error": "no assessment for this source yet"
                 if settings.enabled else "[actor] is off"}
+    a = shown(a, titles)
     if as_json:
         return {"source": group, "text": a.model_dump_json(indent=2)}
     return {"source": group, "text": as_text(a)}

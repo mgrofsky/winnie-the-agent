@@ -14,7 +14,7 @@ from agents import actor
 from agents.actor import ActorSettings, Row
 from agents.behaviours import BehaviourMatch
 from agents.indicators import IndicatorMatch
-from agents.llm import BudgetedJsonLLM, LLMUnavailable
+from agents.llm import BudgetedJsonLLM, LLMRequestError, LLMUnavailable
 from agents.triage import (FeedMatchInfo, FileEntry, GeoInfo, NetClass, RuleMatchInfo,
                            ShodanInfo, Technique, TriageRecord, write_record)
 from tests.agent_fakes import FakeJsonLLM
@@ -98,7 +98,7 @@ def test_rows_per_category_from_records():
     assert any(r.rule.startswith("src/") for r in ev)
     assert 'Announced client "SSH-2.0-Example_1.0"' in texts
     assert "Behaviour: Steady interval" in texts
-    assert "Reused 1 planted honeytokens" in texts
+    assert "Reused 1 planted honeytoken" in texts
     assert "Tried to fetch a file and run it" in texts
     assert [r.text for r in against][0].startswith("Hosting / data centre")
 
@@ -168,6 +168,29 @@ def test_rules_research_from_indicator_or_network():
     a, _ = assess(rec("c1", indicator_matches=[ind("research")],
                       src_geo=geo(netclass=NetClass(**{"class": "scanner"}))))
     assert a.confidence == "medium"
+
+
+def test_deciding_rows_survive_a_full_category():
+    tools = [ind("tool", f"aaa-{n}") for n in range(12)]
+    a, ev = assess(rec("c1", indicator_matches=tools + [ind("research", "zzz-research")]))
+    assert a.assessment == "research" and a.cites
+    assert any("(research)" in ev[i].text for i in a.cites)
+    feeds = [FeedMatchInfo(feed_id=f"aaa-{n}", feed_name=f"Feed {n}", kind="address",
+                           value="192.0.2.10/32") for n in range(12)]
+    feeds.append(FeedMatchInfo(feed_id="zzz-group", feed_name="Group feed", kind="address",
+                               value="192.0.2.10/32"))
+    r1 = rec("c1")
+    r1 = r1.model_copy(update={"feed_matches": feeds})
+    a, ev = assess(r1, group_feeds={"zzz-group": "Example Group"})
+    assert a.assessment == "tracked_group"
+    assert len(rows_of(ev, "prior_activity")) <= actor.ROWS_PER_CATEGORY
+
+
+def test_counts_use_the_singular_for_one():
+    ev, _ = actor.build_evidence("192.0.2.10", [rec("c1", kind="session", commands=1)])
+    texts = [r.text for r in ev]
+    assert "On this sensor: 1 record on 1 day, first 2026-11-01" in texts
+    assert "Activity: 1 session, 1 command" in texts
 
 
 def test_rules_automated_only_without_a_stage_past_login():
@@ -382,6 +405,17 @@ def test_unavailable_model_keeps_the_rules_answer_and_stops(tmp_path):
     assert (a.assessment, a.basis, a.asked, a.key) == ("low_skill", "rules", False, "")
 
 
+def test_a_rejected_request_keeps_the_rules_answer_and_is_asked_again(tmp_path):
+    write(tmp_path, deep())
+    llm = FakeJsonLLM(LLMRequestError("BadRequest 400"))
+    out = actor.run_actors(tmp_path, settings(model=True), llm, now=NOW)
+    assert out["model_errors"] == 1 and out["model_rejected"] == 0
+    a = actor.load_one(tmp_path, "192.0.2.10")
+    assert (a.assessment, a.basis, a.asked, a.key) == ("low_skill", "rules", False, "")
+    actor.run_actors(tmp_path, settings(model=True), llm, now=NOW)
+    assert len(llm.calls) == 2
+
+
 def test_calls_are_capped_per_run_and_by_the_shared_budget(tmp_path):
     srcs = [f"192.0.2.{n}" for n in range(1, 6)]
     write(tmp_path, *[rec(f"c{n}", src=s, stage="EXECUTION", skill="LOW")
@@ -428,6 +462,20 @@ def test_a_tampered_file_is_not_read(tmp_path):
     data["label"], data["source"] = "Automated scanning or botnet", "198.51.100.7"
     path.write_text(json.dumps(data))
     assert actor.load_one(tmp_path, "192.0.2.10") is None
+
+
+def test_the_command_hides_titles_as_the_policy_says_now(tmp_path):
+    from agents import ruletitles
+
+    rule = RuleMatchInfo(source_id="src", format="sigma", kind="event",
+                         rule_id="0" * 8 + "-0000-0000-0000-" + "0" * 12, title="Secret title")
+    write(tmp_path, rec("c1", rule_matches=[rule]))
+    actor.run_actors(tmp_path, settings(), None, now=NOW)
+    hidden = ruletitles.TitlePolicy(hidden=frozenset({"src"}))
+    for as_json in (False, True):
+        text = actor.command(tmp_path, "192.0.2.10", as_json, settings(), hidden)["text"]
+        assert "Secret title" not in text and rule.rule_id in text
+    assert "Secret title" in actor.command(tmp_path, "192.0.2.10", False, settings())["text"]
 
 
 def test_text_format_lists_every_category():

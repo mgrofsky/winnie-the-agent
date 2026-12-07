@@ -507,15 +507,18 @@ def _actors_on(cp: ConfigParser) -> bool:
         return True
 
 
-def _actor_view(cp: ConfigParser, reports: Path, source: Optional[str], as_json: bool) -> dict:
-    """``actors --source <addr>``: one stored assessment, read only."""
-    from agents import actor
+def _actor_view(cp: ConfigParser, reports: Path, source: Optional[str], as_json: bool,
+                state: Path, detections: Path) -> dict:
+    """``actors --source <addr>``: one stored assessment, read only, with rule titles
+    hidden as ``[feeds]`` and ``[suricata]`` say now."""
+    from agents import actor, ruletitles
 
     try:
         settings = actor.ActorSettings.from_config(cp)
     except actor.ConfigError as exc:
         return {"error": str(exc)[:200]}
-    return actor.command(reports, source, as_json, settings)
+    return actor.command(reports, source, as_json, settings,
+                         ruletitles.from_config(cp, state, detections))
 
 
 def _netclass(cp: ConfigParser, validate: bool = False) -> dict:
@@ -820,7 +823,7 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
         results["netclass"] = _netclass(cp, validate=args.validate)
         return results
     if args.command == "actors" and (args.source is not None or args.json):
-        results["actors"] = _actor_view(cp, reports, args.source, args.json)
+        results["actors"] = _actor_view(cp, reports, args.source, args.json, state, detections)
         return results
 
     def _rules_settings():

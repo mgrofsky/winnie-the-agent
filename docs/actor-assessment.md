@@ -45,7 +45,8 @@ stays active (records, days, sessions, commands) are written as ranges such as "
 2. **Location**: country, and city when the location database holds one.
 3. **Prior activity**: what local threat data says about the source and its uploads (the feeds
    that are on and list it, MalwareBazaar families, InternetDB tags, CVE and port counts), and
-   the source's history on this sensor (records, days, first seen). The origin of each row
+   the source's history on this sensor (records, days, first seen). A feed match is the one
+   stored on the record when it was written. The origin of each row
    names where it came from: `feed:<id>`, `malwarebazaar`, `internetdb` or `sensor`.
 4. **Tactics**: the furthest stage reached and the ATT&CK techniques.
 5. **Tooling**: indicator matches with their class (framework, tool, research), rule matches by
@@ -77,8 +78,8 @@ answers other than `research` and `automated` are low confidence. "Past login" m
 after initial access.
 
 `tracked_group` is never reached from a feed's name or anything a visitor sent. Only feeds
-listed in `[actor] group_feeds` (`<feed id>:<group name>`) name a group, and only while that
-feed is on and lists the source or one of its uploads.
+listed in `[actor] group_feeds` (`<feed id>:<group name>`) name a group, and only when one of
+the source's kept records holds a match from that feed for the source or one of its uploads.
 
 ## The analyst model
 
@@ -104,8 +105,9 @@ numbers. No free text.
 An answer that fails a check, or does not validate, becomes `unknown` with `low` confidence and
 basis `rules`; the stage counts it in `model_rejected`. Either way the answer is kept under the
 hash of the prompt and the rows sent, and the model is asked again only when that hash
-changes. When the model is unavailable or the budget is spent, the rules answer stands for this
-run and the source is asked on a later one.
+changes. When the model is unavailable, the budget is spent, or the provider rejects the
+request (counted in `model_errors`), the rules answer stands for this run and the source is
+asked on a later one.
 
 ## Confidence
 
