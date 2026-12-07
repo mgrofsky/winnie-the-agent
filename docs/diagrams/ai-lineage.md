@@ -27,7 +27,9 @@ tune, detect and the actor assessment.
    (usernames and SIP extensions tried at least three times) and the indicators in those
    records. The actor assessment reads evidence rows built in code from a source's triage
    records and, when the OTX lookup is on, from the stored OTX pulse answers: pulse names,
-   authors and adversaries are third-party text. Bundled data: the persona prompt (`[llm] system_prompt` and the prompt file), the
+   authors and adversaries are third-party text. The rows carry the labels of the indicators
+   and behaviour rules a record matched, the operator's own from the console's Settings
+   screen among them. Bundled data: the persona prompt (`[llm] system_prompt` and the prompt file), the
    scenario's host profile, the fixed prompts and output schemas in the code, and the
    settings that pick each provider and model.
 2. **Changes made before the model.** Each change sits on the row of the data it screens:
@@ -49,9 +51,11 @@ tune, detect and the actor assessment.
    - Detect sends one line: an indicator type and two counts. It makes at most 10 calls a
      run.
    - The actor assessment calls no model unless `[actor] model` is on (it is off by default).
-     OTX text in a row is cleaned, clipped and quoted, InternetDB rows are never sent, and the
-     rows are wrapped as untrusted data. It makes at most `[actor] max_calls_per_run` calls a
-     run (5 by default), and a stored answer for the same rows means no call.
+     OTX text in a row is cleaned, clipped and quoted, rule labels are cleaned and clipped,
+     operator behaviour rules take only the room the other rows leave, InternetDB rows are
+     never sent, and the rows are wrapped as untrusted data. It makes at most
+     `[actor] max_calls_per_run` calls a run (5 by default), and a stored answer for the same
+     rows means no call.
 3. **The model.** There are two clients with separate settings:
    - The persona client (LangChain) serves the SSH and Telnet shell and the session summary.
      It uses one provider from `[llm] llm_provider`: OpenAI, Azure, Ollama, Amazon Bedrock,
