@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="426" viewBox="0 0 880 426" role="img" aria-labelledby="t d">
+<title id="t">Share of source addresses and share of events by activity</title>
+<desc id="d">69.7% of source addresses count under reconnaissance only; toll fraud makes 40.3% of events.</desc>
+<rect x="0.5" y="0.5" width="879" height="425" rx="8" fill="#ffffff" stroke="#d1d9e0" stroke-width="1"/>
+<g font-family='system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif'>
+<text x="24" y="34" font-size="15" fill="#1f2328" font-weight="600">Activity</text>
+<text x="24" y="54" font-size="12" fill="#59636e">Each address counted once, under the most serious thing it did</text>
+<rect x="24" y="71" width="10" height="10" rx="2" fill="#257de0"/>
+<text x="40" y="80" font-size="12" fill="#59636e">Share of source addresses</text>
+<rect x="244" y="71" width="10" height="10" rx="2" fill="#f47230"/>
+<text x="260" y="80" font-size="12" fill="#59636e">Share of events</text>
+<text x="24" y="130" font-size="12" fill="#1f2328">Reconnaissance only</text>
+<path d="M188.8 113 H799.4 Q803.4 113 803.4 117 V121 Q803.4 125 799.4 125 H188.8 Z" fill="#257de0"/>
+<text x="809.4" y="123" font-size="11" fill="#1f2328">69.7%</text>
+<path d="M188.8 127 H320.7 Q324.7 127 324.7 131 V135 Q324.7 139 320.7 139 H188.8 Z" fill="#f47230"/>
+<text x="330.7" y="137" font-size="11" fill="#1f2328">15.4%</text>
+<text x="24" y="170" font-size="12" fill="#1f2328">Hands-on activity</text>
+<path d="M188.8 153 H309.5 Q313.5 153 313.5 157 V161 Q313.5 165 309.5 165 H188.8 Z" fill="#257de0"/>
+<text x="319.5" y="163" font-size="11" fill="#1f2328">14.1%</text>
+<path d="M188.8 167 H248.5 Q252.5 167 252.5 171 V175 Q252.5 179 248.5 179 H188.8 Z" fill="#f47230"/>
+<text x="258.5" y="177" font-size="11" fill="#1f2328">7.2%</text>
+<text x="24" y="210" font-size="12" fill="#1f2328">Credential guessing</text>
+<path d="M188.8 193 H277 Q281 193 281 197 V201 Q281 205 277 205 H188.8 Z" fill="#257de0"/>
+<text x="287" y="203" font-size="11" fill="#1f2328">10.5%</text>
+<path d="M188.8 207 H354.7 Q358.7 207 358.7 211 V215 Q358.7 219 354.7 219 H188.8 Z" fill="#f47230"/>
+<text x="364.7" y="217" font-size="11" fill="#1f2328">19.3%</text>
+<text x="24" y="250" font-size="12" fill="#1f2328">Toll fraud</text>
+<path d="M188.8 233 H205.1 Q209.1 233 209.1 237 V241 Q209.1 245 205.1 245 H188.8 Z" fill="#257de0"/>
+<text x="215.1" y="243" font-size="11" fill="#1f2328">2.3%</text>
+<path d="M188.8 247 H540 Q544 247 544 251 V255 Q544 259 540 259 H188.8 Z" fill="#f47230"/>
+<text x="550" y="257" font-size="11" fill="#1f2328">40.3%</text>
+<text x="24" y="290" font-size="12" fill="#1f2328">Exploit attempts</text>
+<path d="M188.8 273 H200.8 Q204.8 273 204.8 277 V281 Q204.8 285 200.8 285 H188.8 Z" fill="#257de0"/>
+<text x="210.8" y="283" font-size="11" fill="#1f2328">1.8%</text>
+<text x="195.1" y="297" font-size="11" fill="#1f2328">&lt;0.1%</text>
+<text x="24" y="330" font-size="12" fill="#1f2328">Secret hunting</text>
+<path d="M188.8 313 H196.4 Q200.4 313 200.4 317 V321 Q200.4 325 196.4 325 H188.8 Z" fill="#257de0"/>
+<text x="206.4" y="323" font-size="11" fill="#1f2328">1.3%</text>
+<path d="M188.8 327 H188.8 Q189.4 327 189.4 327.6 V338.4 Q189.4 339 188.8 339 H188.8 Z" fill="#f47230"/>
+<text x="195.4" y="337" font-size="11" fill="#1f2328">0.1%</text>
+<text x="24" y="370" font-size="12" fill="#1f2328">Other flagged events</text>
+<path d="M188.8 353 H188.8 Q191.1 353 191.1 355.3 V362.7 Q191.1 365 188.8 365 H188.8 Z" fill="#257de0"/>
+<text x="197.1" y="363" font-size="11" fill="#1f2328">0.3%</text>
+<text x="194.8" y="377" font-size="11" fill="#1f2328">&lt;0.1%</text>
+<line x1="188.8" y1="108" x2="188.8" y2="384" stroke="#c2c8cf" stroke-width="1"/>
+<text x="24" y="408" font-size="12" fill="#59636e">Connection open, close, limit, and error lines make 17.7% of events and have no address row.</text>
+</g>
+</svg>

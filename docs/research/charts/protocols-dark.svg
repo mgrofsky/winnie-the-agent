@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="326" viewBox="0 0 880 326" role="img" aria-labelledby="t d">
+<title id="t">Events, connections, and source addresses by protocol</title>
+<desc id="d">SIP made 533,146 of 760,710 events; Telnet came from the most source addresses, 1,517.</desc>
+<rect x="0.5" y="0.5" width="879" height="325" rx="8" fill="#0d1117" stroke="#3d444d" stroke-width="1"/>
+<g font-family='system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif'>
+<text x="24" y="34" font-size="15" fill="#f0f6fc" font-weight="600">Protocols</text>
+<text x="24" y="54" font-size="12" fill="#9198a1">Ranked by events; each panel has its own scale</text>
+<text x="24" y="124" font-size="12" fill="#f0f6fc">SIP</text>
+<text x="24" y="152" font-size="12" fill="#f0f6fc">Telnet</text>
+<text x="24" y="180" font-size="12" fill="#f0f6fc">HTTP</text>
+<text x="24" y="208" font-size="12" fill="#f0f6fc">MySQL</text>
+<text x="24" y="236" font-size="12" fill="#f0f6fc">SSH</text>
+<text x="24" y="264" font-size="12" fill="#f0f6fc">S3</text>
+<text x="24" y="292" font-size="12" fill="#f0f6fc">FTP</text>
+<text x="84.6" y="88" font-size="12" fill="#9198a1" font-weight="600">Events</text>
+<path d="M84.6 113 H259 Q263 113 263 117 V123 Q263 127 259 127 H84.6 Z" fill="#338ced"/>
+<text x="269" y="124" font-size="12" fill="#f0f6fc">533,146</text>
+<path d="M84.6 141 H111.8 Q115.8 141 115.8 145 V151 Q115.8 155 111.8 155 H84.6 Z" fill="#338ced"/>
+<text x="121.8" y="152" font-size="12" fill="#f0f6fc">93,159</text>
+<path d="M84.6 169 H108.7 Q112.7 169 112.7 173 V179 Q112.7 183 108.7 183 H84.6 Z" fill="#338ced"/>
+<text x="118.7" y="180" font-size="12" fill="#f0f6fc">84,010</text>
+<path d="M84.6 197 H89.2 Q93.2 197 93.2 201 V207 Q93.2 211 89.2 211 H84.6 Z" fill="#338ced"/>
+<text x="99.2" y="208" font-size="12" fill="#f0f6fc">25,543</text>
+<path d="M84.6 225 H87.8 Q91.8 225 91.8 229 V235 Q91.8 239 87.8 239 H84.6 Z" fill="#338ced"/>
+<text x="97.8" y="236" font-size="12" fill="#f0f6fc">21,546</text>
+<path d="M84.6 253 H84.6 Q85.2 253 85.2 253.6 V266.4 Q85.2 267 84.6 267 H84.6 Z" fill="#338ced"/>
+<text x="91.2" y="264" font-size="12" fill="#f0f6fc">1,816</text>
+<path d="M84.6 281 H84.6 Q85.1 281 85.1 281.5 V294.5 Q85.1 295 84.6 295 H84.6 Z" fill="#338ced"/>
+<text x="91.1" y="292" font-size="12" fill="#f0f6fc">1,490</text>
+<line x1="84.6" y1="102" x2="84.6" y2="306" stroke="#3d444d" stroke-width="1"/>
+<text x="351.1" y="88" font-size="12" fill="#9198a1" font-weight="600">Connections</text>
+<path d="M351.1 113 H525.5 Q529.5 113 529.5 117 V123 Q529.5 127 525.5 127 H351.1 Z" fill="#338ced"/>
+<text x="535.5" y="124" font-size="12" fill="#f0f6fc">215,806</text>
+<path d="M351.1 141 H357.9 Q361.9 141 361.9 145 V151 Q361.9 155 357.9 155 H351.1 Z" fill="#338ced"/>
+<text x="367.9" y="152" font-size="12" fill="#f0f6fc">13,027</text>
+<path d="M351.1 169 H358.3 Q362.3 169 362.3 173 V179 Q362.3 183 358.3 183 H351.1 Z" fill="#338ced"/>
+<text x="368.3" y="180" font-size="12" fill="#f0f6fc">13,505</text>
+<path d="M351.1 197 H353.5 Q357.5 197 357.5 201 V207 Q357.5 211 353.5 211 H351.1 Z" fill="#338ced"/>
+<text x="363.5" y="208" font-size="12" fill="#f0f6fc">7,748</text>
+<path d="M351.1 225 H353.7 Q357.7 225 357.7 229 V235 Q357.7 239 353.7 239 H351.1 Z" fill="#338ced"/>
+<text x="363.7" y="236" font-size="12" fill="#f0f6fc">8,034</text>
+<path d="M351.1 253 H351.1 Q351.6 253 351.6 253.5 V266.5 Q351.6 267 351.1 267 H351.1 Z" fill="#338ced"/>
+<text x="357.6" y="264" font-size="12" fill="#f0f6fc">610</text>
+<path d="M351.1 281 H351.1 Q351.4 281 351.4 281.3 V294.7 Q351.4 295 351.1 295 H351.1 Z" fill="#338ced"/>
+<text x="357.4" y="292" font-size="12" fill="#f0f6fc">376</text>
+<line x1="351.1" y1="102" x2="351.1" y2="306" stroke="#3d444d" stroke-width="1"/>
+<text x="617.5" y="88" font-size="12" fill="#9198a1" font-weight="600">Source addresses</text>
+<path d="M617.5 113 H690.1 Q694.1 113 694.1 117 V123 Q694.1 127 690.1 127 H617.5 Z" fill="#338ced"/>
+<text x="700.1" y="124" font-size="12" fill="#f0f6fc">601</text>
+<path d="M617.5 141 H806.8 Q810.8 141 810.8 145 V151 Q810.8 155 806.8 155 H617.5 Z" fill="#338ced"/>
+<text x="816.8" y="152" font-size="12" fill="#f0f6fc">1,517</text>
+<path d="M617.5 169 H763.7 Q767.7 169 767.7 173 V179 Q767.7 183 763.7 183 H617.5 Z" fill="#338ced"/>
+<text x="773.7" y="180" font-size="12" fill="#f0f6fc">1,179</text>
+<path d="M617.5 197 H650.1 Q654.1 197 654.1 201 V207 Q654.1 211 650.1 211 H617.5 Z" fill="#338ced"/>
+<text x="660.1" y="208" font-size="12" fill="#f0f6fc">287</text>
+<path d="M617.5 225 H717.6 Q721.6 225 721.6 229 V235 Q721.6 239 717.6 239 H617.5 Z" fill="#338ced"/>
+<text x="727.6" y="236" font-size="12" fill="#f0f6fc">817</text>
+<path d="M617.5 253 H648.2 Q652.2 253 652.2 257 V263 Q652.2 267 648.2 267 H617.5 Z" fill="#338ced"/>
+<text x="658.2" y="264" font-size="12" fill="#f0f6fc">272</text>
+<path d="M617.5 281 H640.8 Q644.8 281 644.8 285 V291 Q644.8 295 640.8 295 H617.5 Z" fill="#338ced"/>
+<text x="650.8" y="292" font-size="12" fill="#f0f6fc">214</text>
+<line x1="617.5" y1="102" x2="617.5" y2="306" stroke="#3d444d" stroke-width="1"/>
+</g>
+</svg>
