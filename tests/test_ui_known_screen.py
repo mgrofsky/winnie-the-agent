@@ -375,6 +375,24 @@ def test_the_console_hides_a_source_at_once_after_a_save(tree):
     assert KNOWN_IP in _srcs(api.get("/api/records", {"per": "200"})[1]["items"])
 
 
+def test_long_window_counts_leave_out_a_source_added_to_a_console_started_with_none(tree):
+    _with_lines(tree)
+    api = Api(tree.api_paths(), cache_seconds=0, now=lambda: tree.now, geo=FakeGeo(),
+              operator=OPERATOR, actions=True)
+    for win in ("1d", "7d", "30d"):
+        before = api.get("/api/map", {"window": win})[1]
+        assert KNOWN_IP in _srcs(before["sources"], "src")
+    assert save(api, networks=KNOWN_IP)[0] == 200
+    for win in ("1d", "7d", "30d"):
+        hidden = api.get("/api/map", {"window": win})[1]
+        shown = api.get("/api/map", {"window": win, "known": "1"})[1]
+        assert KNOWN_IP not in _srcs(hidden["sources"], "src"), win
+        mine = sum(s["events"] for s in shown["sources"] if s["src"] == KNOWN_IP)
+        assert mine > 0, win
+        assert hidden["totals"]["events"] == shown["totals"]["events"] - mine, win
+        assert sum(s["events"] for s in hidden["sources"]) == hidden["totals"]["events"], win
+
+
 def test_the_console_follows_a_file_changed_elsewhere(tree):
     api = Api(tree.api_paths(), cache_seconds=3600, now=lambda: tree.now)
     assert KNOWN_IP in _srcs(api.get("/api/records", {"per": "200"})[1]["items"])

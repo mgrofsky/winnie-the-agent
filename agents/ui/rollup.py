@@ -212,7 +212,7 @@ class HourlyRollup:
                  slice_bytes: int = BACKFILL_BYTES, known=None) -> None:
         self.known = known if known or getattr(known, "live", False) else None
         self.aside: Optional["HourlyRollup"] = HourlyRollup(
-            now, days, keep_hours, sources, pairs, slice_bytes) if self.known else None
+            now, days, keep_hours, sources, pairs, slice_bytes) if self.known is not None else None
         self.now = now
         self.days = days
         self.keep_hours = max(1, int(keep_hours))
