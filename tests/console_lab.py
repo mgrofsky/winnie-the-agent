@@ -39,6 +39,7 @@ for entry in (ROOT, TESTS):
 
 from ui_fixture import LAB_NETS, FakeGeo, Tree, build_tree  # noqa: E402
 
+from agents import knownsources  # noqa: E402
 from agents.addresses import public_for_tests  # noqa: E402
 from agents.behaviours import load_rules  # noqa: E402
 from agents.feeds import FeedsSettings  # noqa: E402
@@ -181,6 +182,14 @@ def lab_configuration(text: str = LAB_CONFIG) -> dict:
     cp.read_string(text)
     state, problem = settingsscreen.file_state(cp, None)
     return settingsscreen.configuration(settingsscreen.from_running(cp), state, problem)
+
+
+def lab_known(text: str = LAB_CONFIG):
+    """``[known_sources]`` of ``text``, as the console reads it, so the Known sources part
+    and the Configuration part describe the same entries."""
+    cp = configparser.ConfigParser()
+    cp.read_string(text)
+    return knownsources.from_config(cp)
 
 
 def lab_shipped_rules() -> tuple:

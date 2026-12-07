@@ -6609,7 +6609,7 @@
         "trap, the listeners, the match loop and this console read it when they start, so a change to " +
         "their sections needs a restart of that process; the scheduled agents run reads it again at each run." }),
       parts);
-    const ctx = { formDrawn: false };
+    const ctx = { formDrawn: false, list: knownList };
     ctx.say = (level, ...kids) => knownStatus.replaceChildren(notice(level, ...kids));
     ctx.reload = () => fill(knownList, () => apiGet(API.settings),
       (data) => drawKnownSources(obj(obj(data).known_sources), ctx, knownForm), true);
@@ -6708,13 +6708,15 @@
       spellcheck: "false", maxlength: "17000" } });
     const status = el("div", { attrs: { "aria-live": "polite" } });
     const submit = el("button", { cls: "btn btn-primary", attrs: { type: "submit" }, text: "Add entry" });
+    // The confirmation opens below this row, so the button keeps its size.
+    const buttons = el("div", "confirm-buttons", submit);
     const form = el("form", { cls: "known-form", attrs: { "aria-label": "Add a known source" } },
       el("h3", { text: "Add a known source" }),
       el("div", "field", el("label", { attrs: { for: "known-form-name" }, text: "Name" }), name,
         el("span", { cls: "faint field-hint", text: "Lower-case letters, digits, - and _; up to 32 characters" })),
       el("div", "field", el("label", { attrs: { for: "known-form-networks" }, text: "Addresses and ranges" }), nets,
         el("span", { cls: "faint field-hint", text: knownHint(limits) })),
-      el("div", "confirm-buttons", submit), status);
+      buttons, status);
     // The first request is unconfirmed: the server answers with the addresses and ranges as
     // it parsed them, which the confirmation lists before anything is saved.
     const send = async (body) => {
@@ -6726,7 +6728,7 @@
       } catch (err) {
         if (err.status === 401) return;
         if (err.needsConfirmation === true && body.confirmed !== true) {
-          openConfirm(submit, {
+          openConfirm(buttons, {
             title: "Add the known source " + body.name + "?",
             rows: knownConfirmRows(err.confirmation),
             note: KNOWN_CONFIRM_TEXT,
@@ -6754,8 +6756,8 @@
     const more = Number.isSafeInteger(conf.more) && conf.more > 0 ? conf.more : 0;
     const listed = nets.join(", ") + (more ? ", and " + num(more) + " more" : "");
     return [
-      ["Widest", el("span", { cls: "mono wrap", text: arr(conf.widest).map(str).join(", ") })],
-      ["Addresses and ranges", el("span", { cls: "mono wrap", text: listed })],
+      ["Widest", el("span", { cls: "mono known-nets", text: arr(conf.widest).map(str).join(", ") })],
+      ["Addresses and ranges", el("span", { cls: "mono known-nets", text: listed })],
       ["Count", el("span", { text: plural(nets.length + more, "item", "items") })],
     ];
   }
@@ -6767,8 +6769,8 @@
     area.value = nets.join("\n");
     const status = el("div", { attrs: { "aria-live": "polite" } });
     const save = el("button", { cls: "btn btn-small btn-primary", attrs: { type: "submit" }, text: "Save" });
-    const form = el("form", "known-edit", area,
-      el("div", "confirm-buttons", save, button("Cancel", () => form.remove(), "btn-small")), status);
+    const buttons = el("div", "confirm-buttons", save, button("Cancel", () => form.remove(), "btn-small"));
+    const form = el("form", "known-edit", area, buttons, status);
     // The text is taken once, at submit: the confirmed request sends exactly what the
     // confirmation listed, whatever the field holds by then.
     const send = async (text, confirmed) => {
@@ -6779,7 +6781,7 @@
       } catch (err) {
         if (err.status === 401) return;
         if (err.needsConfirmation === true && !confirmed) {
-          openConfirm(save, {
+          openConfirm(buttons, {
             title: "Widen the known source " + entry + "?",
             rows: knownConfirmRows(err.confirmation),
             note: KNOWN_CONFIRM_TEXT,
@@ -6801,7 +6803,8 @@
   }
 
   function removeKnown(entry, nets, after, ctx) {
-    openConfirm(after, {
+    // Below the list, at full width, rather than inside the narrow actions cell.
+    openConfirm(ctx.list || after, {
       title: "Remove the known source " + entry + "?",
       rows: [["Addresses and ranges", plural(nets.length, "item", "items")]],
       note: "Winnie judges, responds to and shares these addresses again from the next run. What they sent " +

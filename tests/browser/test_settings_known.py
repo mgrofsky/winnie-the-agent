@@ -13,7 +13,7 @@ pytest.importorskip("playwright")
 from playwright.sync_api import expect  # noqa: E402
 
 from browser_support import plant_canaries, plant_map_events  # noqa: E402
-from console_lab import start  # noqa: E402
+from console_lab import lab_known, start  # noqa: E402
 from test_browser_console import assert_nothing_injected, open_section  # noqa: E402
 
 from agents import knownsources  # noqa: E402
@@ -26,8 +26,9 @@ CONFIRM_TEXT = ("Winnie stops judging, responding to and sharing these addresses
 
 @pytest.fixture
 def lab(tmp_path):
-    console = start(tmp_path / "tree",
-                    known_sources=knownsources.from_entries([("scanner", "192.0.2.10")]))
+    # The known sources of the lab's own config text, as the console reads them, so the list
+    # and the Configuration part describe the same entry.
+    console = start(tmp_path / "tree", known_sources=lab_known())
     plant_canaries(console)
     plant_map_events(console)
     yield console
@@ -75,8 +76,13 @@ def test_a_config_entry_is_marked_and_has_no_actions(signed_in, lab):
     open_settings(page, lab)
     row = entry(page, "scanner")
     expect(row).to_contain_text("from config.ini")
-    expect(row).to_contain_text("192.0.2.10")
+    expect(row).to_contain_text("192.0.2.10/32, 198.51.100.0/28")
     expect(row.get_by_role("button")).to_have_count(0)
+    # The Configuration part counts the same entry's addresses and ranges.
+    configuration = page.locator(".settings-group", has=page.get_by_role(
+        "heading", name="[known_sources]", exact=True)).locator("tbody tr")
+    expect(configuration).to_have_count(1)
+    expect(configuration.locator("td").nth(1)).to_have_text("2")
     expect(part(page)).to_contain_text("No overlay is configured, so the traps honor the "
                                        "entries in config.ini only.")
     expect(page.get_by_role("form", name="Add a known source")).to_be_visible()
@@ -222,9 +228,66 @@ def test_a_console_entry_with_a_config_ini_name_is_marked_and_removable(signed_i
     assert seen.problems() == []
 
 
+def test_the_confirmation_opens_below_the_button_row(signed_in, lab):
+    page, _ = signed_in
+    open_settings(page, lab)
+    form = page.get_by_role("form", name="Add a known source")
+    button = form.get_by_role("button", name="Add entry")
+    before = button.bounding_box()
+    add(page, "scanner_b", "198.51.100.7")
+    box = confirmation(page)
+    expect(box).to_be_visible()
+    after = button.bounding_box()
+    assert (after["width"], after["height"]) == (before["width"], before["height"])
+    row = form.locator(".confirm-buttons").first.bounding_box()
+    assert box.bounding_box()["y"] >= row["y"] + row["height"]
+
+
+# What each cell of the list shows, as the page lays it out: the extent of its content,
+# which can spill past the cell's own box, so the check sees what the eye sees.
+CELLS = """() => [...document.querySelectorAll('.known-list tbody td')]
+  .map((td) => { const r = document.createRange(); r.selectNodeContents(td);
+                 return r.getBoundingClientRect(); })
+  .filter((r) => r.width > 0 && r.height > 0)
+  .map((r) => [r.left, r.top, r.right, r.bottom])"""
+
+
+def test_at_380_px_each_entry_is_stacked_with_nothing_overlapping_or_cut_off(page, tmp_path):
+    page.set_viewport_size({"width": 380, "height": 800})
+    console = start(tmp_path / "narrow", known_sources=lab_known())
+    try:
+        knownsources.write_console(console.tree.state, [knownsources.console_entry(
+            "monitoring_probe_b", ["2001:db8:5:1::/64", "203.0.113.0/24", "198.51.100.77"])])
+        page.goto(console.sign_in_url)
+        page.get_by_role("navigation", name="Sections").wait_for()
+        open_section(page, console.base_url, "#/settings")
+        row = entry(page, "monitoring_probe_b")
+        expect(row).to_contain_text("2001:db8:5:1::/64")
+        cells = page.evaluate(CELLS)
+        assert len(cells) >= 7                       # two entries, the second with buttons
+        for i, a in enumerate(cells):
+            for b in cells[i + 1:]:
+                overlap_x = min(a[2], b[2]) - max(a[0], b[0])
+                overlap_y = min(a[3], b[3]) - max(a[1], b[1])
+                assert overlap_x <= 0.5 or overlap_y <= 0.5, (a, b)
+        width = page.evaluate("() => document.documentElement.clientWidth")
+        assert all(c[0] >= 0 and c[2] <= width + 0.5 for c in cells), (cells, width)
+        for name in ("Edit", "Remove"):
+            box = row.get_by_role("button", name=name).bounding_box()
+            assert box["x"] >= 0 and box["x"] + box["width"] <= width, (name, box, width)
+        # The addresses wrap below the name, and the buttons sit below the addresses.
+        name_box = row.locator("td").nth(0).bounding_box()
+        nets_box = row.locator("td").nth(2).bounding_box()
+        actions_box = row.locator("td").nth(3).bounding_box()
+        assert nets_box["y"] >= name_box["y"] + name_box["height"] - 0.5
+        assert actions_box["y"] >= nets_box["y"] + nets_box["height"] - 0.5
+        assert nets_box["x"] + nets_box["width"] <= width
+    finally:
+        console.stop()
+
+
 def test_a_read_only_console_offers_no_changes(page, tmp_path):
-    console = start(tmp_path / "ro", actions=False,
-                    known_sources=knownsources.from_entries([("scanner", "192.0.2.10")]))
+    console = start(tmp_path / "ro", actions=False, known_sources=lab_known())
     try:
         knownsources.write_console(console.tree.state, [knownsources.console_entry(
             "scanner_b", ["198.51.100.7"])])
