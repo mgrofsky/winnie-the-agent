@@ -65,6 +65,7 @@ API_LITERALS = {
     "/api/feeds/add",
     "/api/feeds/remove",
     "/api/feeds/test",
+    "/api/settings",
 }
 # Suffixes appended after an id: GET /api/records/{id}/transcript|replies and
 # POST /api/queue/{id}/approve|reject.
@@ -291,14 +292,16 @@ def test_ssh_session_heading_is_accurate():
     assert '"Everything in this session, in order"' in session
 
 
-def test_every_section_has_a_number_key():
+def test_the_first_ten_sections_have_number_keys_and_settings_none():
     text = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
     sections = re.findall(r'\{ key: "([a-z]+)", label: "[A-Za-z ]+", hash: "#/', text)
-    n = len(sections)
-    assert "activity" in sections and "feeds" in sections and "rules" in sections and n == 10
-    # 1-9 for the first nine, 0 for the tenth.
+    assert "activity" in sections and "feeds" in sections and "rules" in sections
+    assert len(sections) == 11 and sections[10] == "settings"
+    # 1-9 for the first nine, 0 for the tenth; past the tenth no key and no shortcut.
+    assert "const NUMBER_KEYS = 10;" in text
     assert "/^[0-9]$/.test(ev.key)" in text and "Keys: 1-9 and 0 switch sections" in text
     assert 'SECTIONS[ev.key === "0" ? 9 : Number(ev.key) - 1]' in text
+    assert 'if (i < NUMBER_KEYS) a.setAttribute("aria-keyshortcuts"' in text
 
 
 def test_every_screen_says_what_it_is():

@@ -1155,3 +1155,53 @@ def test_the_titles_switch_is_refused_while_feeds_are_off_or_unreadable(tree):
     op_file(api).parent.mkdir(parents=True, exist_ok=True)
     op_file(api).write_text("[catalog.lab-sigma]\nshow_titles = 3\n")
     assert api.post("/api/feeds/titles", {"id": "lab-sigma", "show_titles": False})[0] == 409
+
+
+# ---- why the add form cannot be used ----------------------------------------------------------
+
+def notice_api(tree, *, actions=True, enabled=True, unreadable=False, catalog=None,
+               feed_file=None):
+    """The console as the add-form cases need it: ``catalog`` text replaces the catalog
+    (``""`` removes the file), ``feed_file`` is written as feeds.toml."""
+    if unreadable:
+        return Api(tree.api_paths(), cache_seconds=0, actions=actions,
+                   feed_settings_error="[feeds] enabled must be true or false")
+    settings = lab_feed_settings(tree, enabled)
+    if catalog == "":
+        settings.catalog.unlink()
+    elif catalog is not None:
+        settings.catalog.write_text(catalog, encoding="utf-8")
+    if feed_file is not None:
+        settings.operator_file.parent.mkdir(parents=True, exist_ok=True)
+        settings.operator_file.write_text(feed_file, encoding="utf-8")
+    return Api(tree.api_paths(), cache_seconds=0, now=lambda: NOW, actions=actions,
+               feed_settings=settings, feed_transport=FakeTransport(),
+               feed_resolver=resolver_for(SERVER))
+
+
+@pytest.mark.parametrize("case,reasons", [
+    ({}, []),
+    ({"actions": False}, ["actions_off"]),
+    ({"enabled": False}, ["feeds_off"]),
+    ({"unreadable": True}, ["feeds_unreadable"]),
+    ({"catalog": ""}, ["catalog_missing"]),
+    ({"catalog": "[[feed]]\nid = 7\n"}, ["catalog_refused"]),
+    ({"feed_file": "[catalog.lab-drop]\nenabled = maybe\n"}, ["feed_file_refused"]),
+    ({"actions": False, "enabled": False, "catalog": ""},
+     ["actions_off", "feeds_off", "catalog_missing"]),
+    ({"actions": False, "unreadable": True}, ["actions_off", "feeds_unreadable"]),
+])
+def test_the_add_form_names_every_reason_it_cannot_be_used(tree, case, reasons):
+    body = view(notice_api(tree, **case))
+    assert body["add_form"] == {"usable": not reasons, "reasons": reasons}
+    assert set(reasons) <= set(feedscreen.ADD_FORM_REASONS)
+    # The form is usable exactly when the console has actions on and the file can change.
+    assert body["add_form"]["usable"] is (case.get("actions", True) and body["writable"])
+
+
+def test_the_add_form_answer_keeps_every_other_key_as_before(tree):
+    body = view(notice_api(tree, actions=False))
+    assert body["writable"] is True and body["enabled"] is True and "error" not in body
+    missing = view(notice_api(tree, catalog=""))
+    assert missing["writable"] is False and missing["error"] == \
+        "the catalog is refused: the catalog file is missing"

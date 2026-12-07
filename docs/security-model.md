@@ -830,8 +830,9 @@ make one request or the index grow without limit. A source or session from the l
 pattern (an address, a session id), and only inside the console.
 
 **What it deliberately cannot do.** It never calls a model, so nothing it shows can steer
-one. It never displays configuration or secrets; for a keyed feed it shows the key's
-name, never the key. It cannot roll back the tuner (use
+one. It never displays secrets: for a keyed feed it shows the key's name, never the key,
+and its Settings screen shows configuration values only from a fixed allowlist (below). It
+cannot change `config.ini`. It cannot roll back the tuner (use
 `python -m agents tune --rollback N`) or change playbooks, scenarios or the overlay.
 
 **Host access is the control.** Anyone who can reach the loopback port and read the
@@ -839,6 +840,33 @@ container log (or knows `WINNIE_UI_TOKEN`) can use the console, and with actions
 approve a block. Restrict shell, Docker and SSM access on the host accordingly. With an
 external name set, add the VPN's access rules to that list: anyone they let reach the
 proxy needs only the token.
+
+### Settings screen
+
+The Settings screen's Configuration part (`GET /api/settings`, `agents/ui/settingsscreen.py`)
+lists `config.ini` as the console read it at start. It is built once, from the console's own
+parsed copy, and served through the same GET checks and sanitising boundary as every other
+answer. It reads no environment variable and has no write route.
+
+- **Values from an allowlist.** A value is shown only for a (section, key) pair on a fixed
+  list in the code: ports, limits, switches, model names and similar. Every other key, and
+  every key a later release adds, shows only "set" or "not set" until it is put on the list.
+- **Never shown, whatever the list says.** Every value in `[user_accounts]`; every key of a
+  `[connector.*]` section except `enabled`; any key whose name contains `secret`, `token`,
+  `password`, `key`, `credential`, `header`, `url` or `endpoint`. These rules are checked in
+  code on top of the list.
+- **Left off the list.** `[ssh] host_priv_key`, `[scenario] seed`, the endpoint, profile and
+  prompt keys of `[llm]` and `[agents]`, every key that holds a path, the keys that name
+  addresses or host names (bind addresses, `never_act_on`, `external_host`,
+  `sensor_addresses`, `ftp_pasv_address`) and every key under `[DEFAULT]`.
+- **Doc links from a fixed table.** A section's docs link comes from a table in the code,
+  never from the file, and opens the project's docs page in a new tab with no opener or
+  referrer.
+- **Known sources by name.** `[known_sources]` shows each entry's name and its number of
+  addresses and ranges, never an address.
+- **Errors in fixed text.** A file that cannot be read is named by the parser's error type;
+  the parser's own message, which can quote a line, and the file's path are not shown.
+  A section the console could not use is named with a message that holds no value.
 
 ## Fingerprinting
 

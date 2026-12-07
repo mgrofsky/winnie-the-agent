@@ -2357,6 +2357,43 @@ body.map-display:has(.sidebar) { display: block; }
   margin: var(--s4) 0;
 }
 
+.feed-add-notice:not(:empty) {
+  margin-bottom: var(--s4);
+}
+
+.feed-add-notice ul {
+  margin: var(--s2) 0 0;
+  padding-left: 1.2em;
+  list-style: disc;
+}
+
+/* Settings: one group per config.ini section inside the Configuration part. */
+.settings-group + .settings-group {
+  margin-top: var(--s5);
+}
+
+.settings-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--s3);
+  margin-bottom: var(--s2);
+}
+
+.settings-head h3 {
+  margin: 0;
+}
+
+.settings-group table {
+  table-layout: fixed;
+}
+
+.settings-group th:first-child,
+.settings-group td:first-child {
+  width: 40%;
+  overflow-wrap: anywhere;
+}
+
 .feed-samples {
   margin-top: var(--s2);
 }

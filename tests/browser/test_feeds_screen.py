@@ -274,3 +274,45 @@ def test_with_feeds_off_the_screen_says_so_and_is_read_only(feeds_off_lab, page)
     expect(page.locator("main")).to_contain_text("Threat feeds are off")
     assert_read_only(page)
     assert seen.problems() == []
+
+
+def add_notice(page):
+    return page.locator(".feed-add-notice")
+
+
+def test_the_add_form_notice_names_each_reason_and_what_turns_it_on(tmp_path, page):
+    console = start(tmp_path / "tree", actions=False, feeds_enabled=False)
+    try:
+        seen = open_feeds(page, console)
+        items = add_notice(page).locator("li")
+        expect(items).to_have_count(2)
+        expect(items.nth(0)).to_contain_text("[ui] actions is off")
+        expect(items.nth(0)).to_contain_text("--actions")
+        expect(items.nth(1)).to_contain_text("Set enabled = true under [feeds]")
+        expect(page.locator("main")).to_contain_text(
+            "Sigma, YARA and STIX rules are added here as rule sources")
+        assert_read_only(page)
+        assert seen.problems() == []
+    finally:
+        console.stop()
+
+
+def test_a_missing_catalog_is_named_above_the_add_form(tmp_path, page):
+    console = start(tmp_path / "tree")
+    try:
+        console.feeds.catalog.unlink()
+        seen = open_feeds(page, console)
+        expect(add_notice(page).locator("li")).to_have_count(1)
+        expect(add_notice(page)).to_contain_text("The feed catalog file is missing")
+        expect(page.get_by_role("button", name="Add feed")).to_be_disabled()
+        assert seen.problems() == []
+    finally:
+        console.stop()
+
+
+def test_a_usable_add_form_has_no_notice(signed_in, lab):
+    page, seen = signed_in
+    open_section(page, lab.base_url, "#/feeds")
+    expect(page.get_by_role("button", name="Add feed")).to_be_enabled()
+    expect(add_notice(page)).to_be_empty()
+    assert seen.problems() == []

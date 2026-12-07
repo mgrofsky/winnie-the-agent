@@ -608,8 +608,9 @@ stale_hours = 48
 # Whether this process fetches. Set false where the agents have no egress: they then only
 # match against the store that the process with egress fills in the shared state directory.
 #fetch = true
-# Defaults: detections/feeds/catalog.toml, and feeds.sqlite and feeds.toml in the agents'
-# state directory.
+# Defaults: feeds/catalog.toml under --detections-dir when that file exists, otherwise the
+# catalog that ships with Winnie (detections/feeds/catalog.toml, /app/detections/feeds/ in
+# the image); feeds.sqlite and feeds.toml in the agents' state directory.
 #catalog = /app/detections/feeds/catalog.toml
 #store = /agents/state/feeds.sqlite
 #operator_file = /agents/state/feeds.toml

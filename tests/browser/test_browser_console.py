@@ -31,6 +31,8 @@ SECTIONS = {
     "#/feeds": "Threat feeds",
     "#/rules": "Shipped rules",
 }
+# Sections past the tenth, reached from the navigation with no number key.
+UNNUMBERED = {"#/settings": "Settings"}
 
 # True if any element carries an inline event handler attribute or a javascript: URL.
 HANDLER_ATTRIBUTES = """() => [...document.querySelectorAll('*')].some((el) =>
@@ -41,7 +43,8 @@ HANDLER_ATTRIBUTES = """() => [...document.querySelectorAll('*')].some((el) =>
 def open_section(page, base_url: str, hash_: str) -> None:
     page.goto(f"{base_url}/{hash_}")
     page.wait_for_load_state("networkidle")
-    expect(page.get_by_role("heading", level=1).first).to_have_text(SECTIONS[hash_])
+    expect(page.get_by_role("heading", level=1).first).to_have_text(
+        {**SECTIONS, **UNNUMBERED}[hash_])
 
 
 def assert_nothing_injected(page) -> None:
@@ -98,7 +101,7 @@ def test_losing_the_session_shows_signed_out_and_stops(signed_in, lab):
 
 # ---- every section -------------------------------------------------------------------------
 
-@pytest.mark.parametrize("hash_", list(SECTIONS))
+@pytest.mark.parametrize("hash_", [*SECTIONS, *UNNUMBERED])
 def test_each_section_loads_without_console_errors_or_failed_requests(signed_in, lab, hash_):
     page, seen = signed_in
     open_section(page, lab.base_url, hash_)

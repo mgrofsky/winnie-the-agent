@@ -1614,7 +1614,7 @@ in the console's Feeds filter; nothing acts on it.
 [feeds]
 enabled = true
 #fetch = true              ; false: this process only matches (see Running anywhere)
-#catalog = /app/detections/feeds/catalog.toml   ; default: feeds/catalog.toml in the detections directory
+#catalog = /app/detections/feeds/catalog.toml   ; default: feeds/catalog.toml in --detections-dir if present, else the shipped one
 #store = /agents/state/feeds.sqlite             ; default: feeds.sqlite in the state directory
 #operator_file = /agents/state/feeds.toml       ; default: feeds.toml in the state directory
 #max_bytes = 67108864      ; per download, compressed and decompressed (1024 to 536870912)

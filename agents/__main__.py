@@ -138,7 +138,8 @@ UI_TOKEN_ENV = "WINNIE_UI_TOKEN"  # noqa: S105 - the variable's name, not a valu
 
 
 def _ui(args, cp: ConfigParser, base: Path, *, data_dir: Path, reports: Path, state: Path,
-        detections: Path, overlay: Path, source_state: Path, log_path: Optional[str]) -> dict:
+        detections: Path, overlay: Path, source_state: Path, log_path: Optional[str],
+        cfg_error: Optional[str] = None) -> dict:
     """Serve the operator console until interrupted. The token is never read from the
     config file: ``WINNIE_UI_TOKEN`` or a fresh one (``serve`` logs the sign-in link)."""
     from agents import knownsources
@@ -176,11 +177,16 @@ def _ui(args, cp: ConfigParser, base: Path, *, data_dir: Path, reports: Path, st
     except ValueError as exc:
         return {"error": str(exc)}
     map_label = clean_text(str(ui_cfg.get("map_label", "")), MAP_LABEL_MAX).strip()
+    # Why the console could not use a section, for the Settings screen; fixed text, or a
+    # message that names no configured value.
+    problems: dict[str, str] = {}
+    defaults_used = "a value is not valid, so it uses the defaults (see the console log)"
     try:
         respond_settings = runtime.respond_settings(cp)
     except ValueError as exc:
         log.warning("%s; the console uses the [respond] defaults", str(exc)[:200])
         respond_settings = RespondSettings()
+        problems["respond"] = defaults_used
     budget_state, token_cap = data_dir / "budget_state.json", None
     try:
         budget = BudgetConfig.from_config(cp, str(base), str(data_dir))
@@ -205,6 +211,7 @@ def _ui(args, cp: ConfigParser, base: Path, *, data_dir: Path, reports: Path, st
     except SightingsConfigError as exc:
         log.warning("%s; the console uses the [sightings] defaults", str(exc)[:200])
         sightings = SightingsSettings()
+        problems["sightings"] = defaults_used
     from agents import feeds
 
     feed_settings, feed_error = None, ""
@@ -213,6 +220,7 @@ def _ui(args, cp: ConfigParser, base: Path, *, data_dir: Path, reports: Path, st
     except feeds.ConfigError as exc:
         feed_error = str(exc)[:200]
         log.warning("%s; the console's Feeds screen is read-only", feed_error)
+        problems["feeds"] = feed_error      # names the key and its limits, never a value
     from agents import suricata
 
     try:
@@ -221,12 +229,19 @@ def _ui(args, cp: ConfigParser, base: Path, *, data_dir: Path, reports: Path, st
         suricata_on = suricata_settings.enabled
     except Exception:  # noqa: BLE001 - an unreadable [suricata] hides every rule title
         suricata_titles, suricata_on = None, False
+        problems["suricata"] = "a value is not valid, so it hides every rule title"
     try:
         from agents import rulematch
 
         rules_on = rulematch.RulesSettings.from_config(cp, state, detections).enabled
     except Exception:  # noqa: BLE001 - an unreadable [rules] counts as rule matching off
         rules_on = False
+        problems["rules"] = "a value is not valid, so it counts rule matching as off"
+    from agents.ui import settingsscreen
+
+    file_state, file_problem = settingsscreen.file_state(cp, cfg_error)
+    configuration = settingsscreen.configuration(settingsscreen.from_running(cp), file_state,
+                                                 file_problem, problems)
     from agents.actor import enabled as actor_enabled
 
     def shipped_rules():
@@ -266,7 +281,8 @@ def _ui(args, cp: ConfigParser, base: Path, *, data_dir: Path, reports: Path, st
               rules_on=rules_on, shipped_rules=shipped_rules,
               actor_enabled=actor_enabled(cp),
               # _run has refused a malformed [known_sources] before the console starts.
-              known_sources=knownsources.load(cp)[0])
+              known_sources=knownsources.load(cp)[0],
+              actions=settings.actions, configuration=configuration)
     try:
         serve(settings, api)
     except (ValueError, OSError) as exc:
@@ -899,7 +915,7 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
         results["ui"] = _ui(args, cp, base, data_dir=data_dir, reports=reports, state=state,
                             detections=detections, overlay=overlay,
                             source_state=source_state_path(args.source_state),
-                            log_path=log_path)
+                            log_path=log_path, cfg_error=cfg_error)
         return results
     if args.command == "learned":
         results["learned"] = _learned(args, cp, base, data_dir, log_path)

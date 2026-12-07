@@ -127,6 +127,7 @@
     feedAdd: "/api/feeds/add",
     feedRemove: "/api/feeds/remove",
     feedTest: "/api/feeds/test",
+    settings: "/api/settings",
   };
 
   const JUDGEMENTS = ["BENIGN", "SUSPICIOUS", "MALICIOUS"];
@@ -158,7 +159,10 @@
     { key: "map", label: "Map", hash: "#/map" },
     { key: "feeds", label: "Feeds", hash: "#/feeds" },
     { key: "rules", label: "Rules", hash: "#/rules" },
+    // Past the tenth: reached from the navigation, with no number key.
+    { key: "settings", label: "Settings", hash: "#/settings" },
   ];
+  const NUMBER_KEYS = 10;
 
   const state = {
     session: null,     // {csrf, actions, operator}; csrf is never shown
@@ -834,7 +838,7 @@
       ["Monitor", ["overview", "activity", "map"]],
       ["Investigate", ["records", "digests"]],
       ["Respond", ["queue", "playbooks"]],
-      ["System", ["decoy", "feeds", "rules"]],
+      ["System", ["decoy", "feeds", "rules", "settings"]],
     ];
     for (const [name, keys] of groups) {
       const group = el("div", { cls: "nav-group", attrs: { role: "group", "aria-label": name } },
@@ -845,7 +849,7 @@
         const a = link(sec.hash, icon(key), el("span", { cls: "nav-label", text: sec.label }));
         a.setAttribute("title", sec.label);
         a.setAttribute("aria-label", sec.label);
-        a.setAttribute("aria-keyshortcuts", String((i + 1) % 10));
+        if (i < NUMBER_KEYS) a.setAttribute("aria-keyshortcuts", String((i + 1) % 10));
         if (key === "queue") {
           shell.badge = el("span", { cls: "nav-badge" });
           shell.badge.hidden = true;
@@ -954,6 +958,7 @@
     if (a === "map" && !b) return { view: viewMap, key: "map" };
     if (a === "feeds" && !b) return { view: viewFeeds, key: "feeds" };
     if (a === "rules" && !b) return { view: viewRules, key: "rules" };
+    if (a === "settings" && !b) return { view: viewSettings, key: "settings" };
     return { view: viewNotFound, key: null };
   }
 
@@ -6049,9 +6054,12 @@
         "or restart the console with actions enabled."));
     }
     main.append(lists, testBox, add.node);
+    // Why the form below cannot be used, from the server's add_form; empty while it can.
+    const addNotice = el("div", { cls: "feed-add-notice", attrs: { "aria-live": "polite" } });
     const ctx = {
       actions,
       editable: false,
+      addNotice,
       testBox,
       say: (level, ...kids) => noticeBox.replaceChildren(notice(level, ...kids)),
       reload: () => refreshView("manual"),
@@ -6059,7 +6067,10 @@
     };
     ctx.form = feedForm(ctx);
     ctx.form.setEnabled(false);       // until the first answer says the file can be changed
-    add.body.append(ctx.form.node);
+    add.body.append(addNotice,
+      el("p", { cls: "muted", text: "Sigma, YARA and STIX rules are added here as rule sources: choose the " +
+        "kind sigma, yara or stix, and a file, archive, folder or taxii format." }),
+      ctx.form.node);
     return {
       refresh: (kind) => {
         // A background refresh redraws the lists; it waits while a key name is being typed.
@@ -6067,6 +6078,30 @@
         return fill(lists, () => apiGet(API.feeds), (data) => drawFeeds(obj(data), ctx), kind !== "initial");
       },
     };
+  }
+
+  // What each reason the add form cannot be used means, and what turns it on
+  // (agents/ui/feedscreen.py ADD_FORM_REASONS).
+  const ADD_FORM_REASON_TEXT = {
+    actions_off: "This console runs read-only ([ui] actions is off). Restart it with actions on: --actions, " +
+      "or docker-compose.ui-actions.yml under compose.",
+    feeds_unreadable: "[feeds] in config.ini cannot be read: ",
+    feeds_off: "Threat feeds are off. Set enabled = true under [feeds] in config.ini and restart the console.",
+    catalog_missing: "The feed catalog file is missing. Remove [feeds] catalog from config.ini to use the catalog " +
+      "that ships with Winnie, or point it at that file, and restart the console.",
+    catalog_refused: "The feed catalog is refused (the reason is above). Fix the file and reload this screen.",
+    feed_file_refused: "The feed file (feeds.toml in the state directory) is refused (the reason is above). " +
+      "Fix it by hand and reload this screen.",
+  };
+
+  // The notice above the add form: every reason it cannot be used, or nothing.
+  function addFormNotice(form, d) {
+    if (form.usable === true) return null;
+    const reasons = arr(form.reasons).filter((r) => lookup(ADD_FORM_REASON_TEXT, r, null));
+    if (!reasons.length) return null;
+    return notice("warn", el("p", { text: "Adding a feed or rule source is not available here:" }),
+      el("ul", null, reasons.map((r) => el("li", null, lookup(ADD_FORM_REASON_TEXT, r, ""),
+        r === "feeds_unreadable" ? str(d.error) + ". Fix it and restart the console." : null))));
   }
 
   // The rule the server applies to a key name set from the console (agents/ui/feedscreen.py).
@@ -6087,6 +6122,7 @@
     ctx.form.setFolderRule(folderRuleText(d.rule_folders === true));
     ctx.editable = ctx.actions && d.writable === true;
     ctx.form.setEnabled(ctx.editable);
+    setKids(ctx.addNotice, addFormNotice(obj(d.add_form), d));
     const out = [];
     if (d.available === false) {
       out.push(notice("bad", "The [feeds] settings in config.ini cannot be read (" + str(d.error) +
@@ -6526,6 +6562,118 @@
         testButton.disabled = !on;
       },
     };
+  }
+
+  // ---- screen: settings -----------------------------------------------------------------
+
+  // A docs page and anchor the server names from its fixed table, shown as text.
+  const DOC_RE = /^[a-z]+(-[a-z]+)*\.md(#[a-z0-9-]+)?$/;
+  const DOCS_HOST = "github.com";
+  const DOCS_PATH = "/mgrofsky/winnie-the-agent/blob/main/docs/";
+  // How the console read config.ini at start, from GET /api/settings' configuration.file.
+  const CONFIG_FILE_NOTE = {
+    none: ["warn", "This console was started without a config.ini; it runs on the defaults."],
+    empty: ["warn", "No settings were read from config.ini (no file, or nothing in it); every section uses its defaults."],
+    missing: ["bad", "The config.ini named when the console started does not exist; the console runs on the defaults."],
+    unreadable: ["bad", "config.ini could not be read, so the console runs on the defaults: "],
+  };
+
+  function viewSettings(route, main) {
+    setTitle("Settings");
+    // One bordered section per part; later parts sit beside Configuration.
+    const parts = el("div", { cls: "stack settings-parts" });
+    const config = section("Configuration");
+    parts.append(config.node);
+    main.append(pageHead("Settings"),
+      intro("How this sensor is set up. Configuration lists config.ini as this console read it when it " +
+        "started; a value is shown only for keys that hold no secret, path or address."),
+      el("p", { cls: "readonly-line", text: "These settings are changed in config.ini, not here. The SSH " +
+        "trap, the listeners, the match loop and this console read it when they start, so a change to " +
+        "their sections needs a restart of that process; the scheduled agents run reads it again at each run." }),
+      parts);
+    return {
+      refresh: (kind) => {
+        // The answer is what the console read at start; it changes only with a restart.
+        if (kind === "poll") return Promise.resolve(true);
+        return fill(config.body, () => apiGet(API.settings),
+          (data) => drawConfiguration(obj(obj(data).configuration)), kind !== "initial");
+      },
+    };
+  }
+
+  function drawConfiguration(c) {
+    const out = [];
+    const note = lookup(CONFIG_FILE_NOTE, c.file, null);
+    if (note) {
+      out.push(notice(note[0], note[1], c.file === "unreadable" ? str(c.error) + "." : null));
+    }
+    if (c.cut === true) {
+      out.push(el("p", { cls: "muted", text: "Only the first sections and keys are listed; the file holds more." }));
+    }
+    for (const raw of arr(c.sections)) {
+      const s = obj(raw);
+      const name = str(s.name);
+      if (!name) continue;
+      const doc = str(s.doc);
+      const head = el("div", "settings-head",
+        el("h3", { cls: "mono", text: "[" + name + "]" }),
+        DOC_RE.test(doc) ? docLink(s.doc_url, "docs/" + doc) : null);
+      const group = el("div", "settings-group", head);
+      if (str(s.problem)) {
+        group.append(notice("bad", "The console could not use this section: " + str(s.problem) + "."));
+      }
+      if (name === "known_sources") {
+        group.append(knownSourcesList(obj(c.known_sources)));
+      } else {
+        const keys = arr(s.keys).map(obj).filter((k) => str(k.key));
+        group.append(keys.length ? table([{ label: "Key" }, { label: "Value" }],
+          keys.map((k) => ({ cells: [mono(k.key), settingValue(k)] })), { short: true })
+          : el("p", { cls: "muted", text: "No keys." }));
+      }
+      out.push(group);
+    }
+    if (!arr(c.sections).some((s) => obj(s).name === "known_sources") && c.file !== "none") {
+      out.push(el("div", "settings-group",
+        el("div", "settings-head", el("h3", { cls: "mono", text: "[known_sources]" })),
+        el("p", { cls: "muted", text: "No known sources ([known_sources] is absent)." })));
+    }
+    if (!out.length) out.push(empty("No settings were read."));
+    return out;
+  }
+
+  // A section's docs page, from the server's fixed table: a link only to the project's docs
+  // on the one docs host, opened in a new tab with no opener or referrer; otherwise text.
+  function docLink(value, label) {
+    let u = null;
+    try {
+      u = new URL(str(value));
+    } catch (err) {
+      u = null;
+    }
+    if (!u || u.protocol.slice(0, -1) !== "https" || u.username || u.password ||
+        u.hostname !== DOCS_HOST || !u.pathname.startsWith(DOCS_PATH)) {
+      return el("span", { cls: "muted", text: label });
+    }
+    return el("a", { attrs: { href: u.href, target: "_blank", rel: "noopener noreferrer" }, text: label });
+  }
+
+  // A key's value when the server sends one; otherwise only whether it is set.
+  function settingValue(k) {
+    if (typeof k.value === "string") {
+      return k.value ? el("span", { cls: "mono wrap", text: k.value }) : el("span", { cls: "faint", text: "(empty)" });
+    }
+    return el("span", { cls: k.set === true ? "muted" : "faint", text: k.set === true ? "set" : "not set" });
+  }
+
+  // [known_sources] by entry name with a count, as python -m agents known prints it.
+  function knownSourcesList(k) {
+    if (str(k.error)) {
+      return notice("bad", "[known_sources] is malformed: " + str(k.error) + ". The agents refuse to run until it is fixed.");
+    }
+    const entries = arr(k.entries).map(obj).filter((e) => str(e.name));
+    if (!entries.length) return el("p", { cls: "muted", text: "No entries." });
+    return table([{ label: "Entry" }, { label: "Addresses and ranges", num: true }],
+      entries.map((e) => ({ cells: [mono(e.name), num(e.networks)] })), { short: true });
   }
 
   // ---- screen: not found ----------------------------------------------------------------
