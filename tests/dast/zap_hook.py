@@ -13,6 +13,7 @@ from 127.0.0.1:<port> inside the container to the same port on ``host.docker.int
 ZAP still addresses the console as 127.0.0.1 and the console still sees a loopback Host.
 """
 
+import hashlib
 import json
 import os
 import socket
@@ -23,6 +24,18 @@ import urllib.request
 
 WORK = "/zap/wrk"
 SCAN = os.environ.get("ZAP_SCAN", "scan")
+# One operator indicator (synthetic values), so the scan reaches the indicator save route.
+DAST_INDICATORS = """\
+[[indicators]]
+id = "dast-lab-ua"
+type = "user_agent"
+match = "prefix"
+value = "DastLab/"
+label = "DAST lab client"
+confidence = "low"
+sources = ["https://example.com/dast-lab"]
+reported = "2026-01-15"
+"""
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -128,6 +141,17 @@ def zap_started(zap, target):
             request=("POST %s/api/settings/known/%s HTTP/1.1\r\nHost: %s\r\n"
                      "Content-Type: application/json\r\nContent-Length: %d\r\n\r\n%s"
                      % (base, route, host, len(body), body)), followredirects="false")
+    # The operator indicator file: a save of one text with the hash of that text, confirmed
+    # over no file, which is answered 200 each time it is sent again (the file then already
+    # holds the text).
+    body = json.dumps({"text": DAST_INDICATORS, "confirmed": True,
+                       "confirm_hash": hashlib.sha256(DAST_INDICATORS.encode()).hexdigest(),
+                       "file_sha256": "none"})
+    for _ in range(2):
+        zap.core.send_request(
+            request=("POST %s/api/settings/indicators/save HTTP/1.1\r\nHost: %s\r\n"
+                     "Content-Type: application/json\r\nContent-Length: %d\r\n\r\n%s"
+                     % (base, host, len(body.encode()), body)), followredirects="false")
 
 
 def _view_hash(zap, base, approval):

@@ -31,7 +31,7 @@ from pydantic import (BaseModel, ConfigDict, Field, ValidationError, field_valid
 from agents import analyses, chain, feedparse, feedstore, identity, sigmamatch
 from agents.analyses import AnalysisStore, Keyed
 from agents.behaviours import BehaviourMatch, RuleSet
-from agents.indicators import IndicatorMatch, IndicatorSet
+from agents.indicators import MAX_RECORD_MATCHES, IndicatorMatch, IndicatorSet
 from agents.rdns import PtrLookup
 from agents.llm import (
     JsonLLM,
@@ -742,7 +742,9 @@ class TriageRecord(Strict):
     # Indicator entries and behaviour rules the campaign matched (``agents.indicators``,
     # ``agents.behaviours``). Shown and usable in playbook conditions; they never feed
     # judgement, high_signal, blocklist reasons or exports.
-    indicator_matches: list[IndicatorMatch] = Field(default_factory=list, max_length=20)
+    # At most MAX_MATCHES shipped matches, then at most MAX_OPERATOR_MATCHES operator ones.
+    indicator_matches: list[IndicatorMatch] = Field(default_factory=list,
+                                                    max_length=MAX_RECORD_MATCHES)
     behaviours: list[BehaviourMatch] = Field(default_factory=list, max_length=100)
     # Campaigns: the first FILES_KEPT file writes and deletes (``FileEntry``), each captured
     # upload with its hash feed matches; empty on records written before they existed.
@@ -2129,7 +2131,7 @@ def with_findings(record: TriageRecord, indicators: list[IndicatorMatch],
     """``record`` with its indicator and behaviour matches. Only these two fields change."""
     if not indicators and not behaviours:
         return record
-    return record.model_copy(update={"indicator_matches": list(indicators)[:20],
+    return record.model_copy(update={"indicator_matches": list(indicators)[:MAX_RECORD_MATCHES],
                                      "behaviours": list(behaviours)[:100]})
 
 

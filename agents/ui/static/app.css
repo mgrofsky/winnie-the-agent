@@ -2526,6 +2526,63 @@ body.map-display:has(.sidebar) { display: block; }
   }
 }
 
+/* Settings: the Indicators part. The text area takes the part's width; the example and
+   the problems wrap inside it. */
+.indicator-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  margin-top: var(--s3);
+  min-width: 0;
+}
+
+.indicator-form textarea {
+  width: 100%;
+  min-width: 0;
+  min-height: 16em;
+  font-family: var(--font-mono);
+  white-space: pre;
+  overflow-wrap: normal;
+  overflow-x: auto;
+  resize: vertical;
+}
+
+.indicator-form > .confirm {
+  margin: var(--s3) 0 0;
+}
+
+.indicator-example pre,
+.indicator-problems {
+  max-width: 100%;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.indicator-problems {
+  margin: var(--s2) 0 0;
+  padding-left: 1.2em;
+}
+
+.indicator-ids {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.tag-operator {
+  margin-left: var(--s2);
+}
+
+@media (max-width: 760px) {
+  .indicator-form > .confirm .kv {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+
+  .indicator-form > .confirm .kv dd {
+    margin-bottom: var(--s2);
+  }
+}
+
 .feed-samples {
   margin-top: var(--s2);
 }

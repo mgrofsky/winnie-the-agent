@@ -901,6 +901,53 @@ above).
   the parser's own message, which can quote a line, and the file's path are not shown.
   A section the console could not use is named with a message that holds no value.
 
+### Operator indicators from the console
+
+The Settings screen's Indicators part (`agents/ui/indicatorscreen.py` over
+`agents/ui/textfilescreen.py`) writes one file, `indicators.toml` in the state folder. The
+shipped indicator files are never written.
+
+- **Who.** A signed-in session on a console with actions on, through `POST
+  /api/settings/indicators/save` with the Origin, session and CSRF checks every console
+  write has. A read-only console answers 403 and writes nothing.
+- **Caps.** The request body is at most 513 KiB, refused before it is read; the text at
+  most 256 KiB and 200 entries. A text is refused whole when it is not TOML of the shipped
+  shape, holds a key or table the models do not know, has an entry the model refuses,
+  repeats an id or uses a shipped id, or holds a control or invisible character other than
+  newline and tab. That character test runs over the raw text and again over every parsed
+  string of every entry (each field, list item and key), so a TOML escape such as
+  `"‮"` is refused too, naming the entry and the field. When the pipeline or the
+  console loads the file, an entry with such a string is left out and reported. The
+  parser's nesting is bounded by a caught recursion error.
+- **The write.** The file is read and written without following a link, under a lock
+  opened without following a link, owner-only (0600), through a temporary file that is
+  synced and read back through the same check before it replaces the file. A file that
+  cannot be read refuses the save (503).
+- **The confirmation.** A change that adds an entry or changes what an entry matches or
+  names (`type`, `match`, `value`, `protocol`, `class`, `confidence`, `framework`, `tool`,
+  `techniques`), and any save over a file whose content is refused, is saved only with
+  `confirm_hash`, the SHA-256 of the text the operator confirmed, and `file_sha256`, the
+  SHA-256 of the file the confirmation was shown against. A confirmed save over a file
+  changed since is asked about again with the lists as they now are, also when that change
+  alone would need no confirmation. A save that needs no confirmation (a comment, label or
+  removal) carries no file hash and is written over the file as it is then.
+- **The audit record.** Each save first writes `reports/response/*-indicators-*.json` (who,
+  when, a change id, the ids added, changed and removed, the SHA-256 of the text before and
+  after), synced to disk with its folder, and with that folder's parent when the write
+  creates the folder. A refused save leaves no record; a write that
+  fails after the record leaves a second record with the same change id, marked failed.
+  Nothing in the sensor sends `reports/response/` off the machine.
+- **What a match can change.** An indicator match is stored on the records triage writes
+  after the change and shown in the console. It is read by the record's identity, the
+  client families of `agents/chain.py`, a playbook that uses
+  `indicator_confidence_at_least` (a trigger; no shipped playbook uses it) and the actor
+  assessment, where a `research` class match on a quiet source gives "Research scanner"
+  with no model call. It never changes a judgement, a high-signal count, a blocklist
+  reason or an export, and it never changes a record already written.
+- **Drawn as text.** The file's text, its problems and every label are drawn as text,
+  never as HTML; a refused file is shown with its control and invisible characters
+  replaced.
+
 ## Fingerprinting
 
 The source is public, so assume the attacker has read it. What they can and cannot use:

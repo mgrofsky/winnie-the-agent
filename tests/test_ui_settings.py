@@ -315,7 +315,7 @@ def test_the_route_answers_the_configuration_it_was_given_and_nothing_writes_it(
     api = Api(tree.api_paths(), cache_seconds=0, configuration=built)
     status, body = api.get("/api/settings", {})
     assert status == 200 and body["configuration"] == built
-    assert set(body) == {"configuration", "known_sources"}
+    assert set(body) == {"configuration", "known_sources", "indicators"}
     assert api.post("/api/settings", {}) == (404, {"error": "not found"})
     bare = Api(tree.api_paths(), cache_seconds=0)
     status, body = bare.get("/api/settings", {})

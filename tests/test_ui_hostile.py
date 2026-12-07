@@ -324,6 +324,49 @@ def test_hostile_known_sources_form_values_are_refused_without_echo(tree):
         assert "<script>" not in body["error"] and "\x1b" not in body["error"]
 
 
+HOSTILE_INDICATOR_TEXTS = [
+    "a = " + "[" * 5000 + "]" * 5000 + "\n",                     # deep nesting
+    "a = " + "{b = " * 3000 + "1" + "}" * 3000 + "\n",
+    'x = "' + "y" * 300_000 + '"\n',                             # a huge string
+    "[[indicators]]\n" * 5000,                                   # thousands of entries
+    '[[indicators]]\nid = "op-аdmin"\n',                    # a look-alike in an id
+    '[[indicators]]\nid = "op-a"\nlabel = "\x07\x1b[31m‮"\n',  # control characters
+]
+
+
+@pytest.mark.parametrize("text", HOSTILE_INDICATOR_TEXTS)
+def test_a_hostile_indicator_text_is_refused_without_a_write(tree, text):
+    from agents import indicators
+
+    api = Api(tree.api_paths(), cache_seconds=0, actions=True)
+    status, body = api.post("/api/settings/indicators/save", {"text": text,
+                                                              "confirmed": True})
+    assert status == 400 and body["problems"]
+    blob = json.dumps(body, ensure_ascii=False)
+    assert len(blob) < 20_000
+    for bad in ("\x07", "\x1b", "‮"):
+        assert bad not in blob
+    assert not indicators.operator_path(tree.state).exists()
+    assert not (tree.reports / "response").exists() or not list(
+        (tree.reports / "response").glob("*-indicators-*.json"))
+
+
+@pytest.mark.parametrize("text", HOSTILE_INDICATOR_TEXTS + [
+    '[[indicators]]\nid = "op-a"\nlabel = "<script>alert(1)</script><img src=x onerror=1>"\n'])
+def test_a_hostile_indicator_file_comes_back_bounded_without_hidden_characters(tree, text):
+    from agents import indicators
+
+    indicators.operator_path(tree.state).write_text(text)
+    api = Api(tree.api_paths(), cache_seconds=0, actions=True)
+    status, body = api.get("/api/settings", {})
+    assert status == 200
+    part = body["indicators"]
+    assert part["file"] == "refused" and part["problems"] and part["operator"] == 0
+    assert len(part["text"]) <= indicators.OPERATOR_MAX_BYTES
+    for bad in ("\x07", "\x1b", "‮"):
+        assert bad not in json.dumps(part, ensure_ascii=False)
+
+
 def test_oversize_line_in_a_session_range_still_replays(tree, monkeypatch):
     monkeypatch.setattr(logindex, "MAX_LINE_BYTES", 1024)
     with open(tree.log, "a", encoding="utf-8") as f:

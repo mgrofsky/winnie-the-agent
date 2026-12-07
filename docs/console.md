@@ -51,8 +51,8 @@ and [operations.md](operations.md#rules).
 
 ## Settings
 
-Settings sits in the System group of the navigation. It has two parts: Known sources and
-Configuration.
+Settings sits in the System group of the navigation. It has three parts: Known sources,
+Indicators and Configuration.
 
 ### Known sources
 
@@ -101,6 +101,52 @@ the action, the entry name, the addresses and ranges before and after, and a `ch
 synced to disk before the file is changed. A write that fails after its record leaves a
 second record with the same `change` id, marked `"result": "failed"`. A save that replaced a
 refused file records `replaced_unreadable_file`.
+
+### Indicators
+
+The Indicators part holds the operator's own indicators, beside the shipped ones in
+`detections/indicators/`, which are never changed here. They are stored in
+`indicators.toml` in the state folder, as TOML text in the format of the shipped files
+(`detections/README.md`, "Operator indicators"; see also
+[configuration.md](configuration.md#operator-indicators)).
+
+- **Counts.** How many shipped and how many operator indicators are loaded, or that
+  `[indicators] enabled` is off, which turns both off.
+- **The text.** The file's whole text in a text area, with Save. An empty text removes the
+  file. An example to start from is shown below it, with synthetic values.
+- **Problems.** A save that is refused lists each problem, naming the entry by position
+  and id and the field. A file on disk that is refused is shown as it is, with its
+  problems, and Save replaces it after a confirmation that says so, also when the new text
+  is empty or only comments. A file that cannot be read (a link, not a regular file, a
+  read error) is named, and Save is refused until it is fixed by hand.
+- **Confirmation.** A save that adds an entry, or changes an entry's `type`, `match`,
+  `value`, `protocol`, `class`, `confidence`, `framework`, `tool` or `techniques` (also to
+  or from empty), asks first. It lists the ids added, changed and removed and says: new
+  records are labelled by these from the next triage run; a `research` class indicator can
+  label a quiet source "Research scanner" in the actor assessment; a playbook that uses
+  `indicator_confidence_at_least` can be triggered by them; an entry's framework or tool
+  name joins it to the family of that name in the chain and client-mix rules. A comment,
+  label or removal needs no confirmation.
+- **When it takes effect.** At the next pipeline run, for the records it writes; existing
+  records keep their matches. The console's own provenance, Rules screen and counts follow
+  the file at once.
+- **The Rules screen.** Operator indicators are listed with the shipped ones, marked
+  "operator", with the same on/off switch.
+
+`POST /api/settings/indicators/save` takes `text` (the whole file), `confirmed`,
+`confirm_hash` and `file_sha256`. A refused text is answered 400 with `problems`. A change
+that needs the confirmation is answered 409 with `needs_confirmation`, `confirm_hash` (the
+SHA-256 of the text), `file_sha256` (the SHA-256 of the file on disk, or `none` for no
+file), `added`, `changed` and `removed` (the first 20 of each), `more` and
+`replaces_refused_file`. The confirmed save sends the same text with both hashes. A
+different text is not saved under them, and a file changed since (by another console or
+by hand) is answered 409 again with the lists as they now are, which the screen shows as a
+new confirmation. A file that cannot be read is answered 503. Each save
+writes an audit record to `reports/response/` (`*-indicators-*.json`: who, when, a change
+id, the ids added, changed and removed, and the SHA-256 of the text before and after)
+before the file, synced to disk with its folder (and, when the write creates the folder,
+with that folder's parent). A write that fails after its record leaves
+a second record with the same change id, marked `"result": "failed"`.
 
 ### Configuration
 

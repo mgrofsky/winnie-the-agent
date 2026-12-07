@@ -237,6 +237,8 @@ def start(root: Path | str, port: int = 0, token: str = "",
                   sensor="fixture", map_home=(40.7, -74.0), map_label="Lab sensor",
                   feed_settings=feeds, feed_transport=transport, feed_resolver=lab_resolver,
                   rules_on=True, shipped_rules=lab_shipped_rules,
+                  # [indicators] on, as a console started from config.ini has it.
+                  indicators=load_indicators(),
                   actions=actions, configuration=lab_configuration(),
                   **({"known_sources": known_sources} if known_sources is not None else {}))
         server = build_server(UiSettings(bind="127.0.0.1", port=port, token=token,

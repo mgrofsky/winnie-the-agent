@@ -141,7 +141,44 @@ class `scanner`, below), else `unidentified`. The label comes from the match: th
 with "-like", the entry's `tool`, or the rule label up to its first colon. A `tool` entry
 without a `tool` name, such as a reconnaissance path, stays in the findings and gives no
 identity. See [operations.md](../docs/operations.md#what-this-is). Client strings are trivially changed, so client entries are low confidence. Add
-your own entries, including addresses, in another file.
+your own entries, including addresses, as operator indicators (below).
+
+### Operator indicators
+
+An operator's own indicators live in `indicators.toml` in the state folder, in the format
+above, and are edited from the console's Settings screen (Indicators) or by hand. The
+shipped files stay as they are.
+
+    [[indicators]]
+    id = "example-lab-scanner-ua"
+    type = "user_agent"
+    match = "prefix"
+    value = "ExampleScan/"
+    tool = "ExampleScan"
+    class = "tool"
+    label = "ExampleScan, an in-house test scanner"
+    confidence = "high"
+    sources = ["https://example.com/examplescan"]
+    reported = "2026-01-15"
+
+- The file holds only `[[indicators]]` entries: up to 200, at most 256 KiB, with no control
+  or invisible character other than newline and tab, written out or as a TOML escape. At
+  load an entry holding one is left out and reported.
+- They load after the shipped entries. An id a shipped entry uses, or one repeated in the
+  file, is left out and reported; a shipped entry is never replaced.
+- A file that cannot be read or whose content is refused is left out whole and reported;
+  the shipped entries still apply.
+- `[indicators] enabled = false` turns them off with the shipped ones, and the Rules screen
+  switches them on and off as it does a shipped entry, marked "operator".
+- A match labels the records written from the next triage run on. It never changes a
+  judgement, a blocklist reason or an export.
+- A record keeps its strongest 20 shipped matches as it does with no operator file, then
+  up to 10 operator matches of its own, strongest first, so an operator entry never takes
+  the place of a shipped match.
+
+The limits and the order are in
+[configuration.md](../docs/configuration.md#operator-indicators); the Settings part in
+[console.md](../docs/console.md#indicators).
 
 ## Network classes
 

@@ -2995,6 +2995,28 @@ off. The rule files stay as shipped. The console's Rules screen writes it
 - A file that is refused (too large, not TOML, the wrong shape, a link or not a regular
   file) is logged and the shipped defaults apply. The Rules screen shows the reason and
   keeps its switches read-only until the file is fixed or removed.
+- The choices apply to operator indicators as to shipped ones.
+
+### Adding an indicator from the console
+
+With actions on (`[ui] actions = true` or `--actions`), the Settings screen's Indicators
+part adds the operator's own indicators, kept in `indicators.toml` in the state folder:
+
+1. Open Settings. The Indicators part shows the file's text, or nothing when there is no
+   file; the example below the text area is a starting point.
+2. Add an `[[indicators]]` entry in the format of `detections/indicators/*.toml`
+   (`detections/README.md`), with an id no shipped indicator uses, and choose Save.
+3. A refused text lists each problem by entry and field; fix them and save again.
+4. Read the confirmation (the ids added, changed and removed, and what a match can do)
+   and choose Save. An audit record is written to `reports/response/` first. When the file
+   changed after the confirmation was shown (another console, or an edit by hand), a new
+   confirmation lists the changes as they now are.
+5. Check it on the Rules screen, where the entry is listed marked "operator", or with
+   `python -m agents behaviours --log <file>`, which reads the file too.
+
+The next pipeline run labels the records it writes; existing records keep their matches.
+An empty text removes the file. A file edited by hand is read the same way, and the
+console follows it at once (see [configuration.md](configuration.md#operator-indicators)).
 
 ## Operator console
 
