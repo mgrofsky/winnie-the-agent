@@ -169,9 +169,18 @@ DEFAULT_PULSE_NAME = "Honeypot sources"
 DEFAULT_DESCRIPTION = ("Source addresses and uploaded file hashes seen by a honeypot sensor. "
                        "Each source completed a connection and did more than probe.")
 DEFAULT_TAGS = ("honeypot",)
+# The pulse lookup (``agents.otxlookup``): which pulses name a source address or an
+# upload's hash, shown in the actor assessment only.
+LOOKUP_MODES = ("off", "read", "on")
+LOOKUP_DEFAULTS = {"lookup_max_per_run": 20, "lookup_max_per_day": 200, "lookup_ttl_days": 7}
+LOOKUP_BOUNDS = {"lookup_max_per_run": (1, 200), "lookup_max_per_day": (1, 5000),
+                 "lookup_ttl_days": (1, 90)}
+LOOKUP_AUTHORS_MAX = 20
+_AUTHOR_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 KNOWN_KEYS = {"enabled", "submit", "dry_run", "hashes", "secret_env", "secret_file",
               "pulse_name", "description", "tags", "tlp", "public", "candidates_file",
-              "addresses_file", *DEFAULTS}
+              "addresses_file", "lookup", "lookup_hashes", "lookup_authors", *DEFAULTS,
+              *LOOKUP_DEFAULTS}
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _PULSE_ID_RE = re.compile(r"^[0-9A-Za-z]{24}$")
@@ -210,6 +219,19 @@ class OtxSettings:
     max_entries: int = DEFAULTS["max_entries"]
     candidates_file: Optional[str] = None
     addresses_file: Optional[str] = None
+    # The pulse lookup: "off", "read" (this process reads the stored answers only) or "on"
+    # (this process also asks OTX).
+    lookup: str = "off"
+    lookup_hashes: bool = True
+    lookup_authors: tuple = ()
+    lookup_max_per_run: int = LOOKUP_DEFAULTS["lookup_max_per_run"]
+    lookup_max_per_day: int = LOOKUP_DEFAULTS["lookup_max_per_day"]
+    lookup_ttl_days: int = LOOKUP_DEFAULTS["lookup_ttl_days"]
+
+    @property
+    def candidate_hashes(self) -> bool:
+        """Whether the candidates carry upload hashes: for the submission or the lookup."""
+        return self.hashes or (self.lookup != "off" and self.lookup_hashes)
 
     @classmethod
     def from_config(cls, config) -> "OtxSettings":
@@ -234,8 +256,8 @@ class OtxSettings:
             return cls()
 
         def num(name: str):
-            default = DEFAULTS[name]
-            lo, hi = BOUNDS[name]
+            default = DEFAULTS[name] if name in DEFAULTS else LOOKUP_DEFAULTS[name]
+            lo, hi = BOUNDS[name] if name in BOUNDS else LOOKUP_BOUNDS[name]
             try:
                 value = type(default)(sec.get(name, str(default)).strip())
             except ValueError:
@@ -275,12 +297,29 @@ class OtxSettings:
         public = flag("public", False)
         if public and tlp in ("amber", "red"):
             raise ConfigError("a public pulse cannot be TLP amber or red")
+        raw_lookup = sec.get("lookup", "false").strip().lower()
+        if raw_lookup == "read":
+            lookup = "read"
+        else:
+            lookup = "on" if flag("lookup", False) else "off"
+        if lookup == "on" and not (secret_env or files["secret_file"]):
+            raise ConfigError("lookups need secret_env or secret_file")
+        authors = tuple(dict.fromkeys(
+            a for a in re.split(r"[\s,]+", sec.get("lookup_authors", "")) if a))
+        if len(authors) > LOOKUP_AUTHORS_MAX or any(not _AUTHOR_RE.fullmatch(a)
+                                                    for a in authors):
+            raise ConfigError(f"lookup_authors must be at most {LOOKUP_AUTHORS_MAX} OTX "
+                              "user names")
         return cls(enabled=True, submit=submit, dry_run=dry_run, hashes=flag("hashes", True),
                    secret_env=secret_env, pulse_name=pulse_name, description=description,
                    tags=tags, tlp=tlp, public=public, **files,
                    max_per_run=num("max_per_run"), max_per_day=num("max_per_day"),
                    expiration_days=num("expiration_days"),
-                   lookback_days=num("lookback_days"), max_entries=num("max_entries"))
+                   lookback_days=num("lookback_days"), max_entries=num("max_entries"),
+                   lookup=lookup, lookup_hashes=flag("lookup_hashes", True),
+                   lookup_authors=authors, lookup_max_per_run=num("lookup_max_per_run"),
+                   lookup_max_per_day=num("lookup_max_per_day"),
+                   lookup_ttl_days=num("lookup_ttl_days"))
 
 
 def candidates_path(settings: OtxSettings, default_dir) -> Path:
@@ -491,13 +530,15 @@ def write_candidates(settings: OtxSettings, records: Iterable[TriageRecord], net
                      path, *, uploads_dir=None, cap: int = 0,
                      now: Optional[datetime.datetime] = None, dry_run: bool = False) -> dict:
     """Write the candidates file atomically (run-all). ``uploads_dir`` is the quarantine,
-    read only when ``hashes`` is on; ``cap`` its per-file limit."""
+    read only when ``hashes`` (or, with the lookup on, ``lookup_hashes``) is on; ``cap``
+    its per-file limit."""
     now = now or datetime.datetime.now(UTC)
     since = now - datetime.timedelta(days=settings.lookback_days)
-    uploads = read_uploads(uploads_dir, cap, since) if settings.hashes and uploads_dir \
+    hashes = settings.candidate_hashes
+    uploads = read_uploads(uploads_dir, cap, since) if hashes and uploads_dir \
         and cap > 0 else []
     items = select_candidates(records, networks, now, settings.lookback_days, uploads,
-                              settings.hashes)
+                              hashes)
     items, dropped = fit_candidates(items, now)
     if dropped:
         log.warning("OTX: %d candidates left out to keep the file under %d bytes", dropped,
