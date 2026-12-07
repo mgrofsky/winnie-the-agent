@@ -136,7 +136,7 @@ Each address counted once under the most serious thing it did:
 
 Connection open, close, limit, and error lines make 17.7% of events and have no address row.
 
-- The largest single activity by volume is toll fraud: 306,064 events, 40.3% of all events,
+- The largest single activity by volume is toll fraud: 306,064 events, 40.3% of visitor events,
   from 98 addresses.
 
 ## Concentration

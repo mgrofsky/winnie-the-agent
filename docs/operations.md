@@ -1842,7 +1842,7 @@ fetch.
   same way, and sends the key header only to the first host. Custom feeds cannot set it.
 - `show_titles` (true or false, default true) on a rule source's `[catalog.<id>]` table or
   `[[custom]]` entry shows or hides its rule titles and authors
-  ([Hiding titles](#what-a-match-looks-like)). A list source refuses it.
+  ([Hiding titles](#what-a-match-looks-like-1)). A list source refuses it.
 - `[titles] hidden = ["<source id>", ...]` lists the rule sources whose titles stay hidden
   after the source is gone: distinct source ids, at most 500. The Feeds screen rewrites it
   on every change it makes; a source that exists and shows its titles is never hidden by it.
@@ -1902,7 +1902,7 @@ stale badge, the next run and the last error. With actions on it also:
 - shows or hides a rule source's titles with its "Show rule titles" switch
   (`POST /api/feeds/titles` with `{"id", "show_titles"}`): hiding covers matches already
   stored, and showing applies to matches stored from then on
-  ([Hiding titles](#what-a-match-looks-like));
+  ([Hiding titles](#what-a-match-looks-like-1));
 - tests a saved feed or the one being added.
 
 Every change is checked as `feeds.toml` is, and a custom URL must be https, port 443, with no
@@ -2819,6 +2819,8 @@ refused with the number that matched, and nothing is decided. Each audit record 
 `reports/response/` carries `batch` (`id`, `size`, `via: cli`), shared by the decisions of
 one command.
 
+### Behaviour report
+
 To see what the behaviour rules and indicators match over a log, run `behaviours`:
 
 ```bash
@@ -2835,7 +2837,7 @@ It prints JSON with:
 - `regular_interval`: per `regular_interval` rule, the verified sources with any
   authentication attempt on a campaign (`sources_with_attempts`), the sources the rule
   matched (`sources_matched`) and their `share`, in all and per service;
-- `rules_off_by_choice`: the shipped rules turned off in `rule_choices.toml`
+- `rules_off_by_choice`: the rule ids turned off in `rule_choices.toml`
   ([Rule choices](#rule-choices)), as `behaviour <id>` or `indicator <id>`, and
   `rule_choices_error` when that file is refused;
 - `inactive_rules`: the behaviour rules waiting for their data file, each with the reason

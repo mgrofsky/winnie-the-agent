@@ -764,7 +764,7 @@ loopback, and the bind guard is unchanged. What changes:
   fails a check is refused on its own; the others are decided. The whole body is checked
   before anything is decided, and more than 200 items is refused outright.
 - The Rules screen's changes (`POST /api/rules/switch`, `POST /api/rules/bulk_off`) pass
-  the same checks. A switch names a shipped rule by kind and id; anything else is a 404.
+  the same checks. A switch names a shipped rule by kind and id; an unknown id is a 404.
   The bulk action applies only the list its preview showed: the apply reads the records
   again and refuses a different list (409), a cut window and a source that is not on. Each
   change writes its audit record before `rule_choices.toml`, which is written owner only

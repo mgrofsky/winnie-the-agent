@@ -382,7 +382,7 @@ process with the file and the reason, `python -m agents behaviours --validate` l
 (with the reason and the file's own `enabled`), and every other rule loads. Over a log,
 `python -m agents behaviours` also reports the shipped rules turned off by choice
 (`rules_off_by_choice`) and a refused choices file (`rule_choices_error`); the report's
-fields are listed in [docs/operations.md](../docs/operations.md#deciding-several-queue-items).
+fields are listed in [docs/operations.md](../docs/operations.md#behaviour-report).
 
 `artex.toml` ships two rules. `artex-api-wordlist` (`path_set`, medium confidence, `min_paths = 40`,
 `min_distinctive = 5`, `window_seconds = 600`) reads the ARTEX api-recon wordlist,

@@ -41,7 +41,7 @@ and duplicate export lines are left out.
 
 - A few sources make most of the traffic: the busiest 1% of addresses (43) sent 87.7% of
   events, and 86.9% of addresses appeared on one day only.
-- The largest single activity by volume is toll fraud: 306,064 events, 40.3% of all events,
+- The largest single activity by volume is toll fraud: 306,064 events, 40.3% of visitor events,
   from 98 addresses.
 
 Figures by protocol and activity, with more charts:
