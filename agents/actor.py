@@ -14,8 +14,9 @@ stage reads the source's triage records and writes one assessment in a fixed for
 Evidence rows are built in code only. Text a visitor chose (announced clients, host
 names) and third-party text (OTX pulse names, authors and adversaries) is cleaned, clipped
 and quoted, and every list is bounded. An OTX pulse names a group only when it lists the
-source address, its author is one the operator declared (``[connector.otx]
-lookup_authors``) and its adversary is set. A deterministic rule set gives
+source address, OTX sent its author exactly as one the operator declared
+(``[connector.otx] lookup_authors``) and its adversary is set. OTX rows take at most half
+of the prior-activity rows. A deterministic rule set gives
 the first answer. With ``[actor] model`` on, the analyst model may be asked for sources
 worth a call; it sees the numbered rows (never a transcript) as untrusted data and
 returns only a label, a confidence and row numbers, which are checked here. Rows every
@@ -86,6 +87,7 @@ FEED_ORIGIN_PREFIX = "feed:"
 BAZAAR_ORIGIN = "malwarebazaar"
 INTERNETDB_ORIGIN = "internetdb"
 OTX_ORIGIN = "otx"
+OTX_ROWS_MAX = ROWS_PER_CATEGORY // 2   # OTX rows in prior activity
 THREAT_ORIGINS = (BAZAAR_ORIGIN, INTERNETDB_ORIGIN, OTX_ORIGIN)
 OTX_HASHES_MAX = 50               # upload hashes of one source asked of the OTX reader
 OTX_TEXT_MAX = 36                 # a pulse name, author or adversary inside a row
@@ -340,12 +342,17 @@ def _otx_answers(source: str, recs: list[TriageRecord], otx) -> tuple[Optional[d
 
 def _otx_group(answer: Optional[dict], authors) -> tuple[str, Optional[dict]]:
     """The adversary of the newest pulse on the source address by an author the operator
-    trusts (``lookup_authors``), when it is a plain group name; empty otherwise."""
+    trusts (``lookup_authors``), when it is a plain group name; empty otherwise. Only an
+    author name OTX sent exactly as a plain name (``author_exact``) is compared."""
     for p in (answer or {}).get("pulses", []):
         adversary = p.get("adversary", "")
-        if adversary and p.get("author") in authors and re.fullmatch(GROUP_PATTERN, adversary):
+        if adversary and _trusted(p, authors) and re.fullmatch(GROUP_PATTERN, adversary):
             return adversary, p
     return "", None
+
+
+def _trusted(pulse: dict, authors) -> bool:
+    return pulse.get("author_exact") is True and pulse.get("author") in authors
 
 
 def _newest(pulses: list[dict]) -> str:
@@ -396,7 +403,7 @@ def _otx_against(address: Optional[dict], files: list, authors) -> list[Optional
     has not declared, or about an upload."""
     rows: list[Optional[Row]] = []
     other = next((p for p in (address or {}).get("pulses", []) if p.get("adversary") and not (
-        p.get("author") in authors and re.fullmatch(GROUP_PATTERN, p["adversary"]))), None)
+        _trusted(p, authors) and re.fullmatch(GROUP_PATTERN, p["adversary"]))), None)
     if other is not None:
         rows.append(_row("prior_activity", f"An OTX pulse by {_quoted(other.get('author'))} "
                          f"names {_quoted(other['adversary'])}; anyone can publish a pulse",
@@ -433,8 +440,11 @@ def _prior_rows(recs: list[TriageRecord], group_feeds: Mapping[str, str],
         listed = " and ".join(listed_as[w] for w in ("source", "request", "file") if w in what)
         text = f"Feed {name} lists {listed}" + (f"; the feed tracks {group}" if group else "")
         feed_rows.append(_row("prior_activity", text, FEED_ORIGIN_PREFIX + fid, group=group))
-    # Rows that name a group come first, feeds before OTX, so the row cap never drops one.
-    threat = [r for r in [*feed_rows, *otx_rows] if r is not None]
+    # OTX takes at most half the rows, its group row first, so feed, MalwareBazaar and
+    # sensor rows keep their place. Rows that name a group come first, feeds before OTX,
+    # so the row cap never drops one.
+    otx_kept = [r for r in otx_rows if r is not None][:OTX_ROWS_MAX]
+    threat = [r for r in [*feed_rows, *otx_kept] if r is not None]
     rows: list[Optional[Row]] = [r for r in threat if r.group] + \
         [r for r in threat if not r.group]
     families = sorted({f.family for r in recs for f in r.files if f.family})

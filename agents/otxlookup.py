@@ -88,10 +88,12 @@ from agents.otx import (
     BASE_URL,
     IPV4,
     KEY_HEADER,
+    LOOKUP_AUTHORS_MAX,
     MAX_CANDIDATES_BYTES,
     SECTION,
     SHA256,
     TIMEOUT,
+    _AUTHOR_RE,
     ConfigError,
     OtxSettings,
     _allowed_source,
@@ -113,6 +115,8 @@ MAX_ENTRIES = 2000
 MAX_FILE_BYTES = 4 * 1024 * 1024
 MAX_PULSES = 5                    # pulses kept per item
 MAX_PULSES_READ = 500             # pulse objects looked at per answer
+MAX_PULSES_STORED = MAX_PULSES + LOOKUP_AUTHORS_MAX   # with one per trusted author
+MAX_NODES = MAX_BODY              # values walked for the key check (a capped answer has fewer)
 MAX_COUNT = 10 ** 6
 NAME_MAX = 120
 AUTHOR_MAX = 64
@@ -198,12 +202,18 @@ def _attack_ids(value: object) -> list[str]:
     return out
 
 
-def _author(p: dict) -> str:
+def _author(p: dict) -> tuple[str, bool]:
+    """``(shown, exact)``: the author as display text, and whether OTX sent it as a plain
+    name (``_AUTHOR_RE``, whole and unchanged) that may be compared with
+    ``lookup_authors``. Two different names in ``author_name`` and ``author.username``
+    are never exact."""
     name = p.get("author_name")
-    if not isinstance(name, str):
-        author = p.get("author")
-        name = author.get("username") if isinstance(author, dict) else None
-    return clean_text(name, AUTHOR_MAX)
+    author = p.get("author")
+    user = author.get("username") if isinstance(author, dict) else None
+    shown = name if isinstance(name, str) else user
+    exact = isinstance(shown, str) and bool(_AUTHOR_RE.fullmatch(shown)) \
+        and not (isinstance(name, str) and isinstance(user, str) and name != user)
+    return clean_text(shown, AUTHOR_MAX), exact
 
 
 def _pulse(p: object) -> Optional[dict]:
@@ -216,7 +226,9 @@ def _pulse(p: object) -> Optional[dict]:
     tlp = p.get("TLP", p.get("tlp"))
     tlp = tlp.strip().lower() if isinstance(tlp, str) and len(tlp) <= 16 else ""
     created = _timestamp(p.get("created"))
-    return {"id": pid, "name": clean_text(p.get("name"), NAME_MAX), "author": _author(p),
+    author, exact = _author(p)
+    return {"id": pid, "name": clean_text(p.get("name"), NAME_MAX), "author": author,
+            "author_exact": exact,
             "adversary": clean_text(p.get("adversary"), ADVERSARY_MAX),
             "tags": clean_list(p.get("tags"), TAGS_MAX, TAG_MAX),
             "malware_families": _names(p.get("malware_families"), "display_name",
@@ -232,23 +244,62 @@ def _strings(pulse: dict) -> list[str]:
             *pulse["attack_ids"]]
 
 
-def parse_answer(body: bytes, secret: str = "") -> dict:
+def _repeats(doc: object, secret: str) -> bool:
+    """Whether any decoded string (a key or a value) holds ``secret``. The walk is bounded:
+    a document with more than ``MAX_NODES`` values counts as repeating it."""
+    stack, seen = [doc], 0
+    while stack:
+        node = stack.pop()
+        seen += 1
+        if seen > MAX_NODES:
+            return True
+        if isinstance(node, str):
+            if secret in node:
+                return True
+        elif isinstance(node, dict):
+            stack.extend(node.keys())
+            stack.extend(node.values())
+        elif isinstance(node, list):
+            stack.extend(node)
+    return False
+
+
+def _kept(pulses: list[dict], authors: Iterable[str]) -> list[dict]:
+    """The newest ``MAX_PULSES``, plus, ahead of that cut, the newest pulse with an
+    adversary from each exact author in ``authors``: at most ``MAX_PULSES`` +
+    ``LOOKUP_AUTHORS_MAX``, newest first."""
+    trusted = frozenset(authors)
+    picked: list[dict] = []
+    named: set = set()
+    for p in pulses:
+        if p["author_exact"] and p["author"] in trusted and p["adversary"] \
+                and p["author"] not in named:
+            named.add(p["author"])
+            picked.append(p)
+    rest = [p for p in pulses if all(p is not q for q in picked)][:MAX_PULSES]
+    return sorted(picked + rest, key=lambda p: p["created"], reverse=True)
+
+
+def parse_answer(body: bytes, secret: str = "", authors: Iterable[str] = ()) -> dict:
     """``{"status": "found" | "none", "count", "pulses"}``. Raises BadAnswer for an answer
-    that is not a JSON object, and for one that repeats ``secret`` (the API key) in a value
-    it would keep. Anything else of an unexpected shape is skipped, never an error."""
+    that is not a JSON object, and for one that holds ``secret`` (the API key) in its bytes
+    or in any decoded string. ``authors`` (``lookup_authors``) decides which pulses are
+    kept ahead of the newest-``MAX_PULSES`` cut. Anything else of an unexpected shape is
+    skipped, never an error."""
     try:
         doc = json.loads(body.decode("utf-8"))
     except (UnicodeDecodeError, ValueError, RecursionError):
         raise BadAnswer("the answer is not JSON") from None
+    # Anywhere in the answer, raw or decoded (``\\u`` escapes), before anything is clipped,
+    # so a clipped field never keeps a part of the key.
+    if secret and (secret.encode() in body or _repeats(doc, secret)):
+        raise BadAnswer("the answer repeats the API key")
     if not isinstance(doc, dict):
         raise BadAnswer("the answer is not an object")
     info = doc.get("pulse_info")
     info = info if isinstance(info, dict) else {}
     raw = info.get("pulses")
     raw = raw if isinstance(raw, list) else []
-    if secret and secret.encode() in body:
-        # Anywhere in the answer, so a clipped field never keeps a part of the key.
-        raise BadAnswer("the answer repeats the API key")
     pulses = [p for p in (_pulse(x) for x in raw[:MAX_PULSES_READ]) if p is not None]
     # Newest first; a pulse without a creation time last.
     pulses.sort(key=lambda p: p["created"], reverse=True)
@@ -256,7 +307,7 @@ def parse_answer(body: bytes, secret: str = "") -> dict:
     # Without a count, the pulses that were read and kept: entries of another shape are
     # not counted.
     count = max(count if _is_count(count, MAX_COUNT) else 0, len(pulses))
-    pulses = pulses[:MAX_PULSES]
+    pulses = _kept(pulses, authors)
     if secret and any(secret in s for p in pulses for s in _strings(p)):
         raise BadAnswer("the answer repeats the API key")
     return {"status": "found" if count else "none", "count": count, "pulses": pulses}
@@ -303,7 +354,9 @@ def _time(value: object) -> Optional[datetime.datetime]:
 
 
 def _stored_pulse(raw: object) -> Optional[dict]:
-    """A stored pulse checked again as an answer's pulse is; None when anything is off."""
+    """A stored pulse checked again as an answer's pulse is; None when anything is off. Its
+    author is exact only when it was stored as exact (a pulse stored without the marker
+    never is) and still is."""
     if not isinstance(raw, dict):
         return None
     p = _pulse({"id": raw.get("id"), "name": raw.get("name"),
@@ -311,6 +364,8 @@ def _stored_pulse(raw: object) -> Optional[dict]:
                 "tags": raw.get("tags"), "malware_families": raw.get("malware_families"),
                 "attack_ids": raw.get("attack_ids"), "TLP": raw.get("tlp"),
                 "created": raw.get("created") or None})
+    if p is not None:
+        p["author_exact"] = p["author_exact"] and raw.get("author_exact") is True
     return p
 
 
@@ -330,7 +385,7 @@ def _entry(raw: object) -> Optional[dict]:
         return out
     count, pulses = raw.get("count", 0), raw.get("pulses", [])
     if not _is_count(count, MAX_COUNT) or not isinstance(pulses, list) \
-            or len(pulses) > MAX_PULSES:
+            or len(pulses) > MAX_PULSES_STORED:
         return None
     kept = [p for p in (_stored_pulse(x) for x in pulses) if p is not None]
     if len(kept) != len(pulses) or (status == "none" and (count or kept)):
@@ -344,24 +399,36 @@ def _empty() -> dict:
             "backoff_minutes": 0, "entries": {}}
 
 
-def load_answers(path) -> dict:
-    """The answer file checked field by field. A missing, oversized or unreadable file is
-    empty; a malformed entry is dropped."""
+class AnswerFileError(Exception):
+    """The answer file exists and cannot be read or parsed. The message names the file and
+    the error type, never a value."""
+
+
+def load_answers(path, strict: bool = False) -> dict:
+    """The answer file checked field by field; a malformed entry is dropped. A missing file
+    is empty. A file that exists and cannot be read, is oversized or is not a version 1
+    answer file raises AnswerFileError with ``strict`` (the lookup and ``otx status``, so
+    a bad file never reads as a fresh day with no back-off) and is empty otherwise."""
     out = _empty()
+
+    def bad(why: str) -> dict:
+        if strict:
+            raise AnswerFileError(f"the answer file {Path(path)} cannot be read ({why})")
+        log.warning("OTX lookup answer file unreadable (%s); nothing shown from it", why)
+        return out
+
     try:
         body = read_regular(Path(path), MAX_FILE_BYTES)
         if len(body) > MAX_FILE_BYTES:
-            raise ValueError("too large")
+            return bad("too large")
         doc = json.loads(body.decode("utf-8"))
     except FileNotFoundError:
         return out
     except (OSError, ValueError, UnicodeDecodeError, RecursionError) as exc:
-        log.warning("OTX lookup answer file unreadable (%s); starting empty",
-                    type(exc).__name__)
-        return out
+        return bad(type(exc).__name__)
     if not isinstance(doc, dict) or doc.get("version") != VERSION \
             or isinstance(doc.get("version"), bool):
-        return out
+        return bad("not a version 1 answer file")
     if isinstance(doc.get("day"), str) and _DAY_RE.fullmatch(doc["day"]):
         out["day"] = doc["day"]
         if _is_count(doc.get("day_count"), MAX_COUNT):
@@ -484,31 +551,62 @@ def reader_from_config(config, state_dir) -> Optional[OtxReader]:
 
 # ---- the wanted items ----------------------------------------------------------------------
 
+def hash_sources(candidates: Iterable[dict]) -> dict:
+    """``{sha256: [source key, ...]}`` from the candidates file: the sources that uploaded
+    each hash. A hash listed without sources maps to an empty list."""
+    out: dict = {}
+    for c in candidates:
+        if c.get("type") == SHA256 and isinstance(c.get("indicator"), str):
+            srcs = c.get("sources")
+            out[c["indicator"]] = list(srcs) if isinstance(srcs, list) else []
+    return out
+
+
 def wanted_items(candidates: Iterable[dict], networks: list, known=None,
                  hashes: bool = True) -> list[tuple[str, str]]:
     """``(kind, value)`` for each candidate, in the candidates' order: addresses allowed by
-    the submission's exclusions and not a known source, and with ``hashes`` the hashes."""
+    the submission's exclusions and not a known source, and with ``hashes`` the hashes
+    with at least one such source."""
+    candidates = list(candidates)
+    sources = hash_sources(candidates)
     out: list[tuple[str, str]] = []
     for c in candidates:
         kind, value = c.get("type"), c.get("indicator")
         if not valid_item(kind, value) or (kind, value) in out:
             continue
-        if kind == IPV4 and (not _allowed_source(value, networks)
-                             or (known is not None and known.holds(value))):
-            continue
         if kind == SHA256 and not hashes:
             continue
-        out.append((kind, value))
+        if _refusal(kind, value, networks, known, sources) is None:
+            out.append((kind, value))
     return out
 
 
-def _refusal(kind: str, value: str, networks: list, known) -> Optional[str]:
+def _source_refused(key: object, networks: list, known) -> bool:
+    """A source key (an address or an IPv6 /64) the submission never sends, or one that
+    is or overlaps a known source."""
+    if not isinstance(key, str) or not _allowed_source(key, networks):
+        return True
+    if known is None:
+        return False
+    overlapping = getattr(known, "entry_overlapping", None)
+    return overlapping(key) is not None if overlapping else bool(known.holds(key))
+
+
+def _refusal(kind: str, value: str, networks: list, known,
+             sources: Optional[dict] = None) -> Optional[str]:
+    """Why ``value`` is not looked up, or None. ``sources`` (``hash_sources``) ties each
+    hash to the sources that uploaded it: a hash none of whose sources may be named is
+    refused. Without ``sources`` (``--test``, an operator's own choice) a hash is not tied
+    to a source."""
     if not valid_item(kind, value):
         return "not an IPv4 global address or a SHA-256"
     if kind == IPV4 and not _allowed_source(value, networks):
         return "an address the submission never sends (never_act_on, non-global or own)"
     if kind == IPV4 and known is not None and known.holds(value):
         return "a known source"
+    if kind == SHA256 and sources is not None and all(
+            _source_refused(s, networks, known) for s in sources.get(value, [])):
+        return "a hash with no uploading source that may be looked up (known or excluded)"
     return None
 
 
@@ -562,13 +660,39 @@ def _stop_reason(status: int) -> Optional[str]:
     return None
 
 
+def _back_off(state: dict, now: datetime.datetime) -> int:
+    """Start or double the back-off in ``state``; returns its minutes."""
+    minutes = min(BACKOFF_MAX_MINUTES, max(BACKOFF_FIRST_MINUTES, state["backoff_minutes"] * 2))
+    state["backoff_minutes"] = minutes
+    state["backoff_until"] = now + datetime.timedelta(minutes=minutes)
+    return minutes
+
+
+def _backing_off(state: dict, now: datetime.datetime) -> Optional[datetime.datetime]:
+    """The end of the back-off when one holds now. One further off than the longest
+    back-off (a clock that jumped back, a bad file) does not hold."""
+    until = state["backoff_until"]
+    if until is not None and now < until <= now + datetime.timedelta(
+            minutes=BACKOFF_MAX_MINUTES):
+        return until
+    return None
+
+
 def run_lookup(settings: OtxSettings, state_dir, items: Iterable[tuple[str, str]], *,
-               networks: list = (), known=None, force: bool = False, dry_run: bool = False,
-               transport=None, resolver=None, now: Optional[datetime.datetime] = None,
-               base_url: str = BASE_URL) -> dict:
+               networks: list = (), known=None, sources: Optional[dict] = None,
+               force: bool = False, dry_run: bool = False, transport=None, resolver=None,
+               now: Optional[datetime.datetime] = None, base_url: str = BASE_URL) -> dict:
     """Look up the ``items`` (``(kind, value)``, most important first) that have no answer
     or whose answer is due, within the caps and back-off, and update the answer file.
+    ``sources`` (``hash_sources``) ties each hash to its uploading sources; each item is
+    checked against the exclusions and the known sources again just before its request.
     ``force`` looks up even what is not due and ignores the back-off (the caps still hold).
+
+    The batch is counted in the day's lookups and written to the answer file before the
+    first request; when that write fails nothing is sent. After the batch the unused part
+    of that count is given back and the answers and back-off are written. An answer file
+    that exists and cannot be read sends nothing (status ``error``).
+
     ``transport``, ``resolver`` and ``base_url`` exist for tests only. Never raises for
     lookup failures. One lookup runs at a time per answer file: a second one returns
     ``busy`` and sends nothing."""
@@ -576,8 +700,8 @@ def run_lookup(settings: OtxSettings, state_dir, items: Iterable[tuple[str, str]
         return {"status": "disabled"}
     if settings.lookup != "on":
         return {"status": "lookup reads only in this process (lookup = read)"}
-    args = dict(networks=list(networks), known=known, force=force, transport=transport,
-                resolver=resolver, now=now, base_url=base_url)
+    args = dict(networks=list(networks), known=known, sources=sources, force=force,
+                transport=transport, resolver=resolver, now=now, base_url=base_url)
     if dry_run:
         return _run_lookup(settings, state_dir, items, dry_run=True, **args)
     try:
@@ -595,12 +719,11 @@ def run_lookup(settings: OtxSettings, state_dir, items: Iterable[tuple[str, str]
 
 
 def _run_lookup(settings: OtxSettings, state_dir, items, *, networks: list, known,
-                force: bool, dry_run: bool, transport, resolver,
+                sources: Optional[dict], force: bool, dry_run: bool, transport, resolver,
                 now: Optional[datetime.datetime], base_url: str) -> dict:
     now = now or datetime.datetime.now(UTC)
     state_dir = Path(state_dir)
     path = answer_path(state_dir, settings)
-    state = load_answers(path)
     summary: dict = {"looked_up": 0, "found": 0, "none": 0, "refused": 0}
 
     def finish(status: str, error: Optional[str] = None) -> dict:
@@ -612,9 +735,12 @@ def _run_lookup(settings: OtxSettings, state_dir, items, *, networks: list, know
             _event(state_dir, now, summary)
         return summary
 
-    until = state["backoff_until"]
-    if not force and until is not None and \
-            now < until <= now + datetime.timedelta(minutes=BACKOFF_MAX_MINUTES):
+    try:
+        state = load_answers(path, strict=True)
+    except AnswerFileError as exc:
+        return finish("error", f"{exc}; nothing looked up")
+    until = _backing_off(state, now)
+    if not force and until is not None:
         summary["until"] = _iso(until)
         return finish("backing off")
     today = now.astimezone(UTC).date().isoformat()
@@ -622,7 +748,8 @@ def _run_lookup(settings: OtxSettings, state_dir, items, *, networks: list, know
         state["day"], state["day_count"] = today, 0
     chosen: list[tuple[str, str]] = []
     for kind, value in items:
-        if _refusal(kind, value, networks, known) is None and (kind, value) not in chosen:
+        if _refusal(kind, value, networks, known, sources) is None \
+                and (kind, value) not in chosen:
             chosen.append((kind, value))
     ttl = datetime.timedelta(days=settings.lookup_ttl_days)
     entries = state["entries"]
@@ -659,6 +786,15 @@ def _run_lookup(settings: OtxSettings, state_dir, items, *, networks: list, know
     transport = transport if transport is not None else UrlTransport()
     stopped: Optional[str] = None
     state["last_run"] = now
+    # The whole batch is counted on disk before anything is sent, so a killed process
+    # cannot send past the day's cap.
+    state["day_count"] += len(batch)
+    try:
+        save_answers(path, state)
+    except OSError as exc:
+        return finish("error", f"cannot write the answer file ({type(exc).__name__}); "
+                               "nothing looked up")
+    entries = state["entries"]          # the write may have dropped the oldest answers
 
     def failed(k: str) -> None:
         old = entries.get(k)
@@ -671,7 +807,8 @@ def _run_lookup(settings: OtxSettings, state_dir, items, *, networks: list, know
 
     for kind, value in batch:
         k = item_key(kind, value)
-        state["day_count"] += 1
+        if _refusal(kind, value, networks, known, sources) is not None:
+            continue                    # checked again just before the request
         summary["looked_up"] += 1
         try:
             status, answer = _ask(kind, value, key, transport, resolve, base_url)
@@ -693,18 +830,17 @@ def _run_lookup(settings: OtxSettings, state_dir, items, *, networks: list, know
             log.warning("OTX lookup answer refused: HTTP %d", status)
             continue
         try:
-            got = parse_answer(answer or b"", key)
+            got = parse_answer(answer or b"", key, settings.lookup_authors)
         except BadAnswer as exc:
             failed(k)
             log.warning("OTX lookup answer refused: %s", str(exc)[:80])
             continue
         entries[k] = {**got, "checked_at": now, "due_at": now + ttl}
         summary[got["status"]] += 1
+    # Give back the part of the count no request used.
+    state["day_count"] = max(0, state["day_count"] - (len(batch) - summary["looked_up"]))
     if stopped is not None:
-        minutes = min(BACKOFF_MAX_MINUTES,
-                      max(BACKOFF_FIRST_MINUTES, state["backoff_minutes"] * 2))
-        state["backoff_minutes"] = minutes
-        state["backoff_until"] = now + datetime.timedelta(minutes=minutes)
+        minutes = _back_off(state, now)
         summary.update(stopped=stopped, backoff_minutes=minutes)
         log.warning("OTX lookups stopped: %s; next try in %d minutes", stopped, minutes)
     else:
@@ -739,18 +875,21 @@ def run(settings: OtxSettings, state_dir, candidates_file, networks: list, *, kn
         return {"status": "disabled"}
     if settings.lookup != "on":
         return {"status": "lookup reads only in this process (lookup = read)"}
-    items = wanted_items(read_candidates(candidates_file, networks), networks, known,
-                         settings.lookup_hashes)
+    candidates = read_candidates(candidates_file, networks)
+    items = wanted_items(candidates, networks, known, settings.lookup_hashes)
     return run_lookup(settings, state_dir, items, networks=networks, known=known,
-                      force=force, dry_run=dry_run, transport=transport, resolver=resolver,
-                      now=now)
+                      sources=hash_sources(candidates), force=force, dry_run=dry_run,
+                      transport=transport, resolver=resolver, now=now)
 
 
 def probe(settings: OtxSettings, state_dir, item: str, networks: list, *, known=None,
-             transport=None, resolver=None, now: Optional[datetime.datetime] = None,
-             base_url: str = BASE_URL) -> dict:
-    """``otx lookup --test <address or sha256>``: one request, counted in the day's cap,
-    and the names of the fields found in the answer. The answer is not stored."""
+          dry_run: bool = False, transport=None, resolver=None,
+          now: Optional[datetime.datetime] = None, base_url: str = BASE_URL) -> dict:
+    """``otx lookup --test <address or sha256>``: one request, counted in the day's cap
+    before it is sent, and the names of the fields found in the answer. The answer is not
+    stored. A back-off refuses it with the time left; a stop a run backs off on (a 429, a
+    5xx, a redirect, a refused key, a timeout, a network failure) backs off the same way.
+    With ``dry_run`` nothing is sent or written: the result says what would be asked."""
     if not settings.enabled or settings.lookup != "on":
         return {"status": "lookup off",
                 "error": f"[{SECTION}] lookup is not on in this process; nothing looked up"}
@@ -776,12 +915,25 @@ def probe(settings: OtxSettings, state_dir, item: str, networks: list, *, known=
     try:
         if not held:
             return {"status": "busy", "error": "another lookup is running"}
-        state = load_answers(path)
+        try:
+            state = load_answers(path, strict=True)
+        except AnswerFileError as exc:
+            return {"status": "error", "error": f"{exc}; nothing looked up"}
+        until = _backing_off(state, now)
+        if until is not None:
+            left = max(1, -(-int((until - now).total_seconds()) // 60))
+            return {"status": "backing off", "until": _iso(until),
+                    "error": f"backing off for {left} more minutes (until {_iso(until)}); "
+                             "nothing looked up"}
         today = now.astimezone(UTC).date().isoformat()
         if state["day"] != today:
             state["day"], state["day_count"] = today, 0
         if state["day_count"] >= settings.lookup_max_per_day:
             return {"status": "daily cap reached", "error": "the day's lookups are used up"}
+        if dry_run:
+            return {"status": "would ask", "dry_run": True, "item": kind,
+                    "would_ask": f"GET {urlsplit(base_url).hostname}"
+                                 f"{PATHS[kind].format(text)}"}
         try:
             key = _key(settings)
         except (SecretMissing, InvalidSecret) as exc:
@@ -798,20 +950,37 @@ def probe(settings: OtxSettings, state_dir, item: str, networks: list, *, known=
         except OSError as exc:
             return {"status": "error",
                     "error": f"cannot write the answer file ({type(exc).__name__})"}
+        stopped: Optional[str] = None
+        out: dict = {"item": kind}
         try:
             status, answer = _ask(kind, text, key, transport or UrlTransport(), resolve,
                                   base_url)
         except ResponseTooLarge:
             return {"status": "error", "item": kind,
                     "error": f"the answer is larger than {MAX_BODY} bytes"}
+        except DeadlineExceeded:
+            stopped = f"the request took longer than {TIMEOUT:g} seconds"
+            out.update(status="error", error=stopped)
         except Exception as exc:  # noqa: BLE001 - the type only: a message can carry a header
-            return {"status": "error", "item": kind,
-                    "error": f"request failed ({type(exc).__name__})"}
-        out = {"status": f"HTTP {status}", "item": kind, "http_status": status}
-        if status != 200:
-            out["error"] = f"OTX answered HTTP {status}"
+            stopped = f"request failed ({type(exc).__name__})"
+            out.update(status="error", error=stopped)
+        else:
+            out.update(status=f"HTTP {status}", http_status=status)
+            stopped = _stop_reason(status)
+            if status != 200:
+                out["error"] = f"OTX answered HTTP {status}"
+            else:
+                out["found"] = fields_found(answer or b"")
+        if stopped is None:
             return out
-        out["found"] = fields_found(answer or b"")
+        minutes = _back_off(state, now)
+        out.update(stopped=stopped, backoff_minutes=minutes)
+        log.warning("OTX lookups stopped: %s; next try in %d minutes", stopped, minutes)
+        try:
+            save_answers(path, state)
+        except OSError as exc:
+            out["error"] = f"{out.get('error', stopped)}; cannot write the back-off " \
+                           f"({type(exc).__name__})"
         return out
     finally:
         lock.__exit__(None, None, None)
@@ -822,11 +991,16 @@ def probe(settings: OtxSettings, state_dir, item: str, networks: list, *, known=
 def status(settings: OtxSettings, state_dir, now: Optional[datetime.datetime] = None) -> dict:
     """Counts by answer, the day's lookups, the last run and the back-off. Never the key."""
     now = now or datetime.datetime.now(UTC)
-    state = load_answers(answer_path(state_dir, settings))
+    error = None
+    try:
+        state = load_answers(answer_path(state_dir, settings), strict=True)
+    except AnswerFileError as exc:
+        state, error = _empty(), f"{exc}; lookups send nothing until it is fixed or removed"
     entries = list(state["entries"].items())
     today = now.astimezone(UTC).date().isoformat()
     until, last = state["backoff_until"], state["last_run"]
-    return {"enabled": settings.enabled, "lookup": settings.lookup,
+    return {**({"error": error} if error else {}),
+            "enabled": settings.enabled, "lookup": settings.lookup,
             "answers": {s: sum(1 for _, e in entries if e["status"] == s) for s in STATUSES},
             "addresses": sum(1 for k, _ in entries if k.startswith(IPV4 + "|")),
             "hashes": sum(1 for k, _ in entries if k.startswith(SHA256 + "|")),
@@ -851,6 +1025,8 @@ def _status_text(report: dict) -> str:
              f"{report['last_run'] or 'never'}"]
     if report["backoff_until"]:
         lines.append(f"backing off until {report['backoff_until']}")
+    if report.get("error"):
+        lines.append(f"error: {report['error']}")
     return "\n".join(lines)
 
 
@@ -870,6 +1046,11 @@ def _lookup_text(report: dict) -> str:
 
 def _test_text(report: dict) -> str:
     lines = [f"otx lookup --test: {report.get('status')}"]
+    if report.get("would_ask"):
+        lines.append(f"  would ask: {report['would_ask']} (nothing sent)")
+    if report.get("stopped"):
+        lines.append(f"  stopped: {report['stopped']}; backing off "
+                     f"{report.get('backoff_minutes')} minutes")
     found = report.get("found")
     if isinstance(found, dict):
         if not found.get("json"):
@@ -896,8 +1077,8 @@ def command(settings: OtxSettings, action: Optional[str], state_dir, candidates_
     ``text`` for the terminal and ``error`` on failure."""
     if action == "lookup":
         if test is not None:
-            out = probe(settings, state_dir, test, networks, known=known,
-                           transport=transport, resolver=resolver, now=now)
+            out = probe(settings, state_dir, test, networks, known=known, dry_run=dry_run,
+                        transport=transport, resolver=resolver, now=now)
             return {"text": _test_text(out), **out}
         if not settings.enabled or settings.lookup == "off":
             out = {"status": "disabled",

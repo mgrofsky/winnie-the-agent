@@ -12,9 +12,12 @@ InternetDB lookups:
           {"type": "IPv4", "indicator": "198.51.100.7", "protocol": "ssh",
            "classes": ["logged_in", "download_execute"], "last_seen": "2026-11-21T11:40:02+00:00"},
           {"type": "FileHash-SHA256", "indicator": "<64 hex digits>", "protocol": "ftp",
-           "classes": ["ftp_upload"], "last_seen": "2026-11-21T11:41:10+00:00"}]}
+           "classes": ["ftp_upload"], "last_seen": "2026-11-21T11:41:10+00:00",
+           "sources": ["198.51.100.7"]}]}
 
-   Addresses, hashes, fixed names and timestamps only.
+   Addresses, hashes, fixed names and timestamps only. A hash's ``sources`` (at most
+   ``MAX_HASH_SOURCES`` source keys) tie it to the sources that uploaded it, for the
+   pulse lookup (``agents.otxlookup``); the submission does not send them.
 
 2. **The submission, run by ``ship``** (on AWS the exporter, the one process with egress).
    It reads that file with the care the InternetDB wanted list gets (a regular file only,
@@ -111,7 +114,7 @@ from agents.internetdb_delivered import (
     _timestamp,
 )
 from agents.localfile import read_regular
-from agents.respond import source_refusal
+from agents.respond import source_refusal, valid_source_key
 from agents.sessions import TRAP_PROTOCOLS
 from agents.ship import _record_event
 from agents.triage import (
@@ -147,6 +150,8 @@ MAX_STATE_BYTES = 8 * 1024 * 1024
 # Quarantine metadata files looked at per run, and the size of one.
 MAX_UPLOADS_SCANNED = 5000
 MAX_SIDECAR_BYTES = 4096
+# Source keys kept on a hash candidate (for the OTX lookup's known-source check).
+MAX_HASH_SOURCES = 8
 
 IPV4 = "IPv4"
 SHA256 = "FileHash-SHA256"
@@ -467,18 +472,23 @@ def select_candidates(records: Iterable[TriageRecord], networks: list,
     order: list = []
 
     def add(kind: str, value: str, r: TriageRecord, seen: datetime.datetime,
-            protocol: Optional[str] = None) -> None:
+            protocol: Optional[str] = None, source: Optional[str] = None) -> None:
         key = (kind, value)
         item = by_key.get(key)
         if item is None:
             item = {"type": kind, "indicator": value, "protocol": protocol or r.protocol,
                     "classes": [], "last_seen": seen}
+            if kind == SHA256:
+                item["sources"] = []
             by_key[key] = item
             order.append(key)
         for c in classes_of(r):
             if c not in item["classes"]:
                 item["classes"].append(c)
         item["last_seen"] = max(item["last_seen"], seen)
+        if source is not None and source not in item["sources"] \
+                and len(item["sources"]) < MAX_HASH_SOURCES:
+            item["sources"].append(source)
 
     sources: dict = {}
     for r in rank(recent):
@@ -495,7 +505,7 @@ def select_candidates(records: Iterable[TriageRecord], networks: list,
             for r in sources.get(up["src"], []):
                 protocol = next((s.split("_")[0] for s in UPLOAD_SIGNALS if r.high_signal.get(s)),
                                 r.protocol)
-                add(SHA256, up["sha256"], r, up["stored_at"], protocol)
+                add(SHA256, up["sha256"], r, up["stored_at"], protocol, up["src"])
     items = [by_key[k] for k in order][:MAX_CANDIDATES]
     return [{**i, "classes": [c for c in CLASSES if c in i["classes"]],
              "last_seen": _iso(i["last_seen"])} for i in items]
@@ -589,6 +599,20 @@ def _check_item(item) -> tuple[str, str, str, list, str]:
     return kind, value, protocol, list(classes), _iso(seen)
 
 
+def _check_sources(item: dict) -> Optional[list]:
+    """A hash's ``sources`` (the source keys that uploaded it, for the OTX lookup only),
+    or None when the item has none."""
+    if "sources" not in item:
+        return None
+    sources = item["sources"]
+    if item.get("type") != SHA256 or not isinstance(sources, list) \
+            or len(sources) > MAX_HASH_SOURCES or len(set(map(repr, sources))) != len(sources) \
+            or any(not isinstance(s, str) or not valid_source_key(s) for s in sources):
+        raise InvalidDocument(f"indicator sources must be at most {MAX_HASH_SOURCES} "
+                              "distinct source keys on a hash")
+    return list(sources)
+
+
 def parse_candidates(body: bytes, networks: list) -> tuple[list[dict], int]:
     """``(candidates, excluded)``. The file came from a process that reads attacker text:
     anything but a well-formed file is refused whole, and an address inside ``networks``
@@ -612,6 +636,7 @@ def parse_candidates(body: bytes, networks: list) -> tuple[list[dict], int]:
     excluded = 0
     for item in items:
         kind, value, protocol, classes, last_seen = _check_item(item)
+        sources = _check_sources(item)
         if (kind, value) in seen:
             raise InvalidDocument("an indicator is listed twice")
         seen.add((kind, value))
@@ -619,7 +644,8 @@ def parse_candidates(body: bytes, networks: list) -> tuple[list[dict], int]:
             excluded += 1
             continue
         out.append({"type": kind, "indicator": value, "protocol": protocol,
-                    "classes": classes, "last_seen": last_seen})
+                    "classes": classes, "last_seen": last_seen,
+                    **({"sources": sources} if sources is not None else {})})
     return out, excluded
 
 
