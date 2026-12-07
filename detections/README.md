@@ -320,8 +320,9 @@ percentage of gaps within it; it gives the `behaviour` identity unless a stronge
 applies and does not ask the model for a narrative.
 
 `secrets.toml` ships `secret-file-reads` (`secret_files`, low confidence, `min_kinds = 3`,
-`http_min_kinds = 5`, `window_seconds = 600`) with twelve kinds: `/etc/shadow`, `.env`, SSH
-private keys (`id_rsa`, `id_ecdsa` and `id_ed25519` are one kind), `.aws/credentials`,
+`http_min_kinds = 5`, `window_seconds = 600`) with twelve kinds: `/etc/shadow`, `.env` (with
+its variants such as `.env.production`, `.env.local`, `.env.bak` and `.env.example`, one
+kind), SSH private keys (`id_rsa`, `id_ecdsa` and `id_ed25519` are one kind), `.aws/credentials`,
 `.azure/`, `.kube/config`, `.git-credentials`, `.pgpass`, `.my.cnf`, `wp-config.php`,
 `web.config` and `appsettings.json`, the list of the hunting query for commands that read
 several kinds of credential and secret files in Microsoft's analysis (linked in `sources`).
