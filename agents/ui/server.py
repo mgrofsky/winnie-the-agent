@@ -26,7 +26,8 @@ component even though it only listens on loopback (reached through an SSH or SSM
   in; only failures are throttled (globally).
 - POST: cookie, ``X-Winnie-CSRF``, ``[ui] actions`` on, JSON object body of at most 16 KiB
   (``ROUTE_MAX_BODY``: 32 KiB for a bulk queue decision, 20 KiB for a known sources save,
-  1 KiB for a removal, 513 KiB for an indicator or behaviour rule file save) read within ``BODY_DEADLINE``. A POST refused before its body is read is answered at once
+  1 KiB for a removal, 2 KiB for a feature switch save, 513 KiB for an indicator or behaviour
+  rule file save) read within ``BODY_DEADLINE``. A POST refused before its body is read is answered at once
   and the connection closed, so an unauthenticated client cannot hold a thread with a slow
   body. At most ``MAX_CONNECTIONS`` connections are served at once; the rest get a 503.
 - Responses: strict CSP and related headers on every response, JSON with ``<``, ``>``,
@@ -68,6 +69,7 @@ MAX_BODY = 16384
 # can at most double (escaped quotes and backslashes), with room for the other fields.
 ROUTE_MAX_BODY = {"/api/queue/bulk": 32768, "/api/settings/known/save": 20480,
                   "/api/settings/known/remove": 1024,
+                  "/api/settings/switches/save": 2048,
                   "/api/settings/indicators/save": 2 * 256 * 1024 + 1024,
                   "/api/settings/behaviours/save": 2 * 256 * 1024 + 1024}
 MAX_QUERY_PARAMS = 32

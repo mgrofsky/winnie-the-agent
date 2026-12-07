@@ -102,6 +102,26 @@ def _load_config(path: Optional[str]) -> tuple[ConfigParser, Path, Optional[str]
     return cp, target.resolve().parent, None
 
 
+def _configuration(path: Optional[str], state: Path):
+    """The configuration every command runs on: ``config.ini`` (``_load_config``) with the
+    feature switches of ``<state>/settings.toml`` applied (``agents.switches``). Returns
+    (config, base dir, error, the override as read, ``config.ini`` alone). ``state`` comes
+    from the command line only, so nothing in either file moves it. A file that cannot be
+    read or whose content is refused leaves ``config.ini`` alone in force, said once."""
+    import copy
+
+    from agents import switches
+
+    cp, base, error = _load_config(path)
+    override = switches.read(state)
+    ini = copy.deepcopy(cp) if override.in_force else cp
+    switches.apply(cp, override)
+    note = switches.report(override)
+    if note:
+        log.warning("%s", note)
+    return cp, base, error, override, ini
+
+
 def _resolve(base: Path, value: str) -> Path:
     p = Path(value)
     return p if p.is_absolute() else base / p
@@ -139,9 +159,13 @@ UI_TOKEN_ENV = "WINNIE_UI_TOKEN"  # noqa: S105 - the variable's name, not a valu
 
 def _ui(args, cp: ConfigParser, base: Path, *, data_dir: Path, reports: Path, state: Path,
         detections: Path, overlay: Path, source_state: Path, log_path: Optional[str],
-        cfg_error: Optional[str] = None) -> dict:
+        cfg_error: Optional[str] = None,
+        ini_cp: Optional[ConfigParser] = None) -> dict:
     """Serve the operator console until interrupted. The token is never read from the
-    config file: ``WINNIE_UI_TOKEN`` or a fresh one (``serve`` logs the sign-in link)."""
+    config file: ``WINNIE_UI_TOKEN`` or a fresh one (``serve`` logs the sign-in link).
+    ``cp`` is the configuration with the feature switches applied at start; ``ini_cp`` is
+    ``config.ini`` alone, which the Settings screen lists."""
+    ini_cp = cp if ini_cp is None else ini_cp
     from agents import knownsources
     from agents.budget import BudgetConfig
     from agents.respond import RespondSettings
@@ -244,9 +268,15 @@ def _ui(args, cp: ConfigParser, base: Path, *, data_dir: Path, reports: Path, st
         problems["rules"] = "a value is not valid, so it counts rule matching as off"
     from agents.ui import settingsscreen
 
-    file_state, file_problem = settingsscreen.file_state(cp, cfg_error)
-    configuration = settingsscreen.configuration(settingsscreen.from_running(cp), file_state,
-                                                 file_problem, problems)
+    file_state, file_problem = settingsscreen.file_state(ini_cp, cfg_error)
+    configuration = settingsscreen.configuration(settingsscreen.from_running(ini_cp),
+                                                 file_state, file_problem, problems)
+    from agents import switches
+
+    # Each switched key as config.ini holds it and as this console runs on it.
+    switch_config = {s.id: switches.config_value(ini_cp, s) for s in switches.SWITCHES}
+    switch_running = {s.id: switches.config_on(switches.config_value(cp, s), s)
+                      for s in switches.SWITCHES}
     from agents.actor import enabled as actor_enabled
 
     # The indicators: [indicators] and the operator's file in the state folder, re-read when
@@ -299,7 +329,8 @@ def _ui(args, cp: ConfigParser, base: Path, *, data_dir: Path, reports: Path, st
                   args.config or REPO_ROOT / "SSH" / "config.ini"),
               known_published=knownsources.published_path(cp, base, args.overlay)
               is not None,
-              actions=settings.actions, configuration=configuration)
+              actions=settings.actions, configuration=configuration,
+              switch_config=switch_config, switch_running=switch_running)
     try:
         serve(settings, api)
     except (ValueError, OSError) as exc:
@@ -903,15 +934,21 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
         parser.error(f"unrecognized arguments: {args.target}")
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 
-    cp, base, cfg_error = _load_config(args.config)
+    # The state folder comes from the command line alone, before any configuration is read.
+    reports = Path(args.reports_dir) if args.reports_dir else REPO_ROOT / "reports"
+    state = Path(args.state_dir) if args.state_dir else reports / "state"
+    cp, base, cfg_error, override, ini_cp = _configuration(args.config, state)
     results: dict = {}
     if cfg_error:
         results["config_error"] = cfg_error
         log.error("%s; continuing with defaults", cfg_error)
+    from agents import switches
+
+    override_note = switches.report(override)
+    if override_note:
+        results["settings_override"] = override_note
     agents_cfg = cp["agents"] if "agents" in cp else {}
     data_dir = runtime.data_dir(cp, base, args.data_dir)
-    reports = Path(args.reports_dir) if args.reports_dir else REPO_ROOT / "reports"
-    state = Path(args.state_dir) if args.state_dir else reports / "state"
     detections = Path(args.detections_dir) if args.detections_dir else REPO_ROOT / "detections"
     overlay = runtime.overlay_path(cp, base, args.overlay)
     if args.command == "known":
@@ -981,7 +1018,7 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
         results["ui"] = _ui(args, cp, base, data_dir=data_dir, reports=reports, state=state,
                             detections=detections, overlay=overlay,
                             source_state=source_state_path(args.source_state),
-                            log_path=log_path, cfg_error=cfg_error)
+                            log_path=log_path, cfg_error=cfg_error, ini_cp=ini_cp)
         return results
     if args.command == "learned":
         results["learned"] = _learned(args, cp, base, data_dir, log_path)

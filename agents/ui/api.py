@@ -138,7 +138,9 @@ from agents import indicators as indicators_mod
 from agents.ui import behaviourscreen, indicatorscreen
 from agents.ui.knownscreen import KnownScreen
 from agents.ui.rulescreen import RulesScreen
+from agents.ui.switchscreen import SwitchScreen
 from agents.ui.textfilescreen import TextFileScreen
+from agents import switches
 from agents.ui.logindex import DEFAULT_MAX_SESSIONS, RangeTooLarge, SessionIndex
 from scenarios.loader import load_overlay
 
@@ -1220,6 +1222,10 @@ class Api:
     # built once at start from ``config.ini`` as the console read it; None when the console
     # was given none.
     configuration: Optional[dict] = None
+    # The feature switches (``agents.switches``): each switch id's raw value in config.ini
+    # (None when absent) and the value this console runs on, both as read at start.
+    switch_config: Optional[dict] = None
+    switch_running: Optional[dict] = None
 
     def __post_init__(self) -> None:
         self._sightings = SightingsReader(self.sightings.file(self.paths.state), self.sightings)
@@ -1287,7 +1293,12 @@ class Api:
         self._behaviour_screen = TextFileScreen(
             behaviourscreen.spec(self.behaviours), state=p.state, reports=p.reports,
             by=self._by, now=self.now, actions=self.actions)
+        self._switch_screen = SwitchScreen(
+            state=p.state, reports=p.reports, config=self.switch_config or {},
+            running=self.switch_running or {s.id: s.default for s in switches.SWITCHES},
+            by=self._by, now=self.now, actions=self.actions)
         self._post_routes: dict[str, Callable[[dict], tuple[int, object]]] = {
+            "settings/switches/save": self._switch_screen.save,
             "settings/known/save": self._known_screen.save,
             "settings/indicators/save": self._indicator_screen.save,
             "settings/behaviours/save": self._behaviour_screen.save,
@@ -3000,11 +3011,15 @@ class Api:
             part["text"] = FileText(part["text"])
             part["example"] = LongText(part["example"])
             parts[name] = part
-        return 200, {"known_sources": self._known_screen.view(),
+        override = self._switch_screen.read()
+        switch_part = self._switch_screen.view(override)
+        configuration = self.configuration if self.configuration is not None \
+            else settingsscreen.configuration(None, "none")
+        return 200, {"switches": switch_part,
+                     "known_sources": self._known_screen.view(),
                      **parts,
-                     "configuration": self.configuration
-                     if self.configuration is not None
-                     else settingsscreen.configuration(None, "none")}
+                     "configuration": settingsscreen.mark_overrides(
+                         configuration, switch_part["switches"])}
 
     def feeds_view(self, query: dict[str, str]) -> tuple[int, object]:
         """The Feeds screen: every catalog and custom feed, its setting and its state

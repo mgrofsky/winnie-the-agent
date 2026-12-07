@@ -204,6 +204,34 @@ def file_state(cp: configparser.ConfigParser, error: Optional[str]) -> tuple[str
     return "read", ""
 
 
+def mark_overrides(configuration: dict, rows: list) -> dict:
+    """``configuration`` with each key a feature switch overrides now marked with its
+    effective value and origin (``override``); a key or section ``config.ini`` lacks is
+    added, marked. ``rows`` are the Feature switches part's rows. The start copy is not
+    changed."""
+    marked = [r for r in rows if r.get("origin") == "settings.toml"]
+    if not marked:
+        return configuration
+    out = dict(configuration)
+    sections = [dict(s, keys=[dict(k) for k in s.get("keys", [])])
+                for s in configuration.get("sections", [])]
+    by_name = {s["name"]: s for s in sections}
+    for row in marked:
+        item = by_name.get(row["section"])
+        if item is None:
+            item = {"name": row["section"], "doc": None, "doc_url": None, "problem": None,
+                    "keys": [], "added": True}
+            sections.append(item)
+            by_name[row["section"]] = item
+        key = next((k for k in item["keys"] if k.get("key") == row["key"]), None)
+        if key is None:
+            key = {"key": row["key"], "set": False}
+            item["keys"].append(key)
+        key["override"] = {"effective": row["effective"], "origin": row["origin"]}
+    out["sections"] = sections
+    return out
+
+
 def _known(cp: configparser.ConfigParser) -> dict:
     out = knownsources.config_summary(cp)
     return {"entries": out["entries"],
