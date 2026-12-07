@@ -9,6 +9,7 @@ import datetime
 import json
 import os
 import time
+import types
 from typing import Optional
 
 import pytest
@@ -469,6 +470,38 @@ async def test_http_lure_files_carry_the_marked_sources_own_pair(tmp_path, serve
     assert [d["lure_tokens"] for d in lures] == ["source_token", "source_token"]
 
 
+async def test_http_env_variants_carry_the_marked_sources_own_pair(tmp_path, servers):
+    state = tmp_path / "source_state.json"
+    write_state(state, **{"127_0_0_1": {"plant_token": True},
+                          "203_0_113_5": {"plant_token": True}})
+    ctx, settings = http_ctx(str(state))
+    objs = await http.start(ctx, settings)
+    servers.extend(objs)
+    port = objs[0].sockets[0].getsockname()[1]
+    key_id, secret = source_token(SEED, ip_key(LOOP))
+    for path in ("/.env.production", "/app/.env.bak", "/laravel/.env.local"):
+        out = await http_req(port, f"GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close"
+                                   "\r\n\r\n".encode())
+        body = out.partition(b"\r\n\r\n")[2].decode()
+        assert out.startswith(b"HTTP/1.1 200 "), path
+        assert f"AWS_ACCESS_KEY_ID={key_id}\n" in body and f"AWS_SECRET_ACCESS_KEY={secret}\n" in body
+    out = await http_req(port, b"GET /.env.example HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+    assert key_id not in out.decode() and secret not in out.decode()
+    assert b"AWS_SECRET_ACCESS_KEY=change-me\n" in out
+    await asyncio.sleep(0.05)
+    lures = [e["data"] for e in events(ctx.writer, "command") if e["data"].get("lure")]
+    assert [d.get("lure_tokens") for d in lures] == ["source_token"] * 3 + [None]
+    # Another marked source gets its own pair in the same file, never loopback's.
+    cfg = http.build_cfg(ctx, settings)
+    other = types.SimpleNamespace(ctx=ctx, src_ip=OTHER, task_name="t")
+    request = http.Request("GET", "/.env.production", "HTTP/1.1", "/.env.production", "", [])
+    body, names = http.Exchange(other, cfg, request).lure_env(".env.production")
+    other_id, other_secret = source_token(SEED, ip_key(OTHER))
+    assert names == ["source_token"] and other_id != key_id
+    assert f"AWS_ACCESS_KEY_ID={other_id}\n".encode() in body and key_id.encode() not in body
+    assert f"AWS_SECRET_ACCESS_KEY={other_secret}\n".encode() in body
+
+
 async def test_http_unmarked_source_gets_no_lure_files(tmp_path, servers):
     state = tmp_path / "source_state.json"
     write_state(state, **{"203_0_113_5": {"plant_token": True}})
@@ -476,7 +509,7 @@ async def test_http_unmarked_source_gets_no_lure_files(tmp_path, servers):
     objs = await http.start(ctx, settings)
     servers.extend(objs)
     port = objs[0].sockets[0].getsockname()[1]
-    for path in ("/.aws/credentials", "/.env"):
+    for path in ("/.aws/credentials", "/.env", "/.env.production", "/.env.example"):
         out = await http_req(port, f"GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close"
                                    "\r\n\r\n".encode())
         assert out.startswith(b"HTTP/1.1 404 ")

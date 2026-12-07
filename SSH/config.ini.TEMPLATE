@@ -256,6 +256,14 @@ bind_host = 0.0.0.0
 # Tool calls get decoy output from the budgeted model only when llm = true (below).
 #mcp_enabled = false
 #mcp_port = 8808
+# Operator lines for the HTTP trap's environment files (/.env and its variants; see
+# docs/scenarios.md): a file of KEY=value lines added to every one except .env.example, for
+# values you watch elsewhere, such as a canary token from a service of your choice. Read
+# once at start, never through a symlink; at most 16384 bytes and 64 lines of 512
+# characters. Each line is an upper-case KEY, "=" and printable ASCII; blank lines and lines
+# starting with # are skipped. Any other line skips the whole file with one logged error
+# that never shows a value. Unset: no lines.
+#http_env_lines = /etc/winnie/env_lines
 # Reads before login time out sooner than after login. A connection that sends fewer
 # than min_progress_bytes within progress_window seconds is closed.
 pre_login_timeout = 20

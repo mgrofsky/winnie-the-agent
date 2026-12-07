@@ -515,6 +515,50 @@ async def test_http_deception_scenario_survives_pathological_input(tmp_path):
         <= {"bearer"}
 
 
+# ---- HTTP environment file lures: exact paths only --------------------------------------
+
+async def test_http_env_lure_paths_are_exact_under_pathological_targets(tmp_path):
+    from listeners import envfile, http
+    from scenarios.loader import load_scenario
+
+    scen = load_scenario("dev_portal", seed="fuzz")
+    ctx = ListenerContext(EventWriter(None), bind_host="127.0.0.1", scenario=scen, seed="fuzz",
+                          honeytokens=scen.recognised_tokens(),
+                          limits=Limits(rate_per_ip_per_minute=10_000, max_connections_per_ip=64,
+                                        max_connections_per_ip_per_service=64,
+                                        pre_login_timeout=2, read_timeout=2))
+    lines = tuple(f"K{i}=" + "v" * (envfile.MAX_LINE_CHARS - 6) for i in range(envfile.MAX_LINES))
+    settings = ServiceSettings("http", True, 0, policy=LoginPolicy(accept="all"),
+                               accounts=scen.accounts_for("http"), env_lines=lines)
+    ctx.settings["http"] = settings
+    servers = await http.start(ctx, settings)
+    port = servers[0].sockets[0].getsockname()[1]
+
+    def get(target: bytes) -> bytes:
+        return b"GET " + target + b" HTTP/1.1\r\nHost: x\r\n\r\n"
+
+    payloads = [
+        _line(b"GET ", b"/" * 3800 + b".env.production HTTP/1.1"),
+        _line(b"GET ", b"/app" * 950 + b"/.env.local HTTP/1.1"),
+        _line(b"GET /", b".env." * 760 + b" HTTP/1.1"),
+        _line(b"GET /", b"%2e" * 1260 + b"env HTTP/1.1"),
+        _line(b"GET /.env", b".production" * 340 + b" HTTP/1.1"),
+        get(b"/.env.production%00"), get(b"/.env.production\xff"), get(b"/%2525%2e%2eenv"),
+        get(b"/.env.production?" + b"a=" * 1900), get(b"/.env.production#" + b"x" * 3000),
+        get(b"/api/../.env.production"), get(b"/./.env.local"), get(b"//.env.dev"),
+    ] + [get(p.encode()) for p in http.ENV_PATHS]
+    try:
+        result = await hammer(port, payloads, probe_request=get(b"/.env.production"))
+    finally:
+        for s in servers:
+            s.close()
+    assert result.worst_payload_seconds < PAYLOAD_BOUND, result
+    assert result.worst_probe_seconds < PROBE_BOUND, result
+    lures = {e["data"]["lure"] for e in ctx.writer.events
+             if e["event"] == "command" and e["data"].get("lure")}
+    assert lures and lures <= set(http.ENV_PATHS)
+
+
 # ---- HTTP Connection header: the close flag ---------------------------------------------
 
 async def test_http_connection_header_survives_pathological_values(tmp_path):

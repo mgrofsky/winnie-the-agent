@@ -363,7 +363,8 @@ Protocol notes:
   JSON API built from the scenario. Unknown routes under the API prefix may be answered by
   the budgeted model when the scenario enables `llm_unknown_api_routes`; otherwise 404.
   Other unknown paths get fixed answers for the most-probed paths (`/robots.txt`, lure
-  files that hold only honeytokens this sensor issued, the server's own 404 or 403), then
+  files that hold honeytokens this sensor issued, among them `/.env` and its variants with
+  the operator's optional `http_env_lines`, the server's own 404 or 403), then
   for a plain GET the budgeted model (`llm_unknown_paths`), which sees only the method and
   path, answers with no headers, is filtered for scripts, redirects, foreign links and
   credential-shaped text, and is cached per path; the fallback is the server's 404. The
