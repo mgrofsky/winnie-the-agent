@@ -1033,7 +1033,9 @@ stale_hours = 48
 #lookup_max_per_day = 200
 #lookup_ttl_days = 7
 # OTX user names whose pulses may name a group in the actor assessment, when such a pulse
-# lists the source address and names an adversary. Empty: no pulse names a group.
+# lists the source address and names an adversary. At most 20 plain user names (a letter
+# or digit, then letters, digits, _ . -), compared exactly with the name OTX sends; a
+# change applies to each answer when it is next fetched. Empty: no pulse names a group.
 #lookup_authors = AlienVault
 
 # MalwareBazaar lookups of captured uploads (off by default; python -m agents ship, also

@@ -413,18 +413,22 @@ answers with indices only. A session's login name also appears in its triage tra
     `otx.alienvault.com/api/v1/indicators/IPv4/<address>/general` or
     `.../file/<sha256>/general`, built in code from a checked address or 64 hex digits,
     under the same transport rules with a 1 MiB cap. It sends the candidate (the same
-    addresses and hashes the submission may send, through the same exclusions, and never a
-    known source) and the key, nothing else. OTX learns which addresses and hashes the
-    sensor asks about, and when. A 429, a 5xx, a redirect or a refused key ends the run's
-    lookups and backs off.
+    addresses and hashes the submission may send, through the same exclusions, never a
+    known source, and never a hash whose every uploading source is known or excluded) and
+    the key, nothing else. OTX learns which addresses and hashes the sensor asks about, and
+    when. Each batch is counted in the answer file before its first request, and an answer
+    file that cannot be read stops the lookups, so a lost or damaged file never lifts the
+    daily cap. A 429, a 5xx, a redirect or a refused key ends the run's lookups and backs
+    off.
   - *Pulse text is third-party text.* Anyone with an OTX account can publish a pulse, with
     any name, author text or adversary. The answer is read as untrusted input of unknown
     shape: only named fields of the expected type, each string cleaned of control
-    characters and clipped, lists capped, pulse ids pattern-checked, at most five pulses
-    kept per item; an answer that repeats the key is not kept. In the actor assessment the
-    text is quoted, and it reaches the analyst model only inside the untrusted-data block,
-    whose answer is checked in code. A pulse names a group only when it lists the source
-    address, its author is in `lookup_authors` and its adversary is a plain name. The
+    characters and clipped, lists capped, pulse ids pattern-checked, at most 25 pulses
+    kept per item; an answer that holds the key, in its bytes or any decoded string, is not
+    kept. In the actor assessment the text is quoted, and it reaches the analyst model only
+    inside the untrusted-data block, whose answer is checked in code. A pulse names a group
+    only when it lists the source address, OTX sent its author exactly as a name in
+    `lookup_authors` (compared before any cleaning) and its adversary is a plain name. The
     answers are display only: nothing that judges, queues, blocks, tunes or exports reads
     them, and a test fails if one does.
 - **Threat feeds.** Inbound third-party lists, off by default (`[feeds]`, see

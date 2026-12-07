@@ -63,7 +63,10 @@ active signal such as running a download or uploading a file), and, with `lookup
 the SHA-256 of each upload of such a source that the quarantine kept whole. The
 submission's exclusions apply: `[respond] never_act_on`, non-global addresses, the sensor's
 own address and unverified UDP sources. Known sources are never looked up. IPv6 sources are
-not looked up.
+not looked up. The candidates file ties each hash to the sources that uploaded it (at most
+eight); a hash is looked up only while at least one of them is neither a known source nor
+excluded, checked again just before each request. For an IPv6 source, a /64 that holds a
+known address counts as known.
 
 **What is sent.** One `GET` per item to
 `https://otx.alienvault.com/api/v1/indicators/IPv4/<address>/general` or
@@ -71,7 +74,10 @@ not looked up.
 the `X-OTX-API-KEY` header. The address or hash and the key, nothing else. The host is
 fixed in code. No redirect is followed. Each request has a 15 second deadline and a 1 MiB
 answer cap. At most `lookup_max_per_run` requests a run and `lookup_max_per_day` a UTC day.
-A 429, a 5xx, a redirect, a refused key, a timeout or a network failure ends the run's
+A run counts its whole batch in the answer file before the first request and sends nothing
+when that write fails; afterwards it gives back the part it did not use. An answer file
+that exists and cannot be read stops all lookups with an error naming the file, until it is
+fixed or removed; a missing file is a fresh start. A 429, a 5xx, a redirect, a refused key, a timeout or a network failure ends the run's
 lookups and backs off for 15 minutes, doubling up to a day. Each run adds one `otx_lookup`
 event with the counts to the export's event file.
 
@@ -79,16 +85,22 @@ event with the counts to the export's event file.
 `pulse_info.count` and `pulse_info.pulses`, and from each pulse `id`, `name`,
 `author_name` (or `author.username`), `adversary`, `tags`, `malware_families`,
 `attack_ids`, `TLP` and `created`. A field that is absent or of another type is skipped.
-For each item it keeps the pulse count and at most five pulses, newest first, each as
-`{id, name, author, adversary, tags, malware_families, attack_ids, tlp, created}`: strings
+For each item it keeps the pulse count and the five newest pulses, plus the newest pulse
+with an adversary from each author in `lookup_authors` that is not already among them: at
+most 25 pulses (five plus the list's cap of 20), newest first, each as
+`{id, name, author, author_exact, adversary, tags, malware_families, attack_ids, tlp,
+created}`: strings
 cleaned of control characters and clipped, at most five tags and five families, at most ten
 ATT&CK technique ids, pulse ids of 24 letters or digits. Answers live in
 `<state-dir>/otx_lookup.json`, or the file `lookup_file` names (owner only, at most 2,000
 items and 4 MiB, the oldest checks dropped first). An answer, with pulses or without, is
 reused for `lookup_ttl_days`; it is asked again while the item is still a candidate, and is
 shown until a newer answer or a newer item replaces it. An answer that is not JSON, is over
-the cap or repeats the key is not kept, and that item is tried again after an hour, then
-after twice as long each time.
+the cap or holds the key (in its bytes or in any decoded string) is not kept, and that item
+is tried again after an hour, then after twice as long each time. Stored answers keep the
+pulses chosen with the `lookup_authors` list of the time they were fetched; a change to the
+list applies to each item when its answer is next fetched, within `lookup_ttl_days`
+(`otx lookup --force` fetches them all again).
 
 **Candidates and hashes.** With the lookup on or `read`, `run-all` writes upload hashes into
 the candidates file when either `hashes` or `lookup_hashes` is on. Each side then takes
@@ -105,17 +117,22 @@ that the asking process can write and the reading process can read.
 show in the assessment on the next run.
 
 **Groups.** Anyone can publish a pulse. A pulse names a tracked group only when it lists
-the source address, its author is in `lookup_authors` and its `adversary` is set. With
-`lookup_authors` empty, the default, no pulse names a group. `lookup_authors = AlienVault`
-trusts the pulses AlienVault's own account publishes.
+the source address, its `adversary` is set and OTX sent its author exactly as a name in
+`lookup_authors`: a plain user name (a letter or digit, then up to 63 letters, digits, `_`,
+`.` or `-`), unchanged by cleaning, and the same in `author_name` and `author.username`
+when both are present (`author_exact`). Names in `lookup_authors` follow the same pattern.
+With `lookup_authors` empty, the default, no pulse names a group. `lookup_authors =
+AlienVault` trusts the pulses AlienVault's own account publishes.
 
 **Commands.**
 
 - `python -m agents otx lookup` runs the lookups that are due now. `--force` also looks up
   answers that are not due.
 - `python -m agents otx lookup --test 198.51.100.7` makes one lookup and prints which of
-  the fields above the answer held, and in how many pulses. It stores nothing and counts
-  toward the day's cap. Use it to check the live service's answer with your own key.
+  the fields above the answer held, and in how many pulses. It stores no answer and counts
+  toward the day's cap. It waits out a back-off (it says how long is left) and starts or
+  doubles one on the same failures a run does. With `--dry-run` it sends nothing and prints
+  the request it would make. Use it to check the live service's answer with your own key.
 - `python -m agents otx status` shows the answers kept, the day's lookups against the cap,
   the last run and any back-off.
 

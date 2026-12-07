@@ -66,11 +66,14 @@ source with pulses it adds, in prior activity, origin `otx`:
 - the ATT&CK technique ids the pulses name (at most six, then how many more);
 - a row naming a tracked group, under the rule below.
 
-A pulse names a group only when it lists the source address, its author is in
-`[connector.otx] lookup_authors` and its `adversary` is set and is a plain name. Anyone can
-publish a pulse, so a pulse by any other author, or one on an upload's hash, names no group;
-when such a pulse names an adversary, an Against row says so. Rows that name a group come
-first in the category, so the row cap never drops one.
+A pulse names a group only when it lists the source address, OTX sent its author exactly as
+a name in `[connector.otx] lookup_authors` (a plain user name, unchanged by cleaning; see
+[Groups](integrations.md#otx-pulse-lookups)) and its `adversary` is set and is a plain name.
+Anyone can publish a pulse, so a pulse by any other author, or one on an upload's hash,
+names no group; when such a pulse names an adversary, an Against row says so. OTX rows take
+at most half of the category's rows (four), the group row first, so feed, MalwareBazaar and
+sensor rows keep their place. Rows that name a group come first in the category, so the row
+cap never drops one.
 4. **Tactics**: the furthest stage reached and the ATT&CK techniques.
 5. **Tooling**: indicator matches with their class (framework, tool, research), rule matches by
    title (a source that hides its titles shows the rule id), malware families, announced
@@ -93,8 +96,8 @@ an answer may cite them, but they never count toward a check below.
 - One short visit only: a single record of one connection or under a minute.
 - A research-class indicator matched but the answer is not `research`: the source announces
   a research scanner's client, which anyone can send.
-- An OTX pulse on the source address names an adversary, but its author is not in
-  `lookup_authors` (anyone can publish a pulse), or a pulse names an adversary for an
+- An OTX pulse on the source address names an adversary, but its author is not exactly a
+  name in `lookup_authors` (anyone can publish a pulse), or a pulse names an adversary for an
   uploaded file (a visitor chooses what it uploads).
 
 ## Labels
