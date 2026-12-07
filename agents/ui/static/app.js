@@ -2167,7 +2167,13 @@
     const make = () => {
       const opts = [];
       const add = (param, value, label, count, cls, kind) => {
-        if (opts.some((c) => c.param === param && c.value === value)) return;
+        // One id can be listed twice (a shipped rule and an operator rule of that id on
+        // different records); its one option filters on both, so it shows both counts.
+        const seen = opts.find((c) => c.param === param && c.value === value);
+        if (seen) {
+          seen.count += Number(count) || 0;
+          return;
+        }
         opts.push({ param, value, label: str(label).slice(0, 160), count: Number(count) || 0, cls, kind,
           on: f[param] === value });
       };

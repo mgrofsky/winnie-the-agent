@@ -812,26 +812,26 @@ def _facets(groups: dict[str, list[_Signals]]) -> dict:
     # on its own, so many entries of one kind never push another out.
     signals: list[dict] = []
     for kind, attr in SIGNAL_KINDS.items():
-        counts: Counter = Counter()
+        # The operator's behaviour rules have their own allowance after the shipped ones, so
+        # they never push a shipped entry out. A match counts as the operator's only on a
+        # record that marks it so: one id can be counted in both lists (a rule the operator
+        # added before a rule of that id shipped).
+        shipped: Counter = Counter()
+        mine: Counter = Counter()
         info: dict[str, tuple[str, str]] = {}
         for sig in groups[kind]:
             held = getattr(sig, attr)
             for sid, label, typ in sig.signals:
                 if sid in held and SIGNAL_TYPE_KIND.get(typ) == kind:
                     info.setdefault(sid, (label, typ))
-            counts.update(held)
-        # The operator's behaviour rules have their own allowance after the shipped ones, so
-        # they never push a shipped entry out.
-        mine = frozenset().union(*(sig.operator_ids for sig in groups[kind])) \
-            if kind == "behaviour" else frozenset()
-        shipped = Counter({k: n for k, n in counts.items() if k not in mine})
-        signals += [{"id": k, "label": info[k][0], "type": info[k][1], "records": counts[k]}
+            ops = sig.operator_ids if kind == "behaviour" else frozenset()
+            shipped.update(held - ops)
+            mine.update(held & ops)
+        signals += [{"id": k, "label": info[k][0], "type": info[k][1], "records": shipped[k]}
                     for k in top(shipped, info, FACET_SIGNALS)]
-        if mine:
-            signals += [{"id": k, "label": info[k][0], "type": info[k][1],
-                         "records": counts[k], "origin": "operator"}
-                        for k in top(Counter({k: counts[k] for k in mine if k in counts}),
-                                     info, FACET_OPERATOR_SIGNALS)]
+        signals += [{"id": k, "label": info[k][0], "type": info[k][1],
+                     "records": mine[k], "origin": "operator"}
+                    for k in top(mine, info, FACET_OPERATOR_SIGNALS)]
 
     out = {"frameworks": [{"name": framework_names[k], "records": frameworks[k]}
                           for k in top(frameworks, framework_names, FACET_FRAMEWORKS)],
