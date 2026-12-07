@@ -57,8 +57,12 @@ below.
   beside the overlay; the SSH honeypot and the protocol traps re-read that file. The match
   loop reads `known_sources.toml` itself. When the two cannot be read together, a run
   publishes an empty list before it stops.
-- **Rule choices** (flow 32): with actions on, the console's Rules screen turns single shipped
-  indicator and behaviour rules on or off in `rule_choices.toml`; triage reads it each run.
+- **Rule choices and operator rules** (flow 32): with actions on, the console's Rules screen
+  turns single indicator and behaviour rules on or off in `rule_choices.toml`, and its Settings
+  screen writes the operator's own indicators to `indicators.toml` and behaviour rules to
+  `behaviours.toml` in the state directory, each save with an audit record under
+  `reports/response/`. Triage reads all three each run, the operator's indicators and rules
+  after the shipped ones.
 - **Actor assessment** (flow 33): the actors step, after triage, builds one assessment per
   source from its triage records and the stored OTX answers and writes it to
   `reports/actors/`, which the console shows. Nothing acts on it. With `[actor] model` on, it
@@ -97,7 +101,8 @@ Each dashed rectangle is a trust zone:
   per-source state and its own state files. It has no path to the approval queue, the connectors or a model.
 - **Agent outputs (local)**: reports (actor assessments among them), state, overlay, detection
   drafts, tracked and sightings copies, InternetDB files, OTX candidates and pulse answers
-  (`otx_lookup.json`), `feeds.toml`, `rule_choices.toml`, `known_sources.toml` and the
+  (`otx_lookup.json`), `feeds.toml`, `rule_choices.toml`, the operator's `indicators.toml` and
+  `behaviours.toml`, `known_sources.toml` and the
   published `known_sources.json`, and `rulematches.sqlite`.
 - **Operator approval**: the approval queue, the operator, the console and enforce.
 - **Model providers (internet)**: the persona and analyst model APIs.
@@ -157,8 +162,9 @@ Each dashed rectangle is a trust zone:
     Each pipeline run reads them and publishes the console entries as known_sources.json,
     which the front-ends re-read; the match loop reads the toml. Known sources are left out of
     every stage.
-32. With actions on, the Rules screen turns shipped indicator and behaviour rules on or off in
-    rule_choices.toml; triage reads it each run.
+32. With actions on, the Rules screen turns indicator and behaviour rules on or off in
+    rule_choices.toml, and the Settings screen writes the operator's own in indicators.toml and
+    behaviours.toml. Triage reads all three each run, the operator's after the shipped.
 33. Actors build one assessment per source from its triage records and the stored OTX answers
     into reports/actors/, shown on the console; nothing acts on it. With [actor] model on, the
     analyst model may be asked (flow 5).
@@ -178,6 +184,10 @@ Each dashed rectangle is a trust zone:
   `known_sources.toml` in the state directory, and each pipeline run writes
   `known_sources.json` beside the overlay. The console also reads the toml, and every stage
   reads `[known_sources]` from `config.ini`.
+- **Rule choices and operator rules** are drawn as one box for three files in the state
+  directory: `rule_choices.toml`, `indicators.toml` and `behaviours.toml`. The console also
+  reads them, and each save writes an audit record under `reports/response/`, which the
+  diagram does not draw.
 - **The Suricata sidecar** reads the host's network traffic, which the diagram does not draw;
   only its `eve.json` is shown.
 - **"(internet)" on the provider zones** means outside the sensor. A provider can also be a
