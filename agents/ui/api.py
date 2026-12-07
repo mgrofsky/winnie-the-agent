@@ -915,6 +915,11 @@ def _placed(item: dict, geo: Optional[dict]) -> dict:
     return item
 
 
+def _subject(item: "_Approval") -> object:
+    """An approval's subject: the address or network it acts on, or another value."""
+    return item.raw.get("subject")
+
+
 def _known_as(item: dict, known: Optional[dict]) -> dict:
     """``item`` with ``"shodan"`` added when the InternetDB file has an answer (absent
     otherwise, so answers are as before with the feature off)."""
@@ -1348,6 +1353,18 @@ class Api:
         """The ``[known_sources]`` entry of a raw source address, or None."""
         return self.known_sources.entry_for(src) if self.known_sources else None
 
+    def _known_target(self, target: object) -> Optional[str]:
+        """The ``[known_sources]`` entry of an action target (an address or a network that
+        shares an address with an entry, as approval refuses it), or None."""
+        return self.known_sources.entry_overlapping(target) if self.known_sources else None
+
+    def _targets_shown(self, items: list, target, query: Optional[dict[str, str]]) -> list:
+        """``items`` without those whose ``target(item)`` is a known source, unless the
+        query asks for them (``known=1``)."""
+        if not self.known_sources or self._show_known(query):
+            return items
+        return [i for i in items if self._known_target(target(i)) is None]
+
     def _known_info(self, out: dict, query: Optional[dict[str, str]]) -> dict:
         """``out`` with ``known_sources``: the entry names and whether they are shown, when
         ``[known_sources]`` has any entry (the control is offered only then)."""
@@ -1355,6 +1372,13 @@ class Api:
             out["known_sources"] = {"entries": self.known_sources.names(),
                                     "shown": self._show_known(query)}
         return out
+
+    def _known_tagged(self, item: dict, target: object) -> dict:
+        """``item`` with ``known_source`` when the action target ``target`` is known."""
+        name = self._known_target(target)
+        if name is not None:
+            item["known_source"] = name
+        return item
 
     def _labelled(self, item: dict, src: object) -> dict:
         """``item`` with ``known_source`` (the entry name) when ``src`` is a known source."""
@@ -1521,7 +1545,8 @@ class Api:
                    "judgement": r.judgement.value, "src_ip": mask(r.src_ip),
                    "protocol": mask(r.protocol), "summary": mask(r.headline or r.narrative)[:300]}
                   for r in inside[:OVERVIEW_INCIDENTS]]
-        pending = [a.raw for a in self._queue_now() if a.status_at(now) == "pending"]
+        pending = [a.raw for a in self._targets_shown(self._queue_now(), _subject, query)
+                   if a.status_at(now) == "pending"]
         expiries = sorted(str(a.get("expires_at", "")) for a in pending if a.get("expires_at"))
         return 200, self._known_info({
             "window": window, "since": since.isoformat(timespec="seconds"),
@@ -2521,15 +2546,16 @@ class Api:
         if everything not in ("0", "1"):
             raise _BadQuery
         now = self.now()
-        items = self._queue_now()
+        items = self._targets_shown(self._queue_now(), _subject, query)
         if everything == "0":
             items = [a for a in items if a.status_at(now) == "pending"]
         page = paginate(items, query)
         by_id = self._records.get().by_id
         titles = self._titles()
-        page["items"] = [self._card(a, now, by_id, titles) for a in page["items"]]
+        page["items"] = [self._known_tagged(self._card(a, now, by_id, titles), _subject(a))
+                         for a in page["items"]]
         page["mode"] = {"track_before_enforce": bool(self.settings.track_before_enforce)}
-        return 200, page
+        return 200, self._known_info(page, query)
 
     def _block_connector(self) -> bool:
         conns = self._connectors()
@@ -2543,9 +2569,10 @@ class Api:
         items = sorted(({"target": k, "approved_at": v["approved_at"],
                          "expires_at": v["expires_at"]} for k, v in entries.items()),
                        key=lambda e: e["approved_at"], reverse=True)
-        page = paginate(items, query)
+        page = paginate(self._targets_shown(items, lambda e: e["target"], query), query)
+        self._known_info(page, query)
         for e in page["items"]:
-            _placed(e, self._where(e["target"]))
+            self._known_tagged(_placed(e, self._where(e["target"])), e["target"])
         if not staged:
             return 200, page
         seen = self._sightings.read(now)
@@ -2624,20 +2651,28 @@ class Api:
         state = load_source_state(p.source_state)
         entries = sorted((e.model_dump(mode="json") for e in state.entries.values()),
                          key=lambda e: e["updated_at"], reverse=True)
+        # A known source's entry no longer shapes its replies (``hooks.source_entry``): it is
+        # hidden with the other known-source data unless the query asks for it.
+        if self.known_sources and not self._show_known(query):
+            entries = [e for e in entries if self._known_label(e.get("key")) is None]
         page = paginate(entries, query)
-        seen = self._last_seen_by_source()
+        seen = self._last_seen_by_source(query)
         for e in page["items"]:
             stamp = seen.get(e["key"])
             e["last_seen"] = stamp.isoformat(timespec="seconds") if stamp else None
             _known_as(_placed(e, self._where(e.get("key"))), self._known(e.get("key")))
-        return 200, {"overlay": overlay, "overlay_error": overlay_error,
-                     "history": list(reversed(tuner_history(p.state / "tuner")))[:50],
-                     "tuner_runs": tuner_runs, "source_state": page}
+            self._labelled(e, e.get("key"))
+        return 200, self._known_info({
+            "overlay": overlay, "overlay_error": overlay_error,
+            "history": list(reversed(tuner_history(p.state / "tuner")))[:50],
+            "tuner_runs": tuner_runs, "source_state": page}, query)
 
-    def _last_seen_by_source(self) -> dict[str, datetime.datetime]:
+    def _last_seen_by_source(self, query: Optional[dict[str, str]] = None
+                             ) -> dict[str, datetime.datetime]:
         """Source key (IPv4 address or IPv6 /64, as source state keys them) -> the newest
-        time a stored triage record saw it (none of a known source)."""
-        recs = self._recs()
+        time a stored triage record saw it (a known source's only when the query shows
+        them)."""
+        recs = self._recs(query)
         out: dict[str, datetime.datetime] = {}
         for r in recs.newest:
             stamp = recs.stamps.get(r.id)
@@ -2678,7 +2713,7 @@ class Api:
         registry = _read_json(self.paths.reports / "honeytokens.json", {})
         raw = registry.get("tokens") if isinstance(registry.get("tokens"), list) else []
         hits: Counter = Counter()
-        for r in self._recs().newest:
+        for r in self._recs(query).newest:
             hits.update(set(r.honeytokens))
         tokens = []
         for t in raw:
@@ -2698,7 +2733,8 @@ class Api:
             return 200, {"name": match["name"], "value": match["value"]}
         for t in tokens:
             t["value"] = _mask(t["value"])
-        return 200, {"scenario": registry.get("scenario"), "tokens": paginate(tokens, query)}
+        return 200, self._known_info({"scenario": registry.get("scenario"),
+                                      "tokens": paginate(tokens, query)}, query)
 
     def feeds_view(self, query: dict[str, str]) -> tuple[int, object]:
         """The Feeds screen: every catalog and custom feed, its setting and its state

@@ -70,6 +70,18 @@ def test_a_network_matches_when_an_entry_holds_all_of_it():
     assert known.entry_for("192.0.2.0/24") is None
 
 
+def test_an_action_target_matches_when_it_shares_any_address_with_an_entry():
+    known = _known(probe="2001:db8:1:2::9", office="192.0.2.0/28")
+    # A /64 that holds a known /128 is a known target, though no entry holds all of it.
+    assert known.entry_for("2001:db8:1:2::/64") is None
+    assert known.entry_overlapping("2001:db8:1:2::/64") == "probe"
+    assert known.entry_overlapping("192.0.2.0/24") == "office"
+    assert known.entry_overlapping("192.0.2.5") == "office"
+    assert known.entry_overlapping("2001:db8:1:3::/64") is None
+    for value in ("", "x/64", "192.0.2.0/99", None, 7, "1" * 400 + "/8"):
+        assert known.entry_overlapping(value) is None
+
+
 def test_first_entry_wins():
     known = _known(a="192.0.2.0/24", b="192.0.2.10")
     assert known.entry_for("192.0.2.10") == "a"

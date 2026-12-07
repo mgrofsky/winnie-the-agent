@@ -160,6 +160,23 @@ class KnownSources:
     def holds(self, address: object) -> bool:
         return self.entry_for(address) is not None
 
+    def entry_overlapping(self, target: object) -> Optional[str]:
+        """The name of the first entry that holds ``target`` or shares any address with it,
+        or None: how an action target (an address, or an IPv6 /64 that holds a known
+        address) is matched, as ``never_act_on`` matches it. Never raises."""
+        name = self.entry_for(target)
+        if name is not None or not isinstance(target, str) or "/" not in target \
+                or len(target) > MAX_ADDRESS_CHARS + 16:
+            return name
+        try:
+            net = _unmapped(ipaddress.ip_network(target.strip(), strict=False))
+        except ValueError:
+            return None
+        for entry, nets in self.entries:
+            if any(n.version == net.version and n.overlaps(net) for n in nets):
+                return entry
+        return None
+
     def _lookup(self, address: str) -> Optional[str]:
         text = address.strip().strip("[]").split("%", 1)[0]
         try:

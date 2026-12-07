@@ -277,9 +277,11 @@ section stops the agent commands with an error that names the entry; fix it and 
 
 ### In the console
 
-Records, the overview, Activity and the Map hide known sources by default and leave them
-out of their totals. The "Known sources" checkbox beside the filters shows them, each
-tagged with its entry name. The checkbox appears only when the section has entries.
+Records, the overview, Activity, the Map, the approval queue and its count, the blocklist,
+the Decoy screen's sources and the honeytoken hit counts hide known sources by default and
+leave them out of their totals. The "Known sources" checkbox on each of these screens shows
+them, each tagged with its entry name; tick it to find an approval or a block made before
+the entry. The checkbox appears only when the section has entries.
 
 ## Model server trap
 

@@ -94,12 +94,60 @@ def test_map_hides_known_sources_and_counts_them_out(tree):
     assert sum(s["events"] for s in hidden["sources"]) == hidden["totals"]["events"]
 
 
-@pytest.mark.parametrize("path", ["/api/records", "/api/overview", "/api/activity", "/api/map"])
+@pytest.mark.parametrize("path", ["/api/records", "/api/overview", "/api/activity", "/api/map",
+                                  "/api/queue", "/api/blocklist", "/api/decoy",
+                                  "/api/honeytokens"])
 @pytest.mark.parametrize("value", ["2", "yes", "1 ", "-1", "x" * 200])
 def test_a_malformed_control_value_is_refused(tree, path, value):
     api = _api(tree, lines=False)
     status, body = api.get(path, {"known": value})
     assert status == 400 and body == {"error": "bad query"}
+
+
+# The redis campaign's source, the subject of the fixture's one pending approval.
+QUEUED_IP = "198.51.100.21"
+BOTH = knownsources.from_entries([("scanner", f"{KNOWN_IP}, {QUEUED_IP}")])
+
+
+def test_the_queue_and_the_overview_count_leave_out_items_queued_before_the_entry(tree):
+    api = _api(tree, known=BOTH, lines=False)
+    hidden = ok(api, "/api/queue")
+    assert hidden["total"] == 0 and hidden["known_sources"]["shown"] is False
+    assert ok(api, "/api/overview")["approvals"]["pending"] == 0
+    shown = ok(api, "/api/queue", known=1)
+    assert [(i["approval"]["subject"], i["known_source"]) for i in shown["items"]] == \
+        [(QUEUED_IP, "scanner")]
+    assert ok(api, "/api/overview", known=1)["approvals"]["pending"] == 1
+    # Closed items follow the control as well: the two approved blocks, one of them known.
+    closed = ok(api, "/api/queue", all=1, per=200)
+    assert all(i["approval"]["subject"] not in (KNOWN_IP, QUEUED_IP) for i in closed["items"])
+
+
+def test_the_blocklist_hides_a_known_target_unless_shown(tree):
+    api = _api(tree, lines=False)
+    hidden = ok(api, "/api/blocklist")
+    assert [i["target"] for i in hidden["items"]] == ["198.51.100.8"] and hidden["total"] == 1
+    shown = ok(api, "/api/blocklist", known=1)
+    assert {i["target"]: i.get("known_source") for i in shown["items"]} == \
+        {KNOWN_IP: "scanner", "198.51.100.8": None}
+
+
+def test_the_decoy_screen_hides_a_known_source_and_its_last_seen_time(tree):
+    api = _api(tree, lines=False)
+    assert ok(api, "/api/decoy")["source_state"]["items"] == []
+    shown = ok(api, "/api/decoy", known=1)
+    [entry] = shown["source_state"]["items"]
+    assert entry["key"] == KNOWN_IP and entry["known_source"] == "scanner"
+    assert entry["last_seen"] is not None and shown["known_sources"]["shown"] is True
+
+
+def test_honeytoken_hits_count_known_sources_out(tree):
+    api = _api(tree, lines=False)
+    def hits(body):
+        return {t["name"]: t["hits"] for t in body["tokens"]["items"]}
+
+    assert hits(ok(api, "/api/honeytokens"))["aws_backup_key"] == 0
+    assert hits(ok(api, "/api/honeytokens", known=1))["aws_backup_key"] == 1
 
 
 def test_with_no_known_sources_nothing_changes(tree):

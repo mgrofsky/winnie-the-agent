@@ -368,9 +368,10 @@
     }
   }
 
-  // The screens that list events, sources or records: known sources are left out of their
-  // answers unless the "Known sources" control asks for them.
-  const KNOWN_PATHS = [API.overview, API.records, API.activity, API.map];
+  // The screens that list or count events, sources or records: known sources are left out
+  // of their answers unless the "Known sources" control asks for them.
+  const KNOWN_PATHS = [API.overview, API.records, API.activity, API.map, API.queue,
+    API.blocklist, API.decoy, API.honeytokens];
 
   async function request(method, path, params, body) {
     let url = path;
@@ -1446,7 +1447,7 @@
     const pendingBody = el("div");
     const closed = showClosed ? section("Closed items", { flush: true }) : null;
     const block = section("Approved blocklist", { flush: true });
-    main.append(pageHead("Approval queue", toggle),
+    main.append(pageHead("Approval queue", knownControl(), toggle),
       intro("Actions the playbooks want to take that wait for a person to approve or reject them, " +
         "and the blocklist those approvals feed."), noticeBox);
     if (!actions) {
@@ -1673,7 +1674,7 @@
 
     const head = el("div", "card-title", mono(a.action),
       publish ? [" of ", fileNames(files), el("span", { cls: "muted", text: " from " }), mono(a.subject)]
-        : [" on ", mono(a.subject), geoText(item.geo)]);
+        : [" on ", mono(a.subject), geoText(item.geo), knownTag(item)]);
     const headRow = el("div", "card-head", head,
       statusBadge(a.status), tierBadge(a.tier),
       a.unverified_source === true ? badge("source may be forged", "st-bad") : null);
@@ -1831,7 +1832,7 @@
         ? (a.result.ok === true ? "ok" : "failed") + (a.result.status !== undefined ? " (" + str(a.result.status) + ")" : "")
         : "";
       return {
-        cells: [statusBadge(a.status), mono(a.action), clip(a.subject), mono(a.playbook),
+        cells: [statusBadge(a.status), mono(a.action), el("span", null, clip(a.subject), knownTag(it)), mono(a.playbook),
           timeNode(decidedAt), clip(by), clip(result),
           a.record_id ? recordLink(a.record_id, clip(a.record_id)) : "-", mono(it.id)],
       };
@@ -1859,7 +1860,8 @@
     if (ctx.actions) columns.push({ label: "" });
     const wrap = table(columns, items.map((it) => {
       const target = str(it.target);
-      const cells = [addressNode(target, it.geo), timeNode(it.approved_at), timeNode(it.expires_at)];
+      const cells = [el("span", null, addressNode(target, it.geo), knownTag(it)), timeNode(it.approved_at),
+        timeNode(it.expires_at)];
       if (ctx.actions) {
         const cell = el("span");
         cell.append(button("Unblock", () => openConfirm(wrap, {
@@ -1929,7 +1931,8 @@
       const target = str(it.target);
       const stage = it.status === "enforced" ? "enforced" : "tracked";
       const since = stage === "enforced" && it.enforced_at ? it.enforced_at : it.approved_at;
-      const cells = [addressNode(target, it.geo), badge(STAGE_LABEL[stage], STAGE_CLASS[stage]), timeNode(since),
+      const cells = [el("span", null, addressNode(target, it.geo), knownTag(it)),
+        badge(STAGE_LABEL[stage], STAGE_CLASS[stage]), timeNode(since),
         timeNode(it.expires_at), sightingsCell(it.sightings)];
       if (ctx.actions) {
         const cell = el("span", "stack");
@@ -4008,7 +4011,7 @@
     setTitle("Decoy");
     const spage = pageParam(route.params, "spage");
     const body = el("div");
-    main.append(pageHead("Decoy"),
+    main.append(pageHead("Decoy", knownControl()),
       intro("This screen shows how the fake system is being adjusted to stay convincing to attackers. " +
         "Nothing here needs a decision."), body);
     return {
@@ -4084,7 +4087,7 @@
     const items = arr(ss.items).map(obj);
     append(sources.body, [items.length
       ? table([{ label: "Source" }, { label: "Last seen" }, { label: "Kept for them" }, { label: "Why" }, { label: "Until" }],
-        items.map((s) => ({ cells: [el("div", null, el("span", null, sourceLink(s.key), geoText(s.geo)),
+        items.map((s) => ({ cells: [el("div", null, el("span", null, sourceLink(s.key), geoText(s.geo), knownTag(s)),
           shodanNode(s.shodan, { prefix: true })),
           s.last_seen ? timeNode(s.last_seen) : el("span", { cls: "faint", text: "no stored record" }),
           treatment(s), s.reasons && arr(s.reasons).length ? "playbooks: " + arr(s.reasons).map(str).join(", ")
@@ -4242,7 +4245,7 @@
     const pbBody = el("div");
     const detections = section("Detections");
     const tokens = section("Honeytokens", { flush: true });
-    main.append(pageHead("Playbooks"),
+    main.append(pageHead("Playbooks", knownControl()),
       intro("The rules that decide what happens when a record matches, with today's runs, and the " +
         "detection drafts and honeytokens they use."), pbBody, detections.node, tokens.node);
 

@@ -150,21 +150,10 @@ def without_known(body: bytes, known) -> tuple[bytes, int]:
     """``body`` (a checked tracked export) without the entries whose address overlaps a
     ``[known_sources]`` network (an entry tracked before the source was named), and how
     many were left out. Unchanged when none is."""
-    networks = known.networks() if known else []
-    if not networks:
+    if not known:
         return body, 0
-    import ipaddress
-
     doc = json.loads(body.decode("utf-8"))
-    kept = []
-    for entry in doc["entries"]:
-        try:
-            net = ipaddress.ip_network(entry["address"], strict=False)
-        except ValueError:
-            kept.append(entry)
-            continue
-        if not any(net.version == n.version and net.overlaps(n) for n in networks):
-            kept.append(entry)
+    kept = [e for e in doc["entries"] if known.entry_overlapping(e["address"]) is None]
     removed = len(doc["entries"]) - len(kept)
     if not removed:
         return body, 0
