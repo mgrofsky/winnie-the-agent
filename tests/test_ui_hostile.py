@@ -367,6 +367,92 @@ def test_a_hostile_indicator_file_comes_back_bounded_without_hidden_characters(t
         assert bad not in json.dumps(part, ensure_ascii=False)
 
 
+HOSTILE_BEHAVIOUR_TEXTS = [
+    "a = " + "[" * 5000 + "]" * 5000 + "\n",                     # deep nesting
+    "a = " + "{b = " * 3000 + "1" + "}" * 3000 + "\n",
+    'x = "' + "y" * 300_000 + '"\n',                             # a huge string
+    "[[rules]]\n" * 5000,                                        # thousands of rules
+    '[[rules]]\nid = "op-аdmin"\n',                         # a look-alike in an id
+    '[[rules]]\nid = "op-a"\nlabel = "\x07\x1b[31m‮"\n',    # control characters
+    '[[rules]]\nid = "op-a"\nkind = "<script>alert(1)</script>"\n',
+]
+# An escaped hidden character: refused at save; a file holding it loads with that rule left
+# out.
+ESCAPED_HIDDEN = '[[rules]]\nid = "op-a"\nlabel = "a\\u202eb"\n'
+HOSTILE_LABEL = "<script>alert(1)</script><img src=x onerror=1>"
+HOSTILE_RULE = f"""\
+[[rules]]
+id = "op-hostile"
+kind = "path_set"
+label = "{HOSTILE_LABEL}"
+description = "<b onmouseover=alert(1)>{{{{x}}}}</b> &amp; ${{x}}"
+confidence = "low"
+paths = ["/lab-admin", "/lab-console"]
+min_paths = 2
+"""
+
+
+@pytest.mark.parametrize("text", HOSTILE_BEHAVIOUR_TEXTS + [ESCAPED_HIDDEN])
+def test_a_hostile_behaviour_text_is_refused_without_a_write(tree, text):
+    from agents import behaviours
+
+    api = Api(tree.api_paths(), cache_seconds=0, actions=True)
+    status, body = api.post("/api/settings/behaviours/save", {"text": text,
+                                                              "confirmed": True})
+    assert status == 400 and body["problems"]
+    blob = json.dumps(body, ensure_ascii=False)
+    assert len(blob) < 20_000
+    for bad in ("\x07", "\x1b", "‮", "<script>"):
+        assert bad not in blob
+    assert not behaviours.operator_path(tree.state).exists()
+    assert not (tree.reports / "response").exists() or not list(
+        (tree.reports / "response").glob("*-behaviours-*.json"))
+
+
+@pytest.mark.parametrize("text", HOSTILE_BEHAVIOUR_TEXTS + [
+    HOSTILE_RULE + '[x]\nlabel = "<script>alert(1)</script>"\n'])
+def test_a_hostile_behaviour_file_comes_back_bounded_without_hidden_characters(tree, text):
+    from agents import behaviours
+
+    behaviours.operator_path(tree.state).write_text(text)
+    api = Api(tree.api_paths(), cache_seconds=0, actions=True)
+    status, body = api.get("/api/settings", {})
+    assert status == 200
+    part = body["behaviours"]
+    assert part["file"] == "refused" and part["problems"] and part["operator"] == 0
+    assert len(part["text"]) <= behaviours.OPERATOR_MAX_BYTES
+    for bad in ("\x07", "\x1b", "‮"):
+        assert bad not in json.dumps(part, ensure_ascii=False)
+    status, rules = api.get("/api/rules", {})
+    assert status == 200 and all("origin" not in r for r in rules["rules"])
+
+
+def test_a_file_with_an_escaped_hidden_character_leaves_that_rule_out(tree):
+    from agents import behaviours
+
+    behaviours.operator_path(tree.state).write_text(ESCAPED_HIDDEN)
+    api = Api(tree.api_paths(), cache_seconds=0, actions=True)
+    part = api.get("/api/settings", {})[1]["behaviours"]
+    assert part["operator"] == 0 and part["problems"]
+    assert "‮" not in json.dumps(part, ensure_ascii=False)
+
+
+def test_a_hostile_label_in_an_operator_rule_is_served_as_text(tree):
+    from agents import behaviours
+
+    behaviours.operator_path(tree.state).write_text(HOSTILE_RULE)
+    api = Api(tree.api_paths(), cache_seconds=0, actions=True)
+    status, body = api.get("/api/settings", {})
+    assert status == 200
+    part = body["behaviours"]
+    # A rule may hold markup as plain words: it loads, and comes back as the same text.
+    assert part["file"] == "loaded" and part["operator"] == 1
+    assert part["text"] == HOSTILE_RULE
+    status, rules = api.get("/api/rules", {})
+    mine = next(r for r in rules["rules"] if r["id"] == "op-hostile")
+    assert mine["origin"] == "operator" and mine["name"] == HOSTILE_LABEL
+
+
 def test_oversize_line_in_a_session_range_still_replays(tree, monkeypatch):
     monkeypatch.setattr(logindex, "MAX_LINE_BYTES", 1024)
     with open(tree.log, "a", encoding="utf-8") as f:
