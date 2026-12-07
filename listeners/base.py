@@ -408,6 +408,8 @@ class ListenerContext:
         self.llm_clock: Callable[[], float] = time.monotonic
         # session id -> "llm" or "llm_retry": the request that gave the last answer
         self.llm_rungs: OrderedDict[str, str] = OrderedDict()
+        # [known_sources] (agents.knownsources.KnownSources): answered without a model.
+        self.known = None
 
     def report_suppressed(self, now: Optional[float] = None) -> list[dict]:
         """Write one sensor-level line per protocol and pool for log lines the gate
@@ -523,9 +525,13 @@ class ListenerContext:
           ``llm_timeout``), and a later request starts only with ``MIN_LLM_ATTEMPT_SECONDS``
           left. A later request does not count as another model command.
         - ``take_llm_rung(session_id)`` gives the request that answered.
+        - A ``[known_sources]`` source (``known``) gets None with no call: the reply it gets
+          is the one the trap gives without a model.
         """
         self.llm_rungs.pop(session_id, None)
         if self.json_llm is None or self.budget is None:
+            return None
+        if self.known and self.known.holds(ip):
             return None
         if self.budget.session_commands(session_id) is None:
             if self.budget.session_open(session_id, ip) is not None:

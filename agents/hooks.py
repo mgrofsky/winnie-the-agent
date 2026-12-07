@@ -28,7 +28,7 @@ from agents.budget import (
     Budget,
     BudgetConfig,
 )
-from agents import learned, onereply, runtime, shell
+from agents import knownsources, learned, onereply, runtime, shell
 from agents.budget import ip_key
 from agents.learned import LearnedStore
 from agents.replycache import ReplyCache, conversation_key, session_root, volatile
@@ -72,6 +72,7 @@ _local_replies = True   # answer host facts from the profile before asking the m
 MAX_PERSONA_RETRIES = 2
 _persona_retries = 1    # [llm] persona_retries
 _learned: Optional[LearnedStore] = None   # [llm] learned_replies
+_known = knownsources.NONE   # [known_sources]: answered without a model, never learned from
 _learn_model = ""       # digest of the [llm] provider, model and system prompt
 # Learned-reply state per session.
 _learn_sessions: dict[str, "_LearnState"] = {}   # ``_LearnState``, ``_learn_turn``
@@ -109,6 +110,7 @@ def init_runtime(config: ConfigParser, config_path: Optional[str], base_dir: str
     set_persona_retries(persona_retries(config))
     set_learned(learned_store(config, _budget.config.state_file),
                 model_fingerprint(config, base_dir))
+    known_from_config(config)
     _config_path = os.path.abspath(config_path) if config_path else None
     _cli_accounts = dict(cli_accounts or {})
     _overlay_path = str(runtime.overlay_path(config, base_dir))
@@ -126,6 +128,29 @@ def init_runtime(config: ConfigParser, config_path: Optional[str], base_dir: str
         _scenario_args = (name, seed, _overlay_path)
         _scenario = load_scenario(*_scenario_args)
         _overlay_mtime = _mtime(_overlay_path)
+
+
+def known_from_config(config: ConfigParser):
+    """Read ``[known_sources]``, install it and return it. A malformed section is logged
+    and leaves no source known: the traps keep running (the agents refuse it)."""
+    known, error = knownsources.load(config)
+    if error:
+        log.error("%s; no source is treated as known", error)
+    set_known(known)
+    return known
+
+
+def set_known(known) -> None:
+    """Install the ``[known_sources]`` entries (``agents.knownsources.KnownSources``)."""
+    global _known
+    _known = known if known is not None else knownsources.NONE
+
+
+def known_source(src_ip: Optional[str]) -> Optional[str]:
+    """The ``[known_sources]`` entry that holds ``src_ip``, or None. Such a source is
+    answered as the persona answers without a model: no model call, reply cache or learned
+    reply, and nothing is learned from it."""
+    return _known.entry_for(src_ip) if src_ip else None
 
 
 def provider_unavailable(config: ConfigParser) -> Optional[str]:
@@ -1124,10 +1149,11 @@ async def persona_invoke(history, *, session_id: str, src_ip: str, username: Opt
     """The one path every persona model call takes (SSH and telnet); see
     ``_persona_invoke``. The result carries ``reply_step``: the step that answered
     (``local``, ``cached``, ``learned``, ``capped``, ``model``, ``fallback`` after a model
-    error, ``budget``, ``offline``), or ``opener`` for the session opener."""
+    error, ``budget``, ``offline``, ``known`` for a known source), or ``opener`` for the
+    session opener."""
     learn = _learn_turn(session_id, src_ip, username, interactive, shell_host(scenario), text,
                         counts_as_command) \
-        if _budget is not None and not _offline_reason else None
+        if _budget is not None and not _offline_reason and not known_source(src_ip) else None
     result = await _persona_invoke(
         history, session_id=session_id, src_ip=src_ip, username=username, text=text,
         interactive=interactive, llm_config=llm_config, logger=logger, log_extra=log_extra,
@@ -1201,7 +1227,10 @@ async def _persona_invoke(history, *, session_id: str, src_ip: str, username: Op
         _track(_session_built, session_id, True)
     prompt_state = _session_prompts.get(session_id) if interactive else None
     shown_prompt = prompt_state[0] if prompt_state else None
-    with_model = budget is not None and not _offline_reason
+    # A known source is answered as without a model: the deterministic shell, no reply
+    # cache, no learned reply, no model call.
+    known = known_source(src_ip) is not None
+    with_model = budget is not None and not _offline_reason and not known
     key = _turn_key(session_id, src_ip, username, interactive, host, text) \
         if with_model else None
     local = cached = found = None
@@ -1240,8 +1269,8 @@ async def _persona_invoke(history, *, session_id: str, src_ip: str, username: Op
             and budget.model_cap_reached(session_id, src_ip)
     if budget is None:
         reason, reservation = "budget_not_initialised", None
-    elif _offline_reason or local is not None or cached is not None or found is not None \
-            or capped:
+    elif _offline_reason or known or local is not None or cached is not None \
+            or found is not None or capped:
         reason = budget.count_command(session_id, src_ip, cached=cached is not None,
                                       learned=found is not None) \
             if counts_as_command else None
@@ -1252,11 +1281,11 @@ async def _persona_invoke(history, *, session_id: str, src_ip: str, username: Op
         _log(logger, "Budget exceeded", log_extra, reason=reason)
         canned = CANNED_INTERACTIVE if interactive else CANNED_NON_INTERACTIVE
         return SimpleNamespace(content=canned, budget_exceeded=True, reply_step="budget")
-    if _offline_reason:
+    if _offline_reason or known:
         await _tarpit(src_ip)
         return SimpleNamespace(content=fallback_reply(text, interactive, username, host, src_ip,
                                                       session_id=session_id),
-                               reply_step="offline")
+                               reply_step="offline" if _offline_reason else "known")
     if local is not None:
         await _tarpit(src_ip)
         await _pause()
@@ -1553,7 +1582,7 @@ async def summary_invoke(history, *, session_id: str, src_ip: str, username: Opt
         _log(logger, "Budget exceeded", log_extra, reason="budget_not_initialised",
              stage="session_summary")
         return SimpleNamespace(content=SUMMARY_SKIPPED, budget_exceeded=True)
-    if _offline_reason:
+    if _offline_reason or known_source(src_ip):
         return SimpleNamespace(content=SUMMARY_SKIPPED, budget_exceeded=True)
     if budget.model_commands(session_id) == 0 and budget.cached_commands(session_id) == 0 \
             and budget.learned_commands(session_id) == 0:

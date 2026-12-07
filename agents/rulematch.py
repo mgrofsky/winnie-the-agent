@@ -169,6 +169,9 @@ class RulesSettings:
     # ``[suricata]`` (``agents.suricata.SuricataSettings``): the EVE alerts this stage reads
     # too; None or not enabled, none.
     suricata: object = None
+    # ``[known_sources]`` (``agents.knownsources.KnownSources``): their lines and alerts are
+    # read past and matched against nothing.
+    known: object = None
 
     def titles(self) -> ruletitles.TitlePolicy:
         """Which sources' titles are hidden (``show_titles``), read now. Never raises."""
@@ -295,13 +298,18 @@ class RulesSettings:
             max_field_chars=num("stix_max_field_chars", s.max_field_chars, 64, 65_536),
             feed_store=feed_raw in ("", "true", "yes", "on", "1"),
             feed_horizon_s=num("stix_feed_horizon_s", s.feed_horizon_s, 60, 30 * 86_400))
-        from agents import suricata
+        from agents import knownsources, suricata
 
         try:
             suricata_settings = suricata.SuricataSettings.from_config(config)
         except suricata.ConfigError as exc:
             raise ConfigError(str(exc)) from None
+        try:
+            known = knownsources.from_config(config)
+        except knownsources.ConfigError as exc:
+            raise ConfigError(str(exc)) from None
         return cls(feeds=feed_settings, enabled=raw in ("true", "yes", "on", "1"),
+                   known=known,
                    yara=yara, stix=stix, suricata=suricata_settings,
                    quarantine_dir=Path(quarantine_dir) if quarantine_dir else None,
                    max_lines_per_run=num("max_lines_per_run", DEFAULT_MAX_LINES, 1,
@@ -1139,7 +1147,7 @@ def _alert_reader(settings: RulesSettings, state_dir: Path, now: datetime.dateti
         return None
     from agents import suricata
 
-    return suricata.Reader(settings.suricata, state_dir, now)
+    return suricata.Reader(settings.suricata, state_dir, now, known=settings.known)
 
 
 def run(settings: RulesSettings, state_dir, log_path, *, rules=None, dry_run: bool = False,
@@ -1157,6 +1165,7 @@ def run(settings: RulesSettings, state_dir, log_path, *, rules=None, dry_run: bo
 
     state_dir = Path(state_dir)
     now = now or datetime.datetime.now(UTC)
+    known = settings.known
     if rules is None:
         rules = sigmamatch.load(settings.feeds, settings.limits, now=now)
     files = _file_stage(settings, state_dir, yara_rules, now)
@@ -1244,6 +1253,13 @@ def run(settings: RulesSettings, state_dir, log_path, *, rules=None, dry_run: bo
         if summary["lines"] and time.monotonic() > deadline:
             summary["more_pending"] = summary["time_bound"] = True
             break
+        # A known source's line is read past: no match, no file scan, no correlation or
+        # alert-linking state.
+        if known and rec and known.holds(rec.get("src_ip")):
+            summary["lines"] += 1
+            summary["known_lines"] = summary.get("known_lines", 0) + 1
+            end = line_end
+            continue
         # A captured file the line names is scanned before the line counts as done; with no
         # room left this run, or its scan cut short by the file budget, the line waits, and
         # so does a recent line whose file is not in the quarantine yet. A first line waits

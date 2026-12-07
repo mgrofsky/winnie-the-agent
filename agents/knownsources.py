@@ -145,6 +145,11 @@ class KnownSources:
                 return name
         return None
 
+    def networks(self) -> list[Network]:
+        """Every entry's networks, for the exclusion lists of the stages that share (STIX,
+        OTX, InternetDB, MalwareBazaar)."""
+        return [n for _, nets in self.entries for n in nets]
+
     def summary(self) -> list[dict]:
         """Each entry's name and how many addresses and ranges it holds (no values)."""
         return [{"name": name, "networks": len(nets)} for name, nets in self.entries]

@@ -120,6 +120,8 @@ def build_context(config: ConfigParser, base: Path, scenario_name: Optional[str]
     hooks.set_persona_retries(hooks.persona_retries(config))
     hooks.set_learned(hooks.learned_store(config, budget.config.state_file),
                       hooks.model_fingerprint(config, str(base)))
+    # Known sources: no model call on any trap, telnet's persona included.
+    ctx.known = hooks.known_from_config(config)
     ctx.overlay_path = overlay  # type: ignore[attr-defined]
     ctx.ftp_pasv_ports = parse_port_range(section.get("ftp_pasv_ports", ""))
     ctx.ftp_pasv_address = (section.get("ftp_pasv_address", "") or "").strip() or None
