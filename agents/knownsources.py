@@ -25,6 +25,12 @@ as empty. A name used in ``config.ini`` is not used again in the file.
 The traps cannot see the state folder: each pipeline run publishes the console entries
 (only those) beside the overlay as ``known_sources.json`` (``PUBLISHED_FILE``), and the
 traps read it through ``LiveKnown``, which re-reads a file when it changes.
+
+An agents process that does not share the console's state folder (an exporter with its own
+state) takes the console entries from the published file instead, when
+``WINNIE_KNOWN_PUBLISHED`` names it: ``union`` then reads that file in place of a console
+file, and the process never publishes or withdraws. A console file in its own state folder
+is refused at start (``reader_conflict``).
 """
 
 from __future__ import annotations
@@ -545,13 +551,15 @@ def console_lock(state_dir):
 
 # ---- the union -------------------------------------------------------------------------------
 
-def combine(config_known: KnownSources, console: Entries) -> KnownSources:
-    """``config.ini``'s entries, then the console's. Raises ConfigError when a console
-    entry reuses a ``config.ini`` name or the two pass ``MAX_ENTRIES`` together."""
+def combine(config_known: KnownSources, console: Entries,
+            what: str = CONSOLE_FILE) -> KnownSources:
+    """``config.ini``'s entries, then the console's (read from ``what``). Raises
+    ConfigError when a console entry reuses a ``config.ini`` name or the two pass
+    ``MAX_ENTRIES`` together."""
     names = set(config_known.names())
     for name, _nets in console:
         if name in names:
-            raise ConfigError(f"{CONSOLE_FILE}: [{SECTION}] {name}: the name is used in "
+            raise ConfigError(f"{what}: [{SECTION}] {name}: the name is used in "
                               "config.ini; remove one of the two entries")
     if len(config_known.entries) + len(console) > MAX_ENTRIES:
         raise ConfigError(f"[{SECTION}] more than {MAX_ENTRIES} entries in config.ini and "
@@ -562,9 +570,54 @@ def combine(config_known: KnownSources, console: Entries) -> KnownSources:
 
 
 def union(config, state_dir) -> KnownSources:
-    """Every known source: ``[known_sources]`` and the console entries in ``state_dir``.
-    The one way the agents read them. Raises ConfigError for a malformed section or file."""
-    return combine(from_config(config), read_console(state_dir))
+    """Every known source: ``[known_sources]`` and the console entries in ``state_dir``,
+    or, with ``WINNIE_KNOWN_PUBLISHED`` set, the console entries of the published file it
+    names (``state_dir`` is then not read for a console file). The one way the agents read
+    them. Raises ConfigError for a malformed section or file, ReadError for a file that
+    could not be read this time."""
+    published = published_reader()
+    if published is None:
+        return combine(from_config(config), read_console(state_dir))
+    conflict = reader_conflict(state_dir)
+    if conflict:
+        raise ConfigError(conflict)
+    return combine(from_config(config), _published_entries(published), PUBLISHED_FILE)
+
+
+# ---- a reader of the published file (a process without the console file) --------------------
+
+_ABSENT_LOGGED: set = set()
+
+
+def published_reader() -> Optional[Path]:
+    """The published file this process reads in place of a console file
+    (``WINNIE_KNOWN_PUBLISHED``), or None. Such a process never publishes or withdraws."""
+    from agents import runtime
+
+    return runtime.known_published()
+
+
+def reader_conflict(state_dir) -> Optional[str]:
+    """Why this process is refused at start: ``WINNIE_KNOWN_PUBLISHED`` is set and a
+    console file is in its own state folder (whatever the file holds). None otherwise."""
+    from agents import runtime
+
+    if published_reader() is None or _signature(console_path(state_dir)) is None:
+        return None
+    return (f"{runtime.KNOWN_PUBLISHED_ENV} is set and {CONSOLE_FILE} is in the state "
+            "folder: a process either keeps the console's file or reads the published one; "
+            "unset the variable or give this process a state folder of its own")
+
+
+def _published_entries(path: Path) -> Entries:
+    """The entries of the published file at ``path``; none, said once at info level, when
+    no file is there (no pipeline run has published one)."""
+    entries = read_published(path)
+    if not entries and _signature(path) is None and str(path) not in _ABSENT_LOGGED:
+        _ABSENT_LOGGED.add(str(path))
+        log.info("known sources: no %s published yet; [%s] in config.ini alone applies",
+                 PUBLISHED_FILE, SECTION)
+    return entries
 
 
 @dataclass(frozen=True)
@@ -666,9 +719,10 @@ def publish_console(config, state_dir, base_dir=None, override=None) -> Optional
     """One pipeline run's publication: the console entries in ``state_dir`` written beside
     the configured overlay. ``{"status": ...}`` or ``{"error": ...}`` (no value quoted);
     None when there is nothing to do: no overlay configured, or neither a console file nor
-    a published file (an empty list then keeps nothing alive)."""
+    a published file (an empty list then keeps nothing alive), or a process that reads the
+    published file (``published_reader``)."""
     path = published_path(config, base_dir, override)
-    if path is None:
+    if path is None or published_reader() is not None:
         return None
     if _signature(console_path(state_dir)) is None and _signature(path) is None:
         return None
@@ -688,10 +742,10 @@ def withdraw_console(config, state_dir, base_dir=None, override=None) -> Optiona
     content is refused, or a console entry with a name ``config.ini`` uses; never a file
     that could not be read this time, ``ReadError``): publish an empty list, so
     the traps stop honoring entries the operator may have meant to remove. None when there
-    is nothing to withdraw: no overlay configured, or neither a console file nor a
-    published file."""
+    is nothing to withdraw: no overlay configured, neither a console file nor a published
+    file, or a process that reads the published file (``published_reader``)."""
     path = published_path(config, base_dir, override)
-    if path is None:
+    if path is None or published_reader() is not None:
         return None
     if _signature(console_path(state_dir)) is None and _signature(path) is None:
         return None

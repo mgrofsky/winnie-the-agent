@@ -43,8 +43,12 @@ them before deploying, and run the checks below after every change.
   It has its own `config-ship.ini` with `[connector.s3_events]` on (`passwords = hash`,
   `bucket_owner` sent as `ExpectedBucketOwner`); the shared `config.ini` keeps the export
   off, because `run-all` in the agents container would otherwise try to ship without
-  credentials or egress. Of the agents' data it mounts only the `blocklist` volume,
-  read-only (see [Tracked blocklist export](#tracked-blocklist-export-optional)).
+  credentials or egress. Of the agents' data it mounts only the `blocklist` volume
+  (see [Tracked blocklist export](#tracked-blocklist-export-optional)) and the `overlay`
+  volume, both read-only. From the overlay folder it reads one file, the console's known
+  sources the agents publish there (`WINNIE_KNOWN_PUBLISHED=/overlay/known_sources.json`),
+  so an address added in the console is left out of the export from the first exporter pass
+  after the next agents run; it sets no `WINNIE_OVERLAY` and never writes the file.
 - **Bucket.** Versioned, encrypted, public access blocked, lifecycle expiry. Its policy
   lets the sensor role (matched by ARN) put under the events prefix and denies everything
   else to every principal in the sensor account, so nothing there can read, list or
@@ -605,10 +609,10 @@ Anything that reads the events prefix (for example a SIEM ingesting `events/`) s
 its own named volume, mounted read-write by the agents at `/agents/reports/blocklist`
 (inside `agentdata`), read-only by the console at the same path, and read-only by the
 exporter at `/blocklist`. So the exporter, the one container holding the instance role,
-reads only the directory it has to send, and none of the agents' approvals, state or
-reports. It does see `approved.txt` there, which it never sends. `check.py` fails if the
-exporter mounts anything else of the agents' data or if any service but the agents can
-write the volume.
+reads only the directory it has to send and the overlay folder (for the published known
+sources), and none of the agents' approvals, state or reports. It does see `approved.txt`
+there, which it never sends. `check.py` fails if the exporter mounts anything else of the
+agents' data or if any service but the agents can write the volume.
 
 On an upgrade the new, empty `blocklist` volume hides the old blocklist file under
 `/agents/reports/blocklist`; the next agents run (at most an hour) writes it again from
@@ -663,8 +667,8 @@ prefix should skip `events/internetdb/`, as it skips `events/tracked/`.
 **The one mount change.** A new named volume, `internetdb`, holds only the checked answers:
 read-write for the exporter at `/internetdb`, read-only for the agents and the console at
 `/internetdb`. Nothing else changes: the exporter still sees none of `agentdata`, and the
-agents still cannot write anything the exporter reads except the `blocklist` volume they
-already wrote. The answers had to reach the agents somehow, and every existing volume the
+agents still cannot write anything the exporter reads except the `blocklist` and `overlay`
+volumes they already wrote. The answers had to reach the agents somehow, and every existing volume the
 exporter can write (`exportstate`) also holds its cursor and state; a volume of their own
 keeps that out of the agents' view. `check.py` fails if any other service mounts it, or if
 it exists with the switch off. The image creates `/internetdb` owned by uid 10001, so a

@@ -299,16 +299,33 @@ reads again. Each of them logs one error, without values.
 
 Commands that only read publish nothing: a `--dry-run`, `rules status`, `actors --source` or
 `actors --json`, and `tune --history`. The pipeline stages (`run-all`, `triage`, `respond`,
-`digest`, `tune`, `detect`, `ship`, `stix`, `rules match`, `actors`) publish at each run.
+`digest`, `tune`, `detect`, `ship`, `stix`, `rules match`, `actors`) publish at each run,
+except in a process that reads the published file (below).
 
 ### A process with its own state folder
 
 Console entries reach the processes that share the console's state folder (the agents run
 and the console) and, through the published file, the traps. A process started with its own
 `--state-dir` and its own config file, such as an exporter that runs `python -m agents ship`
-apart from the agents, does not see `known_sources.toml`: it honors `[known_sources]` in
-its own config file only. Put an address it must leave out in `[known_sources]` of that
-config file as well.
+apart from the agents, reads them from the published file when `WINNIE_KNOWN_PUBLISHED`
+names it; the AWS template sets it for its exporter. Such a process:
+
+- honors `[known_sources]` of its own config file and the entries of the published file
+  together; a name used in both stops the run, as a console entry with a `config.ini` name
+  does;
+- never writes or removes the published file, whatever else is configured;
+- runs on its own `[known_sources]` when no file has been published yet, and says so once
+  in its log;
+- refuses the run when the file is malformed or refused, and refuses this pass when the file
+  cannot be read this time: nothing is exported, the export cursor stays where it was, and
+  the next pass reads the file again and sends those events;
+- refuses to start when its own state folder holds `known_sources.toml`: a process either
+  keeps the console's file or reads the published one.
+
+The published file changes when a pipeline run publishes, so a console entry reaches the
+exporter after the next pipeline run, not at the moment of the save. Events exported before
+then are not recalled. Without the variable, such a process honors `[known_sources]` in its
+own config file only; put an address it must leave out there as well.
 
 ### After adding an entry
 

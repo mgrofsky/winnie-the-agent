@@ -80,7 +80,11 @@ TRACKED_ARG = 8
 EXPORTER_MOUNTS = {"./config-ship.ini": ("/config/config.ini", True),
                    "frontend": ("/data", True),
                    "exportstate": ("/agents", False),
+                   "overlay": ("/overlay", True),
                    "blocklist": ("/blocklist", True)}
+# The console's known sources the agents publish beside the overlay, read by the exporter,
+# which never publishes (it sets no WINNIE_OVERLAY).
+EXPORTER_KNOWN = "/overlay/known_sources.json"
 # InternetDbDelivered: the one object the role and the S3 endpoint may read, and the user
 # data variables that carry the feature. Each renders to "" when the switch is off, so the
 # bootstrap is then exactly what it was without the feature.
@@ -1235,7 +1239,7 @@ def _mounts(service: dict) -> list[tuple[str, str, bool]]:
 
 def check_exporter(compose: dict, internetdb=False, otx=False) -> list[str]:
     """The exporter holds the instance role, so it mounts its own config and state, the
-    front-end log (read-only) and the blocklist directory (read-only), with
+    front-end log, the blocklist directory and the overlay folder (each read-only), with
     InternetDbDelivered or InternetDbLookup the internetdb volume it writes, and with
     InternetDbLookup the host firewall's pinned addresses (read-only); nothing else."""
     allowed = dict(EXPORTER_MOUNTS)
@@ -1264,6 +1268,12 @@ def check_exporter(compose: dict, internetdb=False, otx=False) -> list[str]:
             errors.append(f"the exporter mounts {source} at {target}")
         if want_ro and not read_only:
             errors.append(f"the exporter mounts {source} read-write")
+    env = exporter.get("environment") or {}
+    if not isinstance(env, dict) or env.get("WINNIE_KNOWN_PUBLISHED") != EXPORTER_KNOWN:
+        errors.append("the exporter does not read the published known sources "
+                      f"(WINNIE_KNOWN_PUBLISHED: {EXPORTER_KNOWN})")
+    if isinstance(env, dict) and "WINNIE_OVERLAY" in env:
+        errors.append("the exporter sets WINNIE_OVERLAY")
     return errors
 
 
