@@ -265,9 +265,78 @@ def test_a_name_config_ini_takes_later_is_a_problem_until_one_is_removed(tree):
     cp.read_string("[known_sources]\nlab = 192.0.2.0/28\n")
     with pytest.raises(knownsources.ConfigError):
         knownsources.union(cp, tree.state)
-    # The console entry of that name cannot be removed here (the name is config.ini's);
-    # it is removed by hand or from config.ini.
+    # The clash is marked on the console entry, which Remove clears; the config.ini entry
+    # is untouched, and editing the console entry stays refused.
+    assert body["entries"] == [
+        {"name": "lab", "networks": ["192.0.2.0/28"], "from": "config"},
+        {"name": "lab", "networks": ["203.0.113.5/32"], "from": "console", "clash": True}]
+    assert save(later, name="lab", networks="203.0.113.6", mode="replace")[0] == 409
+    # Saving another entry does not clear the clash: it is refused until Remove.
+    status, refused = save(later, name="other", networks="203.0.113.7")
+    assert status == 400 and "config.ini" in refused["error"]
+    assert later.post("/api/settings/known/remove", {"name": "lab"}) == (
+        200, {"ok": True, "name": "lab", "removed": True})
+    assert knownsources.read_console(tree.state) == ()
+    assert knownsources.union(cp, tree.state).names() == ["lab"]
+    body = settings(later)
+    assert body["problem"] is None and body["entries"] == [
+        {"name": "lab", "networks": ["192.0.2.0/28"], "from": "config"}]
+    assert sorted(a["known_source"]["action"] for a in audit(tree)) == ["add", "remove"]
+    # With no console entry of that name, removing it is refused as config.ini's.
     assert later.post("/api/settings/known/remove", {"name": "lab"})[0] == 409
+
+
+def test_a_refusal_found_before_writing_leaves_no_audit_record(tree, monkeypatch):
+    api = make_api(tree)
+    monkeypatch.setattr(knownsources, "console_text", lambda entries: "[known_sources]\n")
+    status, body = save(api)
+    assert status == 400 and knownsources.CONSOLE_FILE in body["error"]
+    assert "198.51.100" not in body["error"]
+    assert not console_file(tree).exists() and audit(tree) == []
+
+
+def test_a_write_that_fails_after_the_audit_record_leaves_a_failed_record(tree, monkeypatch):
+    api = make_api(tree)
+    assert save(api, name="monitor", networks="203.0.113.9")[0] == 200
+    before = console_file(tree).read_bytes()
+
+    def broken(path, body):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(knownsources, "_write_atomic", broken)
+    status, body = save(api)
+    assert status == 500 and body == knownscreen.WRITE_FAILED[1]
+    assert console_file(tree).read_bytes() == before
+    # Records of one change can share a timestamp; they are told apart by content.
+    records = [a["known_source"] for a in audit(tree) if a["known_source"]["name"] == "scanner"]
+    first = {"action": "add", "name": "scanner", "before": None,
+             "after": ["198.51.100.7/32", "203.0.113.0/24"], "by": "ui:" + OPERATOR}
+    failed = {**first, "result": "failed", "reason": "OSError"}
+    assert sorted(records, key=lambda r: "result" in r) == [first, failed]
+    status, _ = api.post("/api/settings/known/remove", {"name": "monitor"})
+    removes = [a["known_source"] for a in audit(tree)
+               if a["known_source"]["action"] == "remove"]
+    assert status == 500 and sorted(r.get("result", "") for r in removes) == ["", "failed"]
+
+
+def test_the_confirmation_lists_what_the_server_parsed(tree):
+    api = make_api(tree)
+    status, body = save(api, networks="198.51.100.7, 10.20.0.0/16\n2001:db8:5::/48\n"
+                                      "203.0.113.0/26, 198.51.100.7", confirmed=False)
+    assert status == 409 and body["needs_confirmation"] is True
+    assert body["networks"] == ["198.51.100.7/32", "10.20.0.0/16", "2001:db8:5::/48",
+                                "203.0.113.0/26"]
+    assert body["more"] == 0 and body["widest"] == ["10.20.0.0/16", "2001:db8:5::/48"]
+    many = "\n".join(f"203.0.113.{i}" for i in range(30))
+    status, body = save(api, name="many", networks=many, confirmed=False)
+    assert status == 409 and len(body["networks"]) == knownscreen.CONFIRM_SHOWN
+    assert body["more"] == 30 - knownscreen.CONFIRM_SHOWN
+    assert body["widest"] == ["203.0.113.0/32"]
+    # A widening edit answers the same way, with the whole new list.
+    assert save(api, name="many", networks=many)[0] == 200
+    status, body = save(api, name="many", networks=many + "\n203.0.113.128/25",
+                        mode="replace", confirmed=False)
+    assert status == 409 and body["widest"] == ["203.0.113.128/25"] and body["more"] == 11
 
 
 # ---- the console follows a change ------------------------------------------------------------

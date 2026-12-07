@@ -65,21 +65,28 @@ there. Entries added here are stored in `known_sources.toml` in the state folder
   narrower for IPv4 and `/48` or narrower for IPv6. A wider range goes in `config.ini`.
 - **Confirmation.** Adding an entry, or an edit that covers an address the entry did not,
   asks first: Winnie stops judging, responding to and sharing these addresses, and what
-  they send while the entry exists is never triaged, also after the entry is removed.
-  Removing an entry asks too.
+  they send while the entry exists is never triaged, also after the entry is removed. The
+  confirmation lists the addresses and ranges as the server read them and names the widest
+  of each family. Removing an entry asks too.
+- **A name in both lists.** A console entry whose name `config.ini` also uses is marked and
+  not in force; Remove takes it out and leaves the `config.ini` entry as it is.
 - **When it takes effect.** The part says it: at once for the console's decisions and
   views, within a minute for the match loop, at the next scheduled run for the pipeline,
   and after that run for the traps. Without a configured overlay the traps honor the
   `config.ini` entries only, and the part says so.
-- **A refused file.** A file the console cannot use is named with its reason; the
-  `config.ini` entries stay in force, and saving an entry replaces the file.
+- **A refused file.** A file the console cannot use is named with its reason, and the
+  `config.ini` entries stay in force. Saving an entry replaces a malformed file; a name in
+  both lists is cleared by removing the marked console entry.
 
 `POST /api/settings/known/save` adds an entry (`mode` `add`) or replaces one (`replace`),
 with the fields `name`, `networks` (text), `mode` and `confirmed`; a change that adds
-addresses without `confirmed: true` is answered 409 with `needs_confirmation`.
+addresses without `confirmed: true` is answered 409 with `needs_confirmation`, `networks`
+(the first 20 as parsed), `more` and `widest`.
 `POST /api/settings/known/remove` takes `name`. Both need actions on, as every console
 write does, and write an audit record to `reports/response/` (`*-known-*.json`: who, when,
 the action, the entry name, and the addresses and ranges before and after) before the file.
+A write that fails after its record leaves a second record for the change, marked
+`"result": "failed"`.
 
 ### Configuration
 

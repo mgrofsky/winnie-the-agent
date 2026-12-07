@@ -437,7 +437,15 @@
       // A refused field, for an inline message: only names from the form's fixed list.
       if (data && FEED_FORM_FIELDS.includes(data.field)) err.field = data.field;
       // A known sources change that adds addresses, sent before it was confirmed.
-      if (data && data.needs_confirmation === true) err.needsConfirmation = true;
+      // It carries the addresses and ranges as the server parsed them, shown as text.
+      if (data && data.needs_confirmation === true) {
+        err.needsConfirmation = true;
+        err.confirmation = {
+          networks: arr(data.networks).map(str).slice(0, 20),
+          more: Number.isSafeInteger(data.more) && data.more > 0 ? data.more : 0,
+          widest: arr(data.widest).map(str).slice(0, 2),
+        };
+      }
       throw err;
     }
     if (liveRead) {
@@ -6626,13 +6634,8 @@
 
   // ---- settings: known sources --------------------------------------------------------------
 
-  const KNOWN_CONFIRM_TEXT = "Winnie stops judging, responding to and sharing these addresses. What they " +
+  const KNOWN_CONFIRM_TEXT = "Winnie stops judging, responding to and sharing these addresses, and what they " +
     "send while the entry exists is never triaged, also after the entry is removed.";
-
-  // Splits a form's addresses the way the server does: one per line or comma separated.
-  function knownItems(text) {
-    return str(text).split(/[,\r\n]/).map((s) => s.trim()).filter(Boolean);
-  }
 
   // The list, each entry with its addresses and ranges; Edit and Remove for the console's own
   // entries when this console may change them. The Add form is drawn once, beside the list,
@@ -6646,13 +6649,17 @@
       : "A change takes effect at once for this console's decisions and views, within a minute for the " +
         "match loop, and at the next scheduled run for the pipeline. No overlay is configured, so the " +
         "traps honor the entries in config.ini only." }));
+    const entries = arr(k.entries).map(obj).filter((e) => str(e.name));
     if (str(k.problem)) {
+      // A name in both lists is cleared by removing the marked console entry; a file that
+      // cannot be read is replaced by the next save.
+      const clash = entries.some((e) => e.from !== "config" && e.clash === true);
       out.push(notice("bad", "The console's known sources file is refused: ",
         el("span", { cls: "wrap", text: str(k.problem) }),
         ". Only the entries in config.ini are in force, and the agents refuse to run until it is fixed. " +
-        "Saving an entry here replaces the file."));
+        (clash ? "Remove the entry marked \"name also in config.ini\" to fix it."
+          : "Saving an entry here replaces the file.")));
     }
-    const entries = arr(k.entries).map(obj).filter((e) => str(e.name));
     if (!entries.length) {
       out.push(el("p", { cls: "muted", text: "No known sources." }));
     } else {
@@ -6660,12 +6667,15 @@
         entries.map((e) => {
           const nets = arr(e.networks).map(str);
           const fromConfig = e.from === "config";
+          // A console entry whose name config.ini also uses is not in force; Remove clears it.
+          const clash = !fromConfig && e.clash === true;
           const cell = el("div", "known-cell", el("span", { cls: "mono wrap", text: nets.join(", ") }));
           const actions = !fromConfig && writable ? el("div", "known-actions",
-            button("Edit", () => knownEditForm(e.name, nets, cell, ctx), "btn-small"),
+            clash ? null : button("Edit", () => knownEditForm(e.name, nets, cell, ctx), "btn-small"),
             button("Remove", (ev) => removeKnown(e.name, nets, ev.currentTarget, ctx), "btn-small")) : null;
           return { cells: [mono(e.name),
-            el("span", { cls: "tag", text: fromConfig ? "from config.ini" : "console" }),
+            el("span", { cls: clash ? "tag tag-clash" : "tag",
+              text: fromConfig ? "from config.ini" : clash ? "console, name also in config.ini" : "console" }),
             cell, actions] };
         }), { short: true }));
     }
@@ -6705,30 +6715,49 @@
       el("div", "field", el("label", { attrs: { for: "known-form-networks" }, text: "Addresses and ranges" }), nets,
         el("span", { cls: "faint field-hint", text: knownHint(limits) })),
       el("div", "confirm-buttons", submit), status);
+    // The first request is unconfirmed: the server answers with the addresses and ranges as
+    // it parsed them, which the confirmation lists before anything is saved.
+    const send = async (body) => {
+      try {
+        await apiPost(API.knownSave, body);
+        status.replaceChildren(notice("ok", "Added " + body.name + "."));
+        form.reset();
+        await ctx.reload();
+      } catch (err) {
+        if (err.status === 401) return;
+        if (err.needsConfirmation === true && body.confirmed !== true) {
+          openConfirm(submit, {
+            title: "Add the known source " + body.name + "?",
+            rows: knownConfirmRows(err.confirmation),
+            note: KNOWN_CONFIRM_TEXT,
+            confirmLabel: "Add",
+            onConfirm: () => send(Object.assign({}, body, { confirmed: true })),
+          });
+          return;
+        }
+        status.replaceChildren(notice("bad", "The entry was not added: ", el("span", { cls: "wrap", text: err.message })));
+      }
+    };
     form.addEventListener("submit", (ev) => {
       ev.preventDefault();
       status.replaceChildren();
-      const items = knownItems(nets.value);
-      const body = { name: name.value.trim(), networks: nets.value, mode: "add", confirmed: true };
-      openConfirm(submit, {
-        title: "Add the known source " + body.name + "?",
-        rows: [["Addresses and ranges", plural(items.length, "item", "items")]],
-        note: KNOWN_CONFIRM_TEXT,
-        confirmLabel: "Add",
-        onConfirm: async () => {
-          try {
-            await apiPost(API.knownSave, body);
-            status.replaceChildren(notice("ok", "Added " + body.name + "."));
-            form.reset();
-            await ctx.reload();
-          } catch (err) {
-            if (err.status === 401) return;
-            status.replaceChildren(notice("bad", "The entry was not added: ", el("span", { cls: "wrap", text: err.message })));
-          }
-        },
-      });
+      send({ name: name.value.trim(), networks: nets.value, mode: "add", confirmed: false });
     });
     return form;
+  }
+
+  // The rows of an add or widen confirmation: the widest range of each family and the
+  // addresses and ranges the server parsed, as text.
+  function knownConfirmRows(c) {
+    const conf = obj(c);
+    const nets = arr(conf.networks).map(str);
+    const more = Number.isSafeInteger(conf.more) && conf.more > 0 ? conf.more : 0;
+    const listed = nets.join(", ") + (more ? ", and " + num(more) + " more" : "");
+    return [
+      ["Widest", el("span", { cls: "mono wrap", text: arr(conf.widest).map(str).join(", ") })],
+      ["Addresses and ranges", el("span", { cls: "mono wrap", text: listed })],
+      ["Count", el("span", { text: plural(nets.length + more, "item", "items") })],
+    ];
   }
 
   function knownEditForm(entry, nets, cell, ctx) {
@@ -6740,9 +6769,11 @@
     const save = el("button", { cls: "btn btn-small btn-primary", attrs: { type: "submit" }, text: "Save" });
     const form = el("form", "known-edit", area,
       el("div", "confirm-buttons", save, button("Cancel", () => form.remove(), "btn-small")), status);
-    const send = async (confirmed) => {
+    // The text is taken once, at submit: the confirmed request sends exactly what the
+    // confirmation listed, whatever the field holds by then.
+    const send = async (text, confirmed) => {
       try {
-        await apiPost(API.knownSave, { name: entry, networks: area.value, mode: "replace", confirmed: confirmed });
+        await apiPost(API.knownSave, { name: entry, networks: text, mode: "replace", confirmed: confirmed });
         ctx.say("ok", "Saved " + entry + ".");
         await ctx.reload();
       } catch (err) {
@@ -6750,10 +6781,10 @@
         if (err.needsConfirmation === true && !confirmed) {
           openConfirm(save, {
             title: "Widen the known source " + entry + "?",
-            rows: [["Addresses and ranges", plural(knownItems(area.value).length, "item", "items")]],
+            rows: knownConfirmRows(err.confirmation),
             note: KNOWN_CONFIRM_TEXT,
             confirmLabel: "Save",
-            onConfirm: () => send(true),
+            onConfirm: () => send(text, true),
           });
           return;
         }
@@ -6763,7 +6794,7 @@
     form.addEventListener("submit", (ev) => {
       ev.preventDefault();
       status.replaceChildren();
-      send(false);
+      send(area.value, false);
     });
     cell.append(form);
     area.focus();

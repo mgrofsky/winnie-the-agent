@@ -179,7 +179,7 @@ def test_the_traps_take_a_published_entry_on_their_next_check(tmp_path, caplog):
     try:
         known = hooks.known_from_config(cp)
         assert hooks.known_source("192.0.2.3") == "lab" and hooks.known_source(KNOWN_IP) is None
-        assert "known_sources.json is not there" in caplog.text     # logged once
+        assert known.error is None                                  # nothing published yet
         knownsources.write_console(state, (_entry(),))
         knownsources.publish_console(cp, state)
         assert hooks.refresh_known() is True
@@ -199,6 +199,20 @@ def test_the_traps_take_a_published_entry_on_their_next_check(tmp_path, caplog):
         assert hooks.known_source("192.0.2.3") == "lab" and hooks.known_source(KNOWN_IP) is None
         errors = [r for r in caplog.records if r.levelname == "ERROR"]
         assert len(errors) == 1 and "203.0.113" not in errors[0].getMessage()
+    finally:
+        hooks.reset()
+
+
+def test_a_trap_starts_quietly_when_nothing_was_ever_published(tmp_path, caplog):
+    cp, published = _overlay_config(tmp_path, "[known_sources]\nlab = 192.0.2.0/28\n")
+    caplog.set_level("DEBUG")
+    try:
+        known = hooks.known_from_config(cp)
+        hooks.refresh_known()
+        assert not published.exists() and known.path == published
+        assert known.error is None and known.names() == ["lab"]
+        assert hooks.known_source("192.0.2.3") == "lab"
+        assert [r for r in caplog.records if r.levelno >= 30] == []
     finally:
         hooks.reset()
 
@@ -300,7 +314,35 @@ def test_a_malformed_file_stops_the_agents_but_not_the_console(tmp_path, monkeyp
     body = seen["api"].get("/api/settings", {})[1]["known_sources"]
     assert body["problem"] and "10.0.0.0" not in body["problem"]
     assert body["writable"] is False                   # this console runs without actions
-    assert not (tmp_path / "overlay" / knownsources.PUBLISHED_FILE).exists()
+    published = tmp_path / "overlay" / knownsources.PUBLISHED_FILE
+    assert json.loads(published.read_text())["entries"] == []
+
+
+def test_a_malformed_file_withdraws_what_was_published(tmp_path, monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv(runtime.OVERLAY_ENV, raising=False)
+    args = _cli(tmp_path)
+    state = tmp_path / "reports" / "state"
+    published = tmp_path / "overlay" / knownsources.PUBLISHED_FILE
+    knownsources.write_console(state, (_entry(),))
+    cli.run(["digest", *args])
+    assert json.loads(published.read_text())["entries"][0]["name"] == "scanner"
+    knownsources.console_path(state).write_text("not toml = = =\n")
+    cli.run(["digest", *args, "--dry-run"])                 # a dry run changes nothing
+    assert json.loads(published.read_text())["entries"][0]["name"] == "scanner"
+    out = cli.run(["digest", *args])
+    assert knownsources.CONSOLE_FILE in out["digest"]["error"]      # the run still refuses
+    assert out["known_sources_published"] == {"status": "withdrawn", "entries": 0}
+    assert json.loads(published.read_text())["entries"] == []
+    assert cli.run(["digest", *args])["known_sources_published"]["status"] == "unchanged"
+    # A file that reads but clashes with config.ini is refused and withdraws nothing.
+    knownsources.write_console(state, (_entry(),))
+    cli.run(["digest", *args])
+    knownsources.write_console(state, (_entry("lab"),))
+    clash = _cli(tmp_path, "[known_sources]\nlab = 192.0.2.0/28\n")
+    out = cli.run(["digest", *clash])
+    assert "config.ini" in out["digest"]["error"] and "known_sources_published" not in out
+    assert json.loads(published.read_text())["entries"][0]["name"] == "scanner"
 
 
 def test_the_console_saves_over_a_malformed_file(tmp_path, monkeypatch):

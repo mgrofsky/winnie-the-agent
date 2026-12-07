@@ -56,6 +56,7 @@ comma-separated list of IPv4 or IPv6 addresses and CIDR ranges:
 | Addresses and ranges per entry | Up to 256, in a value of up to 8,192 characters. |
 | Widest range | `/8` for IPv4, `/16` for IPv6. A wider range is refused as a likely mistake. |
 | IPv4-mapped IPv6 | `::ffff:192.0.2.10` matches the entry that holds `192.0.2.10`. |
+| IPv6 zone id | Refused: write `2001:db8::1`, not `2001:db8::1%eth0`. |
 
 A malformed section is a configuration error that names the entry and not its value. The
 agents refuse to run with it; the traps log it and run with no known sources.
@@ -104,8 +105,9 @@ Every stage reads the two lists as one: `[known_sources]` first, then the consol
 entries. The file is read without following a link, at most 2 MiB. A malformed file, or a
 console entry with a name `[known_sources]` also uses, is a configuration error that names
 the file and the entry and not their values: the agents refuse to run with it, the console
-keeps the `config.ini` entries in force and shows the problem, and a save from the console
-replaces the file.
+keeps the `config.ini` entries in force and shows the problem. A save from the console
+replaces a malformed file; a console entry with a name `[known_sources]` uses is marked, and
+removing it from the console clears the error.
 
 When a console change takes effect:
 
@@ -122,8 +124,9 @@ the `config.ini` ones) beside the overlay as `known_sources.json`, and the traps
 again on their periodic overlay check and on each SSH connection. Removing every console
 entry writes an empty list. The file is written only when an overlay is configured
 (`--overlay`, `WINNIE_OVERLAY` or `[scenario] overlay`, as the template and the compose file
-set it); without one, the traps honor the `config.ini` entries only. A missing or malformed
-published file leaves the traps with their `config.ini` entries and one logged error.
+set it); without one, the traps honor the `config.ini` entries only. Until a run publishes
+the file, the traps honor the `config.ini` entries and log nothing about it; a malformed
+published file leaves them with their `config.ini` entries and one logged error.
 
 ### Known sources and never_act_on
 

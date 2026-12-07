@@ -860,6 +860,14 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
         known = knownsources.NONE
         section_bad = knownsources.parts(cp, state).config_error is not None
         if args.command in _KNOWN_REQUIRED and (section_bad or args.command != "ui"):
+            if args.command in _PUBLISHES_KNOWN and not args.dry_run:
+                # A console file that cannot be read withdraws what was published.
+                withdrawn = knownsources.withdraw_console(cp, state, base, args.overlay)
+                if withdrawn is not None:
+                    results["known_sources_published"] = withdrawn
+                if withdrawn is not None and "error" in withdrawn:
+                    log.error("known sources not withdrawn for the traps: %s",
+                              withdrawn["error"])
             results[args.command] = {"error": str(exc)}
             log.error("%s", exc)
             return results

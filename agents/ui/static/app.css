@@ -1400,6 +1400,12 @@ td .badge.fw { margin-inline-start: var(--s2); }
   color: var(--text-muted);
 }
 
+.tag-clash {
+  border-color: var(--bad);
+  color: var(--bad);
+  background: var(--bad-bg);
+}
+
 .field input[type="text"] {
   width: 11em;
 }

@@ -214,8 +214,11 @@ answers with indices only. A session's login name also appears in its triage tra
   events are also left out of triage, rule matching, the match loop, the tuner, the
   ledgers and statistics, detection drafts, the event export and the digest, and they
   cause no model call: the SSH and Telnet shells answer them from the deterministic shell,
-  and the other traps from their no-model replies, with nothing learned or cached. The traps
-  still answer and log them. A UDP source address can be forged, so an attacker can send
+  and the other traps from their no-model replies, with nothing learned or cached. The SSH
+  and Telnet traps admit a known source without a session slot of the model budget, so it
+  takes none of the visitors' sessions or concurrency, and no trap applies a per-source mode
+  (tarpit, shallow, deepen) to it; the listeners' connection and rate limits still apply.
+  The traps still answer and log them. A UDP source address can be forged, so an attacker can send
   packets that appear to come from a known address; those packets are logged and otherwise
   ignored, like the scanner's own. A record counts as known when any of its addresses is
   known, and no action targets an IPv6 /64 that holds a known address, so one known /128
@@ -861,8 +864,9 @@ above).
 - **Doc links from a fixed table.** A section's docs link comes from a table in the code,
   never from the file, and opens the project's docs page in a new tab with no opener or
   referrer.
-- **Known sources by name.** `[known_sources]` shows each entry's name and its number of
-  addresses and ranges, never an address.
+- **Known sources by name.** The Configuration part shows each `[known_sources]` entry's
+  name and its number of addresses and ranges, never an address. The Known sources part
+  shows the addresses and ranges of every entry, to a signed-in session.
 - **Errors in fixed text.** A file that cannot be read is named by the parser's error type;
   the parser's own message, which can quote a line, and the file's path are not shown.
   A section the console could not use is named with a message that holds no value.

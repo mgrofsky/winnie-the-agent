@@ -51,7 +51,9 @@ def test_the_configuration_lists_each_section_and_hides_secrets(signed_in, lab):
     expect(main.get_by_text("note", exact=True)).to_have_count(1)
     expect(group(page, "DEFAULT")).to_contain_text("note")
     assert LAB_SECRET not in page.content()
-    assert "192.0.2.10" not in page.content()
+    configuration = page.locator("section", has=page.get_by_role(
+        "heading", name="Configuration", exact=True))
+    expect(configuration).not_to_contain_text("192.0.2.10")
     assert seen.problems() == []
     assert_nothing_injected(page)
 

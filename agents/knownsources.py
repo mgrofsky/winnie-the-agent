@@ -100,6 +100,9 @@ def _parse_network(text: str, key: str, console: bool = False) -> Network:
     if len(text) > MAX_ADDRESS_CHARS:
         raise ConfigError(f"{where}: an address or range is longer than "
                           f"{MAX_ADDRESS_CHARS} characters")
+    if "%" in text:
+        raise ConfigError(f"{where}: an item holds an IPv6 zone id (%), which is refused; "
+                          "give the address without it")
     try:
         net = ipaddress.ip_network(text, strict=True)
     except ValueError as exc:
@@ -431,18 +434,29 @@ def _write_atomic(path: Path, body: str) -> None:
         raise
 
 
+def console_body(state_dir, entries: Entries) -> str:
+    """The console file's full text for ``entries``, read back and checked, and the target
+    checked, without writing anything. Raises ConfigError for entries that would be refused
+    or a target that is not a regular file."""
+    body = console_text(entries)
+    if parse_console(body.encode("utf-8")) != tuple(entries):
+        raise ConfigError(f"{CONSOLE_FILE}: the entries do not survive being written")
+    refused = target_refused(console_path(state_dir))
+    if refused:
+        raise ConfigError(f"{CONSOLE_FILE} {refused}")
+    return body
+
+
+def write_console_body(state_dir, body: str) -> None:
+    """Replace the console file with ``body`` from ``console_body``. Raises OSError."""
+    _write_atomic(console_path(state_dir), body)
+
+
 def write_console(state_dir, entries: Entries) -> None:
     """Replace the console file with ``entries``. The text is read back before the swap,
     so a file that would be refused is never written. Raises ConfigError for entries that
     are refused or a target that is not a regular file, OSError when writing fails."""
-    path = console_path(state_dir)
-    body = console_text(entries)
-    if parse_console(body.encode("utf-8")) != tuple(entries):
-        raise ConfigError("the entries do not survive being written")
-    refused = target_refused(path)
-    if refused:
-        raise ConfigError(f"{CONSOLE_FILE} {refused}")
-    _write_atomic(path, body)
+    write_console_body(state_dir, console_body(state_dir, entries))
 
 
 @contextlib.contextmanager
@@ -598,6 +612,27 @@ def publish_console(config, state_dir, base_dir=None, override=None) -> Optional
     return {"status": "written" if written else "unchanged", "entries": len(console)}
 
 
+def withdraw_console(config, state_dir, base_dir=None, override=None) -> Optional[dict]:
+    """For a run that refuses a console file it cannot read: publish an empty list, so the
+    traps stop honoring entries the operator may have meant to remove. None when there is
+    nothing to withdraw: no overlay configured, or a console file that reads."""
+    path = published_path(config, base_dir, override)
+    if path is None:
+        return None
+    try:
+        read_console(state_dir)
+        return None
+    except ConfigError:
+        pass
+    try:
+        written = publish(path, ())
+    except ConfigError as exc:
+        return {"error": str(exc)[:300]}
+    except OSError as exc:
+        return {"error": f"{PUBLISHED_FILE} could not be written ({type(exc).__name__})"}
+    return {"status": "withdrawn" if written else "unchanged", "entries": 0}
+
+
 # ---- a live view -----------------------------------------------------------------------------
 
 def _signature(path: Optional[Path]) -> Optional[tuple]:
@@ -613,7 +648,7 @@ def _signature(path: Optional[Path]) -> Optional[tuple]:
 class LiveKnown:
     """``config.ini``'s entries and the entries of one file, re-read by ``refresh`` when
     the file changes (its mtime, size, inode or type). The console reads its own file this
-    way and the traps the published file. A file that is missing (when ``missing_ok``),
+    way and the traps the published file. A missing file holds no entries. A file that is
     refused or malformed leaves ``config.ini``'s entries alone in force, with ``error``
     set and logged once per change, without values. Looks up as ``KnownSources`` does and
     is safe to share between threads."""
@@ -621,12 +656,10 @@ class LiveKnown:
     live = True
 
     def __init__(self, base: KnownSources, path: Optional[Path],
-                 reader: Callable[[Path], Entries], *, missing_ok: bool = True,
-                 what: str = CONSOLE_FILE) -> None:
+                 reader: Callable[[Path], Entries], *, what: str = CONSOLE_FILE) -> None:
         self.base = base
         self.path = Path(path) if path is not None else None
         self.reader = reader
-        self.missing_ok = missing_ok
         self.what = what
         self.generation = 0
         self.error: Optional[str] = None
@@ -648,11 +681,8 @@ class LiveKnown:
             error = None
             entries: Entries = ()
             try:
-                if sig is None and not self.missing_ok:
-                    error = f"{self.what} is not there"
-                else:
-                    entries = self.reader(self.path)
-                    combine(self.base, entries)
+                entries = self.reader(self.path)     # a missing file holds none
+                combine(self.base, entries)
             except ConfigError as exc:
                 error, entries = str(exc)[:300], ()
             if error != self.error:
@@ -718,9 +748,11 @@ def for_console(config, state_dir) -> LiveKnown:
 def for_traps(config, base_dir=None) -> LiveKnown:
     """The traps' view: ``[known_sources]`` and the published file, re-read on change. A
     malformed section is logged and leaves its entries out; the published entries still
-    apply. Without a configured overlay only ``config.ini``'s entries apply."""
+    apply. Without a configured overlay only ``config.ini``'s entries apply. A published
+    file that is not there holds no entries (no console entry was ever published); one
+    that is there and malformed is logged once."""
     cfg, error = load(config)
     if error:
         log.error("%s; no source of [%s] is treated as known", error, SECTION)
     path = published_path(config, base_dir)
-    return LiveKnown(cfg, path, read_published, missing_ok=False, what=PUBLISHED_FILE)
+    return LiveKnown(cfg, path, read_published, what=PUBLISHED_FILE)

@@ -42,7 +42,21 @@ FROM_CONFIG = "the name is used in [known_sources] in config.ini, where that ent
 CONFIRM = ("this change adds addresses: Winnie stops judging, responding to and sharing "
            "them, and what they send while the entry exists is never triaged, also after "
            "the entry is removed")
-NEEDS_CONFIRMATION = (409, {"error": CONFIRM, "needs_confirmation": True})
+CONFIRM_SHOWN = 20          # normalized items listed in a confirmation answer
+
+
+def needs_confirmation(nets: tuple) -> tuple[int, dict]:
+    """The "confirmation needed" answer: the addresses and ranges as the server parsed them
+    (the first ``CONFIRM_SHOWN``, with how many more), and the widest of each family, so
+    a range wider than meant is seen before it is confirmed."""
+    widest = []
+    for version in (4, 6):
+        family = [n for n in nets if n.version == version]
+        if family:
+            widest.append(str(min(family, key=lambda n: n.prefixlen)))
+    return 409, {"error": CONFIRM, "needs_confirmation": True,
+                 "networks": [str(n) for n in nets[:CONFIRM_SHOWN]],
+                 "more": max(0, len(nets) - CONFIRM_SHOWN), "widest": widest}
 
 
 def _widens(before: tuple, after: tuple) -> bool:
@@ -89,7 +103,11 @@ class KnownScreen:
             problem = str(exc)[:300]
         entries = [{"name": name, "networks": [str(n) for n in nets], "from": "config"}
                    for name, nets in self.known.base.entries]
-        entries += [{"name": name, "networks": [str(n) for n in nets], "from": "console"}
+        config_names = set(self.known.base.names())
+        # A console entry whose name config.ini also uses is marked: it is not in force,
+        # and Remove clears the clash.
+        entries += [{"name": name, "networks": [str(n) for n in nets], "from": "console",
+                     **({"clash": True} if name in config_names else {})}
                     for name, nets in console]
         return {"entries": entries, "problem": problem,
                 "writable": self.actions and refused is None,
@@ -112,19 +130,39 @@ class KnownScreen:
         except knownsources.ConfigError as exc:
             return (), str(exc)[:300]
 
-    def _commit(self, new: tuple, audit: dict) -> None:
+    def _audit(self, record: dict) -> None:
         now = self.now()
-        record = {"timestamp": now.isoformat(timespec="seconds"),
-                  "known_source": {**audit, "by": self.by()}}
         name = f"{now.strftime('%Y%m%dT%H%M%SZ')}-known-{secrets.token_hex(3)}.json"
+        _write_json(self.reports / "response" / name, record)
+
+    def _commit(self, new: tuple, audit: dict) -> None:
+        """Check the full file text, write the audit record, then the file. A refusal
+        found by the check leaves no record (400); a write that fails after the record
+        leaves a second record for the same change marked failed (500)."""
         try:
-            _write_json(self.reports / "response" / name, record)
-            knownsources.write_console(self.state, new)
-        except knownsources.ConfigError:
-            raise Refused(FILE_REFUSED[1]["error"], status=FILE_REFUSED[0]) from None
+            body = knownsources.console_body(self.state, new)
+        except knownsources.ConfigError as exc:
+            raise Refused(str(exc)[:300]) from None
+        record = {"timestamp": self.now().isoformat(timespec="seconds"),
+                  "known_source": {**audit, "by": self.by()}}
+        try:
+            self._audit(record)
+        except OSError as exc:
+            log.error("known sources: the console could not write an audit record (%s)",
+                      type(exc).__name__)
+            raise Refused(WRITE_FAILED[1]["error"], status=WRITE_FAILED[0]) from None
+        try:
+            knownsources.write_console_body(self.state, body)
         except OSError as exc:
             log.error("known sources: the console could not write a change (%s)",
                       type(exc).__name__)
+            failed = {"timestamp": self.now().isoformat(timespec="seconds"),
+                      "known_source": {**record["known_source"], "result": "failed",
+                                       "reason": type(exc).__name__}}
+            try:
+                self._audit(failed)
+            except OSError:
+                log.error("known sources: the failed change has no second audit record")
             raise Refused(WRITE_FAILED[1]["error"], status=WRITE_FAILED[0]) from None
         log.info("known sources: %s %s by %s", audit["action"], audit["name"],
                  record["known_source"]["by"])
@@ -172,7 +210,7 @@ class KnownScreen:
                 if mode == "replace" and tuple(nets) == tuple(before):
                     return 200, self._answer(name, nets, changed=False)
                 if _widens(before, nets) and not confirmed:
-                    return NEEDS_CONFIRMATION
+                    return needs_confirmation(tuple(nets))
                 new = tuple((n, nets if n == name else v) for n, v in current) \
                     if name in old else tuple(current) + ((name, nets),)
                 try:
@@ -194,12 +232,14 @@ class KnownScreen:
             name = fields.get("name")
             if not knownsources.valid_name(name):
                 return NOT_FOUND
-            if name in self.known.base.names():
-                raise Refused(FROM_CONFIG, "name", status=409)
             with self._locked():
                 current, _unread = self._current()
                 old = dict(current)
                 if name not in old:
+                    # A console entry whose name config.ini now uses is removed above;
+                    # the config.ini entry itself is changed only there.
+                    if name in self.known.base.names():
+                        raise Refused(FROM_CONFIG, "name", status=409)
                     return NOT_FOUND
                 new = tuple((n, v) for n, v in current if n != name)
                 self._commit(new, {"action": "remove", "name": name,
