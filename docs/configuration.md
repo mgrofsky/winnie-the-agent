@@ -71,6 +71,9 @@ out:
 - the event export, STIX bundles, OTX, InternetDB, MalwareBazaar, reverse DNS, sightings,
   connectors and the daily digest.
 
+A record counts as known when any of its addresses is known. Actions on IPv6 sources apply
+to the /64, so a /64 that holds one known address is never acted on.
+
 The console hides known sources by default and counts them out of its totals. Its "Known
 sources" control shows them, each labelled with its entry name. The console reads the
 section and has no way to change it.

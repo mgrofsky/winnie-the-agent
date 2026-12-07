@@ -216,8 +216,10 @@ answers with indices only. A session's login name also appears in its triage tra
   and the other traps from their no-model replies, with nothing learned or cached. The traps
   still answer and log them. A UDP source address can be forged, so an attacker can send
   packets that appear to come from a known address; those packets are logged and otherwise
-  ignored, like the scanner's own. The console reads the section and offers no way to
-  change it; only the config file does.
+  ignored, like the scanner's own. A record counts as known when any of its addresses is
+  known, and no action targets an IPv6 /64 that holds a known address, so one known /128
+  shelters its whole /64. The console reads the section and offers no way to change it;
+  only the config file does.
 - **Output used elsewhere.** Addresses reach enforcement only through an approved enforce
   action. Everything the sensor writes (blocklist candidates, the approved blocklist, Sigma
   drafts, exported events) is evidence from a host that talks to attackers, and a system
