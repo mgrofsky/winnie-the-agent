@@ -875,7 +875,8 @@ proxy needs only the token.
 The Settings screen's Configuration part (`GET /api/settings`, `agents/ui/settingsscreen.py`)
 lists `config.ini` as the console read it at start. It is built once, from the console's own
 parsed copy, and served through the same GET checks and sanitising boundary as every other
-answer. It reads no environment variable and has no write route. The Known sources part
+answer. It reads no environment variable and has no write route; a key a feature switch
+overrides is marked with its effective value (see [below](#feature-switches-from-the-console)). The Known sources part
 beside it lists every known source with its addresses and ranges and writes only the
 console's own entries (see [Response and outbound rules](#response-and-outbound-rules)
 above).
@@ -980,6 +981,51 @@ shipped rule files are never written.
   `service_chain` or `client_mix` window is at most 600 seconds, and the campaign wait
   follows the shipped rules only, so an operator rule never holds records back. A match never changes a judgement, a blocklist reason or an export, and never
   changes a record already written.
+
+### Feature switches from the console
+
+The Settings screen's Feature switches part (`agents/ui/switchscreen.py`, allowlist in
+`agents/switches.py`) writes one file, `settings.toml` in the state folder, which every
+`python -m agents` command applies on top of `config.ini` at its start. `config.ini` itself
+is never written.
+
+- **What a session can turn on.** Indicators, behaviour rules, the network class and its
+  owner names, the actor assessment, YARA over event text, STIX indicators in the feed
+  store, and Suricata rule titles: keys whose code does local matching, labelling or
+  display. Turning one on can make a playbook trigger possible (indicators, behaviour
+  rules, YARA over event text, and STIX indicators in the feed store when turned off), let
+  a narrative behaviour rule ask the analyst model within the existing call caps, let the
+  actor stage ask the model when `[actor] model` is already on in `config.ini`, or put
+  Suricata titles into approval evidence and its notifications. The confirmation says so
+  for each key.
+- **What a session cannot turn on.** Any connector, feed fetching, reverse DNS or anything
+  else that makes a request to another host; anything that needs a credential; anything
+  that by itself turns on model calls (`[actor] model`, `[agents]`, `[llm]`, `[listeners]
+  llm`); response enforcement (`[respond]`); the console's own settings (`[ui]`); accounts,
+  paths and limits; every trap setting; and `[rules] enabled`, which holds triage at the
+  match cursor.
+- **The allowlist holds at load.** The loader applies only listed keys with a value their
+  own parser accepts, written as `true` or `false`. A hand-edited file naming anything else
+  (`[ui] actions`, `[respond] enabled`, `[connector.otx] enabled`, `[feeds] fetch`, a path)
+  leaves that key as `config.ini` has it, and the run names it once without its value.
+- **Fail to config.ini.** A file that cannot be read, or whose content is refused, leaves
+  `config.ini` alone in force and is reported once; it never turns a feature on. The state
+  folder comes from the command line, so the file cannot move itself or the state folder.
+- **Who.** A signed-in session on a console with actions on, through `POST
+  /api/settings/switches/save` with the Origin, session and CSRF checks every console write
+  has; the body is at most 2 KiB with a fixed field set. A read-only console answers 403.
+- **The write and the confirmation.** The same lock, link-free read, owner-only atomic write
+  and read-back as the operator files. Every change is saved only with `confirm_hash` (of
+  the file text the save writes) and `file_sha256` (of the file the confirmation was shown
+  against); a file changed since is asked about again. A file that cannot be read refuses
+  the save (503); replacing a refused file always asks.
+- **The audit record.** Each save first writes `reports/response/*-switches-*.json` (who,
+  when, a change id, each key's override and effective value before and after, the SHA-256
+  of the file before and after), synced. A refused save leaves none; a write that fails
+  after the record leaves a second record marked failed.
+- **Who reads it.** Pipeline runs at their start; the match loop and the console at their
+  start, so they keep their values until restarted. The SSH server and the listeners never
+  read it.
 
 ## Fingerprinting
 

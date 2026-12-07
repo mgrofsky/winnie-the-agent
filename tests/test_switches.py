@@ -361,6 +361,29 @@ def test_the_console_lists_config_ini_and_runs_on_the_override(tmp_path, monkeyp
                               "override": {"effective": "off", "origin": "settings.toml"}}]
 
 
+# ---- the docs ------------------------------------------------------------------------------
+
+def _doc_section() -> str:
+    text = (REPO / "docs" / "configuration.md").read_text()
+    start = text.index("\n## Feature switches\n")
+    return text[start:text.index("\n## ", start + 1)]
+
+
+def test_the_docs_list_exactly_the_switches_with_their_labels_and_defaults():
+    import re
+
+    doc = _doc_section()
+    switched, never = doc.split("Never switched here")
+    listed = re.findall(r"^\| `\[([a-z_.]+)\] ([a-z_]+)` \| ([^|]+) \| (on|off) \|", switched,
+                        re.MULTILINE)
+    assert [(f"{s}.{k}", label.strip(), default) for s, k, label, default in listed] == \
+        [(s.id, s.label, "on" if s.default else "off") for s in switches.SWITCHES]
+    rows = re.findall(r"^\| (.+?) \| (.+?) \|$", never, re.MULTILINE)[1:]     # past the head
+    assert len(rows) == len(switches.NOT_SWITCHABLE)
+    for (doc_key, _why), (key, _reason) in zip(rows, switches.NOT_SWITCHABLE):
+        assert doc_key.replace("`", "") == key
+
+
 # ---- one loader ----------------------------------------------------------------------------
 
 # Parsers outside ``_load_config`` that read config.ini for one section the override never

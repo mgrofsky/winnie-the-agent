@@ -3037,6 +3037,29 @@ The next pipeline run matches the records it writes; existing records keep their
 An empty text removes the file (see
 [configuration.md](configuration.md#operator-behaviour-rules)).
 
+### Turning a feature on or off from the console
+
+The Settings screen's Feature switches part sets a short list of local features on or off,
+kept in `settings.toml` in the state folder and applied on top of `config.ini` (the list is
+in [configuration.md](configuration.md#feature-switches)):
+
+1. Open Settings. Each switch shows its `config.ini` value, the override and the effective
+   value with where it comes from.
+2. Choose On, Off or As config.ini for the switches to change, and choose Save switches.
+3. Read the confirmation: each key's old and new value, what turning it on makes possible
+   (a playbook trigger, a model call, titles in notifications), and which processes pick it
+   up. Choose Save. An audit record is written to `reports/response/` first.
+
+Each pipeline run (`run-all`, `triage`, `respond`, `digest`, `actors`, `rules match`) reads
+the file at its start, so the next scheduled run uses the change. A running match loop
+(`match --follow`) and the console keep the values they started with; restart them to pick
+a change up. The SSH server and the listeners never read the file.
+
+When the file cannot be read, or its content is refused, every run uses `config.ini` alone
+and says so once on stderr and in its summary (`settings_override`); the Settings screen
+names which case it is. Fix the file by hand or, for a refused file, save from the console
+to replace it. Setting every switch back to "As config.ini" removes the file.
+
 ## Operator console
 
 `python -m agents ui` is a local web console over the same files the CLI reads. It shows:

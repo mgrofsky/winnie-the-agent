@@ -101,6 +101,19 @@ def test_every_seeded_request_is_answered_200(seeded):
         saves = zap.posts(f"/api/settings/{route}/save")
         assert [status for *_, status, _ in saves] == [200, 200], route
         assert [json.loads(text)["changed"] for *_, text in saves] == [True, False], route
+    saves = zap.posts("/api/settings/switches/save")
+    assert [status for *_, status, _ in saves] == [200, 200]
+    assert [json.loads(text)["changed"] for *_, text in saves] == [True, False]
+
+
+def test_the_seeded_switch_file_is_the_one_the_console_writes(seeded):
+    from agents import switches
+
+    lab, _ = seeded
+    hook = _hook()
+    values = {sid: choice == "on" for sid, choice in hook.DAST_SWITCHES.items()}
+    assert hook.DAST_SWITCHES_FILE == switches.render(values)
+    assert switches.read(lab.tree.state).values == values
 
 
 def test_the_seeded_behaviour_rule_is_in_force_in_the_lab(seeded):

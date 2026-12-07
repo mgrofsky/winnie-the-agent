@@ -47,6 +47,16 @@ confidence = "low"
 paths = ["/dast-lab-admin", "/dast-lab-console"]
 min_paths = 2
 """
+# One feature switch, and the settings.toml the console writes for it, so the scan reaches
+# the feature switch save route.
+DAST_SWITCHES = {"netclass.names": "on"}
+DAST_SWITCHES_FILE = """\
+# Feature switches set from the console's Settings screen. A key not listed here is as
+# config.ini says.
+
+[netclass]
+names = true
+"""
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -165,6 +175,16 @@ def zap_started(zap, target):
                          "Content-Type: application/json\r\nContent-Length: %d\r\n\r\n%s"
                          % (base, route, host, len(body.encode()), body)),
                 followredirects="false")
+    # The feature switches: a confirmed save over no file with the hash of the file it
+    # writes, answered 200 each time it is sent again (the file then already holds it).
+    body = json.dumps({"values": DAST_SWITCHES, "confirmed": True,
+                       "confirm_hash": hashlib.sha256(DAST_SWITCHES_FILE.encode()).hexdigest(),
+                       "file_sha256": "none"})
+    for _ in range(2):
+        zap.core.send_request(
+            request=("POST %s/api/settings/switches/save HTTP/1.1\r\nHost: %s\r\n"
+                     "Content-Type: application/json\r\nContent-Length: %d\r\n\r\n%s"
+                     % (base, host, len(body.encode()), body)), followredirects="false")
 
 
 def _view_hash(zap, base, approval):
