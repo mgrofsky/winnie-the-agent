@@ -232,13 +232,20 @@ answers with indices only. A session's login name also appears in its triage tra
   IPv4, `/48` for IPv6, checked after an IPv4-mapped range is unmapped), so one entry cannot
   exempt a large network; a wider range takes an edit of `config.ini`. A change that adds
   addresses is applied only after the operator confirms it. Each change writes an audit
-  record to `reports/response/` first (who, when, the action, the entry name, and the
-  addresses and ranges before and after); a record that cannot be written stops the change.
-  Nothing sends `reports/response/` off the sensor. The console cannot change or remove a
-  `config.ini` entry, reuse its name, or change any other setting. The file is read and
-  written without following a link, atomically and owner-only; a malformed file stops the
-  agents with an error that names the file and no value, and makes no ordinary source
-  known.
+  record to `reports/response/` first (who, when, the action, the entry name, the
+  addresses and ranges before and after, and a change id), synced to disk with its folder
+  before the file changes; a record that cannot be written stops the change, and a write
+  that fails after it leaves a second record with the same change id. Nothing sends
+  `reports/response/` off the sensor. The console cannot change or remove a `config.ini`
+  entry, reuse its name (checked against `config.ini` as it is now), or change any other
+  setting. The file is read and written without following a link, atomically and
+  owner-only; a malformed file stops the agents with an error that names the file and no
+  value, and makes no ordinary source known. Replacing a malformed file takes its own
+  confirmation, which says its entries are not kept. A file that cannot be read this time
+  (a read error that passes) removes, hides and withdraws no entry: the agents refuse to
+  run and leave the published file as it is, the traps and the console keep the entries
+  they last read and read again at their next check, and the console refuses every change
+  until the file reads.
 - **Output used elsewhere.** Addresses reach enforcement only through an approved enforce
   action. Everything the sensor writes (blocklist candidates, the approved blocklist, Sigma
   drafts, exported events) is evidence from a host that talks to attackers, and a system

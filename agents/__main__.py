@@ -288,6 +288,10 @@ def _ui(args, cp: ConfigParser, base: Path, *, data_dir: Path, reports: Path, st
               actor_enabled=actor_enabled(cp),
               # _run has refused a malformed [known_sources] before the console starts.
               known_sources=known,
+              # The Settings screen reads [known_sources] as config.ini holds it now, to
+              # show a name added there later as a clash.
+              known_config=None if cfg_error else knownsources.config_reader(
+                  args.config or REPO_ROOT / "SSH" / "config.ini"),
               known_published=knownsources.published_path(cp, base, args.overlay)
               is not None,
               actions=settings.actions, configuration=configuration)
@@ -643,9 +647,26 @@ _KNOWN_REQUIRED = ("triage", "respond", "digest", "tune", "detect", "ship", "run
                    "queue", "approve", "reject", "unblock", "enforce", "ui", "stix",
                    "behaviours", "bazaar", "otx", "rules", "match", "actors")
 # Pipeline commands: each publishes the console's known sources for the traps
-# (``knownsources.publish_console``) once it has read them.
+# (``knownsources.publish_console``) once it has read them, unless ``_publishes_known``
+# finds the run reads only.
 _PUBLISHES_KNOWN = ("run-all", "triage", "respond", "digest", "tune", "detect", "ship",
                     "stix", "rules", "actors")
+
+
+def _publishes_known(args) -> bool:
+    """Whether this run publishes (or withdraws) the console's known sources: a pipeline
+    stage that writes. A dry run, ``rules status``, ``actors --source`` or ``--json`` (a
+    stored assessment) and ``tune --history`` only read, and write nothing beside the
+    overlay."""
+    if args.dry_run or args.command not in _PUBLISHES_KNOWN:
+        return False
+    if args.command == "rules":
+        return args.target == "match"
+    if args.command == "actors":
+        return args.source is None and not args.json
+    if args.command == "tune":
+        return not args.history
+    return True
 
 
 def _match_loop(cp, *, state: Path, reports: Path, data_dir, log_path, source_state,
@@ -901,8 +922,9 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
         known = knownsources.NONE
         section_bad = knownsources.parts(cp, state).config_error is not None
         if args.command in _KNOWN_REQUIRED and (section_bad or args.command != "ui"):
-            if args.command in _PUBLISHES_KNOWN and not args.dry_run:
-                # A union that cannot be built withdraws what was published.
+            if _publishes_known(args) and not isinstance(exc, knownsources.ReadError):
+                # A union that cannot be built withdraws what was published; a file that
+                # could not be read this time leaves it as it is.
                 withdrawn = knownsources.withdraw_console(cp, state, base, args.overlay)
                 if withdrawn is not None:
                     results["known_sources_published"] = withdrawn
@@ -912,7 +934,7 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
             results[args.command] = {"error": str(exc)}
             log.error("%s", exc)
             return results
-    if args.command in _PUBLISHES_KNOWN and not args.dry_run:
+    if _publishes_known(args):
         published = knownsources.publish_console(cp, state, base, args.overlay)
         if published is not None:
             results["known_sources_published"] = published

@@ -306,10 +306,11 @@ def test_a_hostile_known_sources_file_comes_back_as_fixed_text(tree, text):
     blob = json.dumps(known, ensure_ascii=False)
     for bad in ("<script>", "<img", "<b>", "\x07", "\x1b", "‮", "onerror"):
         assert bad not in blob
-    # A save puts a clean file in its place.
+    # A save puts a clean file in its place, once the replacement is confirmed.
     status, _ = api.post("/api/settings/known/save", {"name": "scanner",
                                                       "networks": "198.51.100.1",
-                                                      "confirmed": True})
+                                                      "confirmed": True,
+                                                      "replace_file": True})
     assert status == 200 and api.get("/api/settings", {})[1]["known_sources"]["problem"] is None
 
 

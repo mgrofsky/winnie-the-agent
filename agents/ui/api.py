@@ -1189,6 +1189,9 @@ class Api:
     # Whether a pipeline run publishes the console's entries for the traps (an overlay is
     # configured); the Settings screen says when the traps honor a change.
     known_published: bool = False
+    # ``[known_sources]`` as config.ini holds it now (``knownsources.config_reader``), for
+    # the Settings screen's clash check; None, or an answer of None, uses the start copy.
+    known_config: Optional[Callable[[], object]] = None
     # Whether the console runs with actions on (``[ui] actions`` or ``--actions``): the Feeds
     # screen names it when the add form cannot be used.
     actions: bool = False
@@ -1250,7 +1253,8 @@ class Api:
         self._known_screen = KnownScreen(state=p.state, reports=p.reports,
                                          known=self.known_sources, by=self._by, now=self.now,
                                          published=self.known_published, actions=self.actions,
-                                         on_change=self._known_fresh)
+                                         on_change=self._known_fresh,
+                                         config_now=self.known_config)
         self._indicator_screen = TextFileScreen(
             indicatorscreen.spec(self.indicators), state=p.state, reports=p.reports,
             by=self._by, now=self.now, actions=self.actions)
