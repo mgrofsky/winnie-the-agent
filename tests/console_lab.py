@@ -186,7 +186,7 @@ def start(root: Path | str, port: int = 0, token: str = "",
         api = Api(tree.api_paths(), cache_seconds=0, operator=OPERATOR, geo=FakeGeo(nets=LAB_NETS),
                   sensor="fixture", map_home=(40.7, -74.0), map_label="Lab sensor",
                   feed_settings=feeds, feed_transport=transport, feed_resolver=lab_resolver,
-                  shipped_rules=lab_shipped_rules)
+                  rules_on=True, shipped_rules=lab_shipped_rules)
         server = build_server(UiSettings(bind="127.0.0.1", port=port, token=token,
                                          actions=actions, operator=OPERATOR), api)
     except BaseException:

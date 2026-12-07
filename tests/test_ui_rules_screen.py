@@ -82,6 +82,7 @@ def make_api(tree, *, shipped=real_shipped, **kw):
     if "feed_settings" not in kw:
         kw["feed_settings"] = sources_on(tree)
     kw.setdefault("suricata_on", True)
+    kw.setdefault("rules_on", True)
     kw.setdefault("cache_seconds", 0)
     return Api(tree.api_paths(), operator=OPERATOR, now=lambda: NOW,
                shipped_rules=shipped, **kw)
@@ -409,6 +410,15 @@ def test_suricata_counts_only_while_its_section_is_on(tree):
     api = make_api(tree, suricata_on=False)
     assert rules(api)["sources"] == ["lab-sigma"]
     _refused_source(api, "suricata")
+
+
+def test_no_source_counts_while_rule_matching_is_off(tree):
+    scenario(tree)
+    api = make_api(tree, rules_on=False)
+    assert rules(api)["sources"] == []
+    _refused_source(api, "lab-sigma")
+    _refused_source(api, "suricata")
+    assert not choices_file(tree).exists() and _rule_audit(tree) == []
 
 
 def test_a_removed_or_unreadable_source_is_refused(tree):

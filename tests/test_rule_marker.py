@@ -592,7 +592,8 @@ def _everything(tmp_path, scen: Scenario, *, show_titles: bool = True,
     # The console: every GET route, rule titles where they show.
     api = Api(tree.api_paths(), cache_seconds=0, feed_settings=fs, now=lambda: LATER,
               suricata_show_titles=alerts.show_titles if alerts else True,
-              suricata_on=bool(alerts and alerts.enabled), shipped_rules=_shipped)
+              suricata_on=bool(alerts and alerts.enabled), rules_on=True,
+              shipped_rules=_shipped)
     (record,) = [r for r in load_records(reports)
                  if r.rule_matches and r.protocol == "redis"]
     record = _with_shipped_match(reports, record)
@@ -689,7 +690,7 @@ def test_records_written_before_titles_were_hidden_follow_the_switch(
     mail_before = sum(len(i.messages) for i in keep["smtp"].instances)
 
     api = Api(tree.api_paths(), cache_seconds=0, feed_settings=fs, connectors=lambda: conn,
-              now=lambda: LATER, shipped_rules=_shipped)
+              now=lambda: LATER, rules_on=True, shipped_rules=_shipped)
     if case == "hidden":
         fs.operator_file.write_text(_operator_text(scen, keep["folder"], False),
                                     encoding="utf-8")

@@ -1099,6 +1099,9 @@ class Api:
     suricata_show_titles: Optional[bool] = True
     # ``[suricata] enabled``: the built-in ``suricata`` rule source counts as on.
     suricata_on: bool = False
+    # ``[rules] enabled``: with rule matching off no rule source makes new matches, so none
+    # counts as on.
+    rules_on: bool = False
     # The shipped indicator and behaviour rules for the Rules screen: a callable returning
     # (IndicatorSet or None, RuleSet or None, {"indicators": on, "behaviours": on}); None
     # reads the files under ``paths.detections``.
@@ -1223,9 +1226,12 @@ class Api:
 
     def _rule_sources_on(self) -> frozenset:
         """The rule sources that are on now: the fetched ones, and ``suricata`` when
-        ``[suricata]`` is on. Raises when the feed files are refused."""
+        ``[suricata]`` is on; none while ``[rules]`` is off. Raises when the feed files are
+        refused."""
         from agents.feeds import rule_sources_on
 
+        if not self.rules_on:
+            return frozenset()
         fetched = rule_sources_on(self.feed_settings) if self.feed_settings else frozenset()
         return fetched | ({"suricata"} if self.suricata_on else set())
 
