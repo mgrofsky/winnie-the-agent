@@ -93,6 +93,7 @@ class WinHost:
         return random.Random(int.from_bytes(digest[:8], "big"))  # noqa: S311 - seeded so decoy content is stable per sensor
 
     def home(self, user: str) -> str:
+        user = _user(user)
         if user.lower() in (self.admin_user.lower(), "root"):
             return self.admin_home
         for name, folder in self.users:
@@ -170,9 +171,17 @@ def not_found(host: WinHost, interactive: bool, word: str) -> str:
     return NOT_RECOGNIZED.format(word=word).replace("\n", " ").strip()
 
 
+MAX_USER = 20       # a Windows account name is at most 20 characters
+
+
 def _user(user: Optional[str]) -> str:
-    return "".join(c for c in (user or "Administrator") if c.isalnum() or c in "._-")[:32] \
+    """A login name as a prompt or a path may show it: letters, digits and ``._-`` only (no
+    control characters or escapes), at most ``MAX_USER`` characters."""
+    return "".join(c for c in (user or "Administrator") if c.isalnum() or c in "._-")[:MAX_USER] \
         or "Administrator"
+
+
+safe_user = _user
 
 
 def _join(base: str, rel: str) -> str:

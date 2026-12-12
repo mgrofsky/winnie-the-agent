@@ -233,6 +233,8 @@ async def _windows_session(conn: Conn, reader: TelnetReader, user: str) -> None:
     from agents.shell import Session
 
     host = winshell.host_for(conn.ctx.scenario, conn.ctx.seed)
+    logged = user                      # the events keep the name as typed
+    user = winshell.safe_user(user)    # the shell shows it without escapes, bounded
     session = Session(cwd=host.home(user))
     await conn.write(WINDOWS_WELCOME)
     while True:
@@ -245,7 +247,7 @@ async def _windows_session(conn: Conn, reader: TelnetReader, user: str) -> None:
         out = "" if not text or close else winshell.reply(
             host, text, user=user, interactive=True, cwd=session.cwd, src_ip=conn.src_ip,
             session=session)
-        conn.emit("command", "Telnet input", username=user,
+        conn.emit("command", "Telnet input", username=logged,
                   data={"input": line, "response": _logged(out), "persona": False})
         conn.capture("telnet_input", line)
         if close:
