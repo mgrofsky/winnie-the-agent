@@ -138,8 +138,13 @@ class Identity(Strict):
     hostname: str = Field(pattern=HOSTNAME_RE)
     domain: str = Field(min_length=4, max_length=253, pattern=DOMAIN_RE)
     internal_ips: list[str] = Field(min_length=1, max_length=8)
-    os_pretty_name: str = Field(max_length=64, pattern=SAFE_TEXT_RE)
-    kernel: str = Field(max_length=160, pattern=r"^[A-Za-z0-9 .#:+_()/~-]+$")
+    # A shipped OS profile (``scenarios/os/<name>.toml``); see ``scenarios.osprofile``. With
+    # it, os_pretty_name and kernel default to the profile's and every trap takes its
+    # platform defaults from it.
+    os: Optional[str] = Field(default=None, pattern=r"^[a-z][a-z0-9.-]{1,40}$")
+    os_pretty_name: Optional[str] = Field(default=None, max_length=64, pattern=SAFE_TEXT_RE)
+    kernel: Optional[str] = Field(default=None, max_length=160,
+                                  pattern=r"^[A-Za-z0-9 .#:+_()/~\[\]-]+$")
     timezone: str = Field(default="UTC", pattern=r"^[A-Za-z_]+(/[A-Za-z_]+)?$")
     users: list[FakeUser] = Field(default_factory=list, max_length=16)
     lures: list[str] = Field(default_factory=list, max_length=25)
@@ -160,6 +165,25 @@ class Identity(Strict):
             if not re.fullmatch(LURE_PATH_RE, p):
                 raise ValueError(f"bad lure path: {p!r}")
         return v
+
+    @model_validator(mode="after")
+    def _os(self) -> "Identity":
+        """Without ``os`` the scenario names its OS itself; with it, the profile fills in
+        what the scenario leaves out. Filled values are not marked as set by the scenario,
+        so the check tells them from the scenario's own."""
+        if self.os is None:
+            missing = [f for f in ("os_pretty_name", "kernel") if getattr(self, f) is None]
+            if missing:
+                raise ValueError(f"{' and '.join(missing)} required when os is not set")
+            return self
+        from scenarios.osprofile import load_profile
+
+        profile = load_profile(self.os)      # ProfileError (a ValueError) names the problem
+        if self.os_pretty_name is None:
+            self.__dict__["os_pretty_name"] = profile.pretty_name
+        if self.kernel is None:
+            self.__dict__["kernel"] = profile.kernel_for(self.hostname)
+        return self
 
 
 # ---- login policy and accounts ----------------------------------------------------------

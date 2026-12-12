@@ -278,8 +278,25 @@ class LoadedScenario:
             return ident.hardware
         return _rng(self.seed, self.scenario.name, "hardware").choice(HARDWARE_PRESETS)
 
+    @property
+    def os_profile(self):
+        """The ``scenarios.osprofile.OsProfile`` named by ``[identity] os``, or None."""
+        name = self.scenario.identity.os
+        if name is None:
+            return None
+        from .osprofile import load_profile
+
+        return load_profile(name)
+
+    def lure_paths(self) -> list[str]:
+        """``lures()`` as the host's system writes them (Windows paths on Windows)."""
+        prof = self.os_profile
+        return [prof.path(p) for p in self.lures()] if prof is not None else self.lures()
+
     def persona_fragment(self) -> str:
         """Render the SSH/Telnet persona block. Only schema-validated values are emitted."""
+        if self.os_profile is not None and self.os_profile.windows:
+            return self._windows_fragment(self.os_profile)
         ident = self.scenario.identity
         lines = [
             "Decoy host profile. Every session must see exactly this host:",
@@ -305,6 +322,35 @@ class LoadedScenario:
             text += "\n\n" + self.scenario.ssh.persona_prompt.strip()
         # Returned as plain text: callers pass it as a prompt variable or message content,
         # never as template source, so braces are not escaped here.
+        return text
+
+    def _windows_fragment(self, prof) -> str:
+        ident = self.scenario.identity
+        lines = [
+            "Decoy host profile. Every session must see exactly this host:",
+            f"- Organization: {ident.org_name}",
+            f"- Computer name: {self.hostname.upper()} (DNS name {self.hostname}.{ident.domain})",
+            f"- Internal IPs: {', '.join(ident.internal_ips)}",
+            f"- OS: {ident.os_pretty_name} (OS version {prof.version} Build {prof.build})",
+            f"- ver: {ident.kernel}",
+            f"- Time zone: {ident.timezone}",
+            f"- Hardware: {_hardware_line(self.hardware).replace(' root disk', ' C: drive')}",
+            f"- Local administrator: {prof.admin_user}, profile {prof.admin_home}",
+        ]
+        if ident.users:
+            lines.append("- Local users (name: profile folder):")
+            for u in ident.users:
+                gecos = f" ({u.gecos})" if u.gecos else ""
+                lines.append(f"  {u.name}: {prof.path(u.home)}{gecos}")
+        lures = self.lure_paths()
+        if lures:
+            lines.append("- These files exist and contain plausible content when read:")
+            lines.extend(f"  {p}" for p in lures)
+        if prof.ssh.persona.strip():
+            lines.append(prof.ssh.persona.strip("\n"))
+        text = "\n".join(lines)
+        if self.scenario.ssh.persona_prompt:
+            text += "\n\n" + self.scenario.ssh.persona_prompt.strip()
         return text
 
 
