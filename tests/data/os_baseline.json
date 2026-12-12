@@ -1,0 +1,1916 @@
+{
+ "api_platform": {
+  "persona": {
+   "facts": "\n- One other login is open: ops on pts/0 over SSH from 10.43.61.75, idle; w, who and last show it, and ps shows its sshd and -bash\n- Optional services running (ps shows these and the base system services, nothing else long-running): /usr/sbin/irqbalance",
+   "fallback_open": "root@gw-edge03:~# ",
+   "fragment": "Decoy host profile. Every session must see exactly this host:\n- Organization: Yarrowbrook Data Labs\n- Hostname: gw-edge03 (FQDN gw-edge03.yarrowbrook-data.test)\n- Internal IPs: 10.43.61.22, 10.127.49.22\n- OS: Debian GNU/Linux 12 (bookworm)\n- uname -a: Linux gw-edge03 6.1.0-25-cloud-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.106-3 (2024-08-26) x86_64 GNU/Linux\n- Timezone: UTC\n- Hardware: 8 vCPU Intel(R) Xeon(R) Platinum 8275CL CPU @ 3.00GHz, 32768 MB RAM, 160 GB root disk, GPU: none (no NVIDIA driver, nvidia-smi is not installed)\n- Local users (name:uid:home:shell):\n  ops:1000:/home/ops:/bin/bash (Gateway ops)\n  yarrowbrook:998:/opt/yarrowbrook:/usr/sbin/nologin (Gateway service)\n- These files exist and contain plausible content when read:\n  /etc/yarrowbrook/gateway.yaml\n  /etc/yarrowbrook/upstreams.yaml\n  /opt/yarrowbrook/gateway/.env\n  /var/log/yarrowbrook/access.log\n  /home/ops/.pgpass\n\nThis is gw-edge03, one of two edge gateway nodes for Yarrowbrook Data Labs, an invented\nB2B data API (address validation, FX rates, shipment tracking). The gateway is a Go binary\nin /opt/yarrowbrook/gateway (systemd unit yarrowbrook-gateway, port 8080) fronted by HAProxy on\nthe load balancer; config is /etc/yarrowbrook/gateway.yaml and upstream services are listed in\n/etc/yarrowbrook/upstreams.yaml (addr-svc, fx-svc, track-svc on 10.127.49.0/24). API keys are\nsent in the X-Yarrowbrook-Key header and checked against the gateway database (PostgreSQL 16\non pg06 10.127.49.40, database gateway); Redis 7.2 on localhost holds rate-limit counters (rl:*)\nand cached admin config. The OpenAPI document is served at /openapi.json and docs at /docs.\nCron: usage rollup into usage_daily at 00:10, key-expiry sweep hourly, log shipping via\nvector. Users: ops (sudo) and yarrowbrook (service). Keep every answer consistent with this host.",
+   "not_found": "-bash: nosuchtool: command not found",
+   "prompt": "root@gw-edge03:~# ",
+   "prompt_user": "deploy@gw-edge03:~$ ",
+   "shell": {
+    "cat /etc/issue": "Debian GNU/Linux 12 \\n \\l\n\n",
+    "cat /etc/os-release": "PRETTY_NAME=\"Debian GNU/Linux 12 (bookworm)\"\nNAME=\"Debian GNU/Linux\"\nVERSION_ID=\"12\"\nVERSION=\"12 (bookworm)\"\nVERSION_CODENAME=bookworm\nID=debian\nHOME_URL=\"https://www.debian.org/\"\nSUPPORT_URL=\"https://www.debian.org/support\"\nBUG_REPORT_URL=\"https://bugs.debian.org/\"\n",
+    "cat /etc/passwd": "root:x:0:0:root:/root:/bin/bash\ndaemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin\nbin:x:2:2:bin:/bin:/usr/sbin/nologin\nsys:x:3:3:sys:/dev:/usr/sbin/nologin\nsync:x:4:4:sync:/bin:/bin/sync\ngames:x:5:5:games:/usr/games:/usr/sbin/nologin\nman:x:6:6:man:/var/cache/man:/usr/sbin/nologin\nlp:x:7:7:lp:/var/spool/lpd:/usr/sbin/nologin\nmail:x:8:8:mail:/var/mail:/usr/sbin/nologin\nnews:x:9:9:news:/var/spool/news:/usr/sbin/nologin\nuucp:x:10:10:uucp:/var/spool/uucp:/usr/sbin/nologin\nproxy:x:13:13:proxy:/bin:/usr/sbin/nologin\nwww-data:x:33:33:www-data:/var/www:/usr/sbin/nologin\nbackup:x:34:34:backup:/var/backups:/usr/sbin/nologin\nlist:x:38:38:Mailing List Manager:/var/list:/usr/sbin/nologin\nirc:x:39:39:ircd:/run/ircd:/usr/sbin/nologin\n_apt:x:42:42::/nonexistent:/usr/sbin/nologin\nnobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin\nsystemd-network:x:998:998:systemd Network Management:/:/usr/sbin/nologin\nsystemd-timesync:x:996:996:systemd Time Synchronization:/:/usr/sbin/nologin\nmessagebus:x:100:100::/nonexistent:/usr/sbin/nologin\nsystemd-resolve:x:991:991:systemd Resolver:/:/usr/sbin/nologin\nsshd:x:101:101::/run/sshd:/usr/sbin/nologin\nops:x:1000:1000:Gateway ops:/home/ops:/bin/bash\nyarrowbrook:x:998:998:Gateway service:/opt/yarrowbrook:/usr/sbin/nologin\n",
+    "cat /proc/version": "Linux version 6.1.0-25-cloud-amd64 (debian-kernel@build-amd64-02) (gcc-12 (Debian 12.2.0-14) 12.2.0, GNU ld (GNU Binutils for Debian) 2.40) #1 SMP PREEMPT_DYNAMIC Debian 6.1.106-3 (2024-08-26)\n",
+    "dir": "",
+    "hostname": "gw-edge03\n",
+    "id": "uid=0(root) gid=0(root) groups=0(root)\n",
+    "ipconfig": "-bash: ipconfig: command not found\n",
+    "ls /": "bin   etc         initrd.img.old  lost+found  opt   run   sys  var\nboot  home        lib             media       proc  sbin  tmp  vmlinuz\ndev   initrd.img  lib64           mnt         root  srv   usr  vmlinuz.old\n",
+    "ls /home": "ops\n",
+    "nosuchtool": "-bash: nosuchtool: command not found\n",
+    "ps aux": "USER         PID %CPU %MEM    VSZ   RSS TTY      STAT START   TIME COMMAND\nroot           1  0.0  0.0 295158 14343 ?        Ss   Dec21   0:11 /sbin/init\nroot           2  0.0  0.0      0     0 ?        S    Dec21   0:31 [kthreadd]\nroot           3  0.0  0.0      0     0 ?        I<   Dec21   0:18 [rcu_gp]\nroot           4  0.0  0.0      0     0 ?        I    Dec21   0:07 [kworker/0:1-events]\nroot           5  0.0  0.0      0     0 ?        S    Dec21   0:08 [ksoftirqd/0]\nroot           6  0.0  0.0      0     0 ?        S    Dec21   0:03 [kcompactd0]\nroot         219  0.0  0.1  99470 26283 ?        Ss   Dec21   0:08 /lib/systemd/systemd-journald\nroot         303  0.0  0.0  92215 11044 ?        Ss   Dec21   0:36 /lib/systemd/systemd-udevd\nroot         626  0.0  0.0 287802 10467 ?        Ssl  Dec21   0:39 /usr/sbin/irqbalance --foreground\nroot         852  0.0  0.0 248420 12169 ?        Ss   Dec21   0:13 /usr/sbin/cron -f -P\nmessage+    1210  0.0  0.1 194314 35116 ?        Ss   Dec21   0:04 @dbus-daemon --system --address=systemd: --nofork --nopidfile --systemd-activation --syslog-only\nroot        1371  0.0  0.1 199453 37575 ?        Ssl  Dec21   0:24 /usr/sbin/rsyslogd -n -iNONE\nroot        1473  0.0  0.1  43337 37920 tty1     Ss+  Dec21   0:39 /sbin/agetty -o -p -- \\u --noclear - linux\nroot        1666  0.0  0.1 198700 39931 ?        Ss   Dec21   0:32 sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups\nroot        8603  0.0  0.2  17000 10900 ?        Ss   03:27   0:00 sshd: ops [priv]\nops         8702  0.0  0.1   9100  5400 pts/0    Ss   03:27   0:00 -bash\nroot       10481  0.0  0.2  17000 10900 ?        Ss   23:59   0:00 sshd: root [priv]\nroot       10580  0.0  0.1   9100  5400 pts/1    Ss   23:59   0:00 -bash\nroot       10630  0.0  0.0  11300  4600 pts/1    R+   23:59   0:00 ps aux\n",
+    "type C:\\Windows\\win.ini": "-bash: type: command not found\n",
+    "uname -a": "Linux gw-edge03 6.1.0-25-cloud-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.106-3 (2024-08-26) x86_64 GNU/Linux\n",
+    "ver": "-bash: ver: command not found\n",
+    "w": " 00:00:00 up 10 days, 18:32,  2 users,  load average: 0.35, 0.20, 0.06\nUSER     TTY      FROM             LOGIN@   IDLE   JCPU   PCPU WHAT\nops      pts/0    10.43.61.75      Wed03    42:15  0.05s  0.05s -bash\nroot     pts/1    192.0.2.10       Wed23    0.00s  0.02s  0.00s w\n"
+   }
+  },
+  "redis_info": "# Server\r\nredis_version:7.2.5\r\nredis_git_sha1:00000000\r\nredis_mode:standalone\r\nos:Linux 5.15.0-105-generic x86_64\r\narch_bits:64\r\nmultiplexing_api:epoll\r\ngcc_version:11.4.0\r\nprocess_id:812\r\ntcp_port:6379\r\nuptime_in_seconds:<v>\r\nuptime_in_days:<v>\r\nexecutable:/usr/bin/redis-server\r\nconfig_file:/etc/redis/redis.conf\r\n",
+  "settings": {
+   "ftp": [
+    null,
+    null,
+    false,
+    2121
+   ],
+   "http": [
+    null,
+    null,
+    true,
+    8080
+   ],
+   "llm": [
+    null,
+    null,
+    false,
+    11434
+   ],
+   "mcp": [
+    null,
+    null,
+    false,
+    8808
+   ],
+   "mllp": [
+    null,
+    null,
+    false,
+    2575
+   ],
+   "mssql": [
+    null,
+    null,
+    false,
+    1433
+   ],
+   "mysql": [
+    null,
+    null,
+    false,
+    3306
+   ],
+   "postgres": [
+    null,
+    "16.3",
+    true,
+    5432
+   ],
+   "redis": [
+    null,
+    "7.2.5",
+    true,
+    6379
+   ],
+   "s3": [
+    null,
+    null,
+    false,
+    9000
+   ],
+   "sip": [
+    null,
+    null,
+    false,
+    5060
+   ],
+   "smtp": [
+    null,
+    null,
+    false,
+    2525
+   ],
+   "telnet": [
+    null,
+    null,
+    false,
+    2323
+   ]
+  },
+  "sql": {
+   "mssql": {
+    "edition": "Standard Edition (64-bit)",
+    "full_version": "Microsoft SQL Server 2019 (RTM-CU22) (KB5027702) - 15.0.4322.2 (X64) \n\tJul 27 2023 21:42:42 \n\tCopyright (C) 2019 Microsoft Corporation\n\tStandard Edition (64-bit) on Linux (Debian GNU/Linux 12 (bookworm)) <X64>",
+    "vars": {
+     "datefirst": "7",
+     "error": "0",
+     "identity": "None",
+     "langid": "0",
+     "language": "us_english",
+     "lock_timeout": "-1",
+     "max_connections": "32767",
+     "microsoftversion": "251662530",
+     "options": "5496",
+     "rowcount": "0",
+     "servername": "GW-EDGE03",
+     "servicename": "MSSQLSERVER",
+     "textsize": "2147483647",
+     "trancount": "0",
+     "version": "Microsoft SQL Server 2019 (RTM-CU22) (KB5027702) - 15.0.4322.2 (X64) \n\tJul 27 2023 21:42:42 \n\tCopyright (C) 2019 Microsoft Corporation\n\tStandard Edition (64-bit) on Linux (Debian GNU/Linux 12 (bookworm)) <X64>"
+    }
+   },
+   "mysql": {
+    "full_version": "8.0.36-0ubuntu0.22.04.1",
+    "vars": {
+     "auto_increment_increment": "1",
+     "auto_increment_offset": "1",
+     "autocommit": "1",
+     "basedir": "/usr/",
+     "character_set_client": "utf8mb4",
+     "character_set_connection": "utf8mb4",
+     "character_set_database": "utf8mb4",
+     "character_set_results": "utf8mb4",
+     "character_set_server": "utf8mb4",
+     "character_set_system": "utf8mb3",
+     "collation_connection": "utf8mb4_0900_ai_ci",
+     "collation_database": "utf8mb4_0900_ai_ci",
+     "collation_server": "utf8mb4_0900_ai_ci",
+     "datadir": "/var/lib/mysql/",
+     "default_authentication_plugin": "mysql_native_password",
+     "default_storage_engine": "InnoDB",
+     "general_log": "0",
+     "have_openssl": "DISABLED",
+     "have_ssl": "DISABLED",
+     "hostname": "gw-edge03",
+     "init_connect": "",
+     "interactive_timeout": "28800",
+     "license": "GPL",
+     "local_infile": "0",
+     "log_bin": "1",
+     "lower_case_table_names": "0",
+     "max_allowed_packet": "67108864",
+     "max_connections": "151",
+     "net_buffer_length": "16384",
+     "net_write_timeout": "60",
+     "performance_schema": "1",
+     "plugin_dir": "/usr/lib/mysql/plugin/",
+     "port": "3306",
+     "query_cache_size": "0",
+     "query_cache_type": "OFF",
+     "secure_file_priv": "/var/lib/mysql-files/",
+     "server_id": "1",
+     "sql_mode": "ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION",
+     "sql_select_limit": "18446744073709551615",
+     "system_time_zone": "UTC",
+     "time_zone": "SYSTEM",
+     "transaction_isolation": "REPEATABLE-READ",
+     "transaction_read_only": "0",
+     "tx_isolation": "REPEATABLE-READ",
+     "tx_read_only": "0",
+     "version": "8.0.36-0ubuntu0.22.04.1",
+     "version_comment": "MySQL Community Server - GPL",
+     "version_compile_machine": "x86_64",
+     "version_compile_os": "Linux",
+     "wait_timeout": "28800"
+    }
+   },
+   "postgres": {
+    "full_version": "PostgreSQL 16.3 (Debian 16.3-1.pgdg120+1) on x86_64-pc-linux-gnu, compiled by gcc (Debian 12.2.0-14) 12.2.0, 64-bit",
+    "params": {
+     "application_name": "",
+     "client_encoding": "UTF8",
+     "data_directory": "/var/lib/postgresql/16/main",
+     "datestyle": "ISO, MDY",
+     "default_transaction_isolation": "read committed",
+     "extra_float_digits": "1",
+     "integer_datetimes": "on",
+     "is_superuser": "off",
+     "lc_collate": "C.UTF-8",
+     "lc_ctype": "C.UTF-8",
+     "listen_addresses": "*",
+     "log_statement": "none",
+     "max_connections": "100",
+     "password_encryption": "scram-sha-256",
+     "port": "5432",
+     "search_path": "\"$user\", public",
+     "server_encoding": "UTF8",
+     "server_version": "16.3",
+     "server_version_num": "160003",
+     "shared_buffers": "128MB",
+     "ssl": "off",
+     "standard_conforming_strings": "on",
+     "statement_timeout": "0",
+     "timezone": "Etc/UTC",
+     "transaction_isolation": "read committed",
+     "work_mem": "4MB"
+    }
+   }
+  },
+  "wire": {
+   "http": {
+    "/": "\n--\nHTTP/1.1 302 Found\r\nServer: yarrowbrook-gateway/2.14.1\r\nDate: <v>\r\nContent-Length: 0\r\nConnection: close\r\nLocation: /console/login\r\n\r\n",
+    "/.env": "\n--\nHTTP/1.1 200 OK\r\nServer: yarrowbrook-gateway/2.14.1\r\nDate: <v>\r\nContent-Type: application/octet-stream\r\nContent-Length: 241\r\nConnection: close\r\n\r\nAPP_ENV=production\nAPP_URL=https://gw-edge03.yarrowbrook-data.test\nQA_API_KEY=<ht:qa_api_key>\nADMIN_BEARER=<ht:admin_bearer>\nGATEWAY_DB_PASSWORD=<ht:gateway_db_password>\nAWS_ACCESS_KEY_ID=<ht:export_aws_key>\n",
+    "/aspnet_client/": "\n--\nHTTP/1.1 404 Not Found\r\nServer: yarrowbrook-gateway/2.14.1\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 167\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>yarrowbrook-gateway/2.14.1</center>\r\n</body>\r\n</html>\r\n",
+    "/default.aspx": "\n--\nHTTP/1.1 404 Not Found\r\nServer: yarrowbrook-gateway/2.14.1\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 167\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>yarrowbrook-gateway/2.14.1</center>\r\n</body>\r\n</html>\r\n",
+    "/etc/passwd": "\n--\nHTTP/1.1 404 Not Found\r\nServer: yarrowbrook-gateway/2.14.1\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 167\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>yarrowbrook-gateway/2.14.1</center>\r\n</body>\r\n</html>\r\n",
+    "/handler.ashx": "\n--\nHTTP/1.1 404 Not Found\r\nServer: yarrowbrook-gateway/2.14.1\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 167\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>yarrowbrook-gateway/2.14.1</center>\r\n</body>\r\n</html>\r\n",
+    "/iisstart.htm": "\n--\nHTTP/1.1 404 Not Found\r\nServer: yarrowbrook-gateway/2.14.1\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 167\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>yarrowbrook-gateway/2.14.1</center>\r\n</body>\r\n</html>\r\n",
+    "/index.html": "\n--\nHTTP/1.1 404 Not Found\r\nServer: yarrowbrook-gateway/2.14.1\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 167\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>yarrowbrook-gateway/2.14.1</center>\r\n</body>\r\n</html>\r\n",
+    "/no-such-page": "\n--\nHTTP/1.1 404 Not Found\r\nServer: yarrowbrook-gateway/2.14.1\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 167\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>yarrowbrook-gateway/2.14.1</center>\r\n</body>\r\n</html>\r\n",
+    "/robots.txt": "\n--\nHTTP/1.1 200 OK\r\nServer: yarrowbrook-gateway/2.14.1\r\nDate: <v>\r\nContent-Type: text/plain\r\nContent-Length: 26\r\nConnection: close\r\n\r\nUser-agent: *\nDisallow: /\n",
+    "/server-status": "\n--\nHTTP/1.1 404 Not Found\r\nServer: yarrowbrook-gateway/2.14.1\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 167\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>yarrowbrook-gateway/2.14.1</center>\r\n</body>\r\n</html>\r\n",
+    "/trace.axd": "\n--\nHTTP/1.1 404 Not Found\r\nServer: yarrowbrook-gateway/2.14.1\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 167\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>yarrowbrook-gateway/2.14.1</center>\r\n</body>\r\n</html>\r\n",
+    "/web.config": "\n--\nHTTP/1.1 404 Not Found\r\nServer: yarrowbrook-gateway/2.14.1\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 167\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>yarrowbrook-gateway/2.14.1</center>\r\n</body>\r\n</html>\r\n",
+    "/wp-login.php": "\n--\nHTTP/1.1 404 Not Found\r\nServer: yarrowbrook-gateway/2.14.1\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 167\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>yarrowbrook-gateway/2.14.1</center>\r\n</body>\r\n</html>\r\n",
+    "/x/test.aspx": "\n--\nHTTP/1.1 404 Not Found\r\nServer: yarrowbrook-gateway/2.14.1\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 167\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>yarrowbrook-gateway/2.14.1</center>\r\n</body>\r\n</html>\r\n"
+   },
+   "redis": "\n--\n-NOAUTH Authentication required.\r\n"
+  }
+ },
+ "bank": {
+  "persona": {
+   "facts": "\n- One other login is open: pbtadmin on pts/0 over SSH from 10.187.116.75, idle; w, who and last show it, and ps shows its sshd and -bash\n- Optional services running (ps shows these and the base system services, nothing else long-running): /usr/sbin/chronyd, /usr/sbin/irqbalance, /usr/bin/python3",
+   "fallback_open": "root@sfo-obk03:~# ",
+   "fragment": "Decoy host profile. Every session must see exactly this host:\n- Organization: Pemmlade Bank & Trust\n- Hostname: sfo-obk03 (FQDN sfo-obk03.pbtbank.example)\n- Internal IPs: 10.187.116.31, 10.35.94.31\n- OS: Red Hat Enterprise Linux 9.4 (Plow)\n- uname -a: Linux sfo-obk03 5.14.0-427.24.1.el9_4.x86_64 #1 SMP PREEMPT_DYNAMIC Fri Jun 21 05:23:07 EDT 2024 x86_64 x86_64 x86_64 GNU/Linux\n- Timezone: America/New_York\n- Hardware: 2 vCPU Intel(R) Xeon(R) Platinum 8259CL CPU @ 2.50GHz, 4096 MB RAM, 40 GB root disk, GPU: none (no NVIDIA driver, nvidia-smi is not installed)\n- Local users (name:uid:home:shell):\n  pbtadmin:1000:/home/pbtadmin:/bin/bash (Platform admin)\n  svc_obk:1201:/opt/pbt/obk:/sbin/nologin (Online banking service)\n  svc_batch:1202:/home/svc_batch:/bin/bash (Payment batch service)\n- These files exist and contain plausible content when read:\n  /opt/pbt/obk/conf/application.properties\n  /opt/pbt/batch/bin/upload-batches.sh\n  /opt/pbt/batch/conf/partners.conf\n  /etc/redis/redis.conf\n  /home/svc_batch/.pgpass\n  /var/log/pbt/obk/audit.log\n\nThis is sfo-obk03 at Pemmlade Bank & Trust, an invented community bank. It runs the\nonline banking front end and back-office portal: a Spring Boot 3 app in /opt/pbt/obk\n(systemd unit pbt-obk, port 8443 behind nginx 1.26), with config in\n/opt/pbt/obk/conf/application.properties. Its REST API lives at /api/v1 (accounts, cards,\ntransfers, statements). PostgreSQL 16 on 10.35.94.40 holds the corebank database; Redis 7.2\non localhost:6379 caches sessions (keys sess:*) and rate limits. The payment batch service\nin /opt/pbt/batch picks up files dropped by partners via vsftpd under /srv/batches/inbound,\nvalidates them and writes acknowledgements to /srv/batches/outbound. Cron:\n/opt/pbt/batch/bin/upload-batches.sh every 15 minutes (pushes settled batches to object\nstorage), statement generation at 04:00 on the 1st, logrotate, and an AIDE check at 05:00.\nUsers: pbtadmin (sudo), svc_obk and svc_batch service accounts. Keep every answer\nconsistent with this host.",
+   "not_found": "-bash: nosuchtool: command not found",
+   "prompt": "root@sfo-obk03:~# ",
+   "prompt_user": "deploy@sfo-obk03:~$ ",
+   "shell": {
+    "cat /etc/issue": "\\S\nKernel \\r on an \\m\n\n",
+    "cat /etc/os-release": "NAME=\"Red Hat Enterprise Linux\"\nVERSION=\"9.4 (Plow)\"\nID=\"rhel\"\nID_LIKE=\"fedora\"\nVERSION_ID=\"9.4\"\nPLATFORM_ID=\"platform:el9\"\nPRETTY_NAME=\"Red Hat Enterprise Linux 9.4 (Plow)\"\nANSI_COLOR=\"0;32\"\nLOGO=\"fedora-logo-icon\"\n",
+    "cat /etc/passwd": "root:x:0:0:root:/root:/bin/bash\nbin:x:1:1:bin:/bin:/sbin/nologin\ndaemon:x:2:2:daemon:/sbin:/sbin/nologin\nadm:x:3:3:adm:/var/adm:/sbin/nologin\nlp:x:4:4:lp:/var/spool/lpd:/sbin/nologin\nsync:x:5:5:sync:/sbin:/bin/sync\nshutdown:x:6:6:shutdown:/sbin:/sbin/shutdown\nhalt:x:7:7:halt:/sbin:/sbin/halt\nmail:x:8:8:mail:/var/spool/mail:/sbin/nologin\noperator:x:11:11:operator:/root:/sbin/nologin\ngames:x:12:12:games:/usr/games:/sbin/nologin\nftp:x:14:14:FTP User:/var/ftp:/sbin/nologin\nnobody:x:65534:65534:Kernel Overflow User:/:/sbin/nologin\nsystemd-coredump:x:999:999:systemd Core Dumper:/:/sbin/nologin\ndbus:x:81:81:System message bus:/:/sbin/nologin\ntss:x:59:59:Account used for TPM access:/:/usr/sbin/nologin\nsssd:x:998:998:User for sssd:/:/sbin/nologin\nsshd:x:74:74:Privilege-separated SSH:/usr/share/empty.sshd:/sbin/nologin\nchrony:x:997:997:chrony system user:/var/lib/chrony:/sbin/nologin\npbtadmin:x:1000:1000:Platform admin:/home/pbtadmin:/bin/bash\nsvc_obk:x:1201:1201:Online banking service:/opt/pbt/obk:/sbin/nologin\nsvc_batch:x:1202:1202:Payment batch service:/home/svc_batch:/bin/bash\n",
+    "cat /proc/version": "Linux version 5.14.0-427.24.1.el9_4.x86_64 (mockbuild@x86-64-01) (gcc (GCC) 11.4.1 20231218 (Red Hat 11.4.1-3), GNU ld version 2.35.2-43.el9) #1 SMP PREEMPT_DYNAMIC Fri Jun 21 05:23:07 EDT 2024\n",
+    "dir": "",
+    "hostname": "sfo-obk03\n",
+    "id": "uid=0(root) gid=0(root) groups=0(root)\n",
+    "ipconfig": "-bash: ipconfig: command not found\n",
+    "ls /": "afs  boot  etc   lib    media  opt   root  sbin  sys  usr\nbin  dev   home  lib64  mnt    proc  run   srv   tmp  var\n",
+    "ls /home": "pbtadmin  svc_batch\n",
+    "nosuchtool": "-bash: nosuchtool: command not found\n",
+    "ps aux": "USER         PID %CPU %MEM    VSZ   RSS TTY      STAT START   TIME COMMAND\nroot           1  0.0  0.4 295158 14343 ?        Ss   Dec21   0:11 /usr/lib/systemd/systemd --switched-root --system --deserialize 31\nroot           2  0.0  0.0      0     0 ?        S    Dec21   0:31 [kthreadd]\nroot           3  0.0  0.0      0     0 ?        I<   Dec21   0:18 [rcu_gp]\nroot           4  0.0  0.0      0     0 ?        I    Dec21   0:07 [kworker/0:1-events]\nroot           5  0.0  0.0      0     0 ?        S    Dec21   0:08 [ksoftirqd/0]\nroot           6  0.0  0.0      0     0 ?        S    Dec21   0:03 [kcompactd0]\nroot         219  0.0  0.6  99470 26283 ?        Ss   Dec21   0:08 /usr/lib/systemd/systemd-journald\nroot         303  0.0  0.3  92215 11044 ?        Ss   Dec21   0:36 /usr/lib/systemd/systemd-udevd\nchrony       626  0.0  0.3 287802 10467 ?        S    Dec21   0:39 /usr/sbin/chronyd -F 2\nroot         852  0.0  0.3 248420 12169 ?        Ss   Dec21   0:13 /usr/sbin/irqbalance --foreground\nroot        1210  0.0  0.9 194314 35116 ?        Ssl  Dec21   0:04 /usr/bin/python3 -Es /usr/sbin/tuned -l -P\nroot        1371  0.0  0.9 199453 37575 ?        Ss   Dec21   0:24 /usr/sbin/crond -n\ndbus        1473  0.0  0.9  43337 37920 ?        Ss   Dec21   0:39 @dbus-daemon --system --address=systemd: --nofork --nopidfile --systemd-activation --syslog-only\nroot        1666  0.0  1.0 198700 39931 ?        Ssl  Dec21   0:32 /usr/sbin/rsyslogd -n -iNONE\nroot        1827  0.0  0.1 206895  4130 tty1     Ss+  Dec21   0:28 /sbin/agetty -o -p -- \\u --noclear - linux\nroot        2060  0.0  0.8 105131 32138 ?        Ss   Dec21   0:38 sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups\nroot       10436  0.0  0.2  17000 10900 ?        Ss   22:27   0:00 sshd: pbtadmin [priv]\npbtadmin   10535  0.0  0.1   9100  5400 pts/0    Ss   22:27   0:00 -bash\nroot       12255  0.0  0.2  17000 10900 ?        Ss   18:59   0:00 sshd: root [priv]\nroot       12354  0.0  0.1   9100  5400 pts/1    Ss   18:59   0:00 -bash\nroot       12404  0.0  0.0  11300  4600 pts/1    R+   18:59   0:00 ps aux\n",
+    "type C:\\Windows\\win.ini": "",
+    "uname -a": "Linux sfo-obk03 5.14.0-427.24.1.el9_4.x86_64 #1 SMP PREEMPT_DYNAMIC Fri Jun 21 05:23:07 EDT 2024 x86_64 x86_64 x86_64 GNU/Linux\n",
+    "ver": "-bash: ver: command not found\n",
+    "w": " 19:00:00 up 10 days, 18:32,  2 users,  load average: 0.09, 0.05, 0.01\nUSER     TTY      FROM             LOGIN@   IDLE   JCPU   PCPU WHAT\npbtadmin pts/0    10.187.116.75    Tue22    42:15  0.05s  0.05s -bash\nroot     pts/1    192.0.2.10       18:59    0.00s  0.02s  0.00s w\n"
+   }
+  },
+  "redis_info": "# Server\r\nredis_version:7.2.5\r\nredis_git_sha1:00000000\r\nredis_mode:standalone\r\nos:Linux 5.15.0-105-generic x86_64\r\narch_bits:64\r\nmultiplexing_api:epoll\r\ngcc_version:11.4.0\r\nprocess_id:812\r\ntcp_port:6379\r\nuptime_in_seconds:<v>\r\nuptime_in_days:<v>\r\nexecutable:/usr/bin/redis-server\r\nconfig_file:/etc/redis/redis.conf\r\n",
+  "settings": {
+   "ftp": [
+    "220 (vsFTPd 3.0.5)",
+    "vsFTPd 3.0.5",
+    true,
+    2121
+   ],
+   "http": [
+    null,
+    null,
+    true,
+    8080
+   ],
+   "llm": [
+    null,
+    null,
+    false,
+    11434
+   ],
+   "mcp": [
+    null,
+    null,
+    false,
+    8808
+   ],
+   "mllp": [
+    null,
+    null,
+    false,
+    2575
+   ],
+   "mssql": [
+    null,
+    null,
+    false,
+    1433
+   ],
+   "mysql": [
+    null,
+    null,
+    false,
+    3306
+   ],
+   "postgres": [
+    null,
+    "16.4",
+    true,
+    5432
+   ],
+   "redis": [
+    null,
+    "7.2.5",
+    true,
+    6379
+   ],
+   "s3": [
+    null,
+    null,
+    true,
+    9000
+   ],
+   "sip": [
+    null,
+    null,
+    false,
+    5060
+   ],
+   "smtp": [
+    null,
+    null,
+    false,
+    2525
+   ],
+   "telnet": [
+    null,
+    null,
+    false,
+    2323
+   ]
+  },
+  "sql": {
+   "mssql": {
+    "edition": "Standard Edition (64-bit)",
+    "full_version": "Microsoft SQL Server 2019 (RTM-CU22) (KB5027702) - 15.0.4322.2 (X64) \n\tJul 27 2023 21:42:42 \n\tCopyright (C) 2019 Microsoft Corporation\n\tStandard Edition (64-bit) on Linux (Red Hat Enterprise Linux 9.4 (Plow)) <X64>",
+    "vars": {
+     "datefirst": "7",
+     "error": "0",
+     "identity": "None",
+     "langid": "0",
+     "language": "us_english",
+     "lock_timeout": "-1",
+     "max_connections": "32767",
+     "microsoftversion": "251662530",
+     "options": "5496",
+     "rowcount": "0",
+     "servername": "SFO-OBK03",
+     "servicename": "MSSQLSERVER",
+     "textsize": "2147483647",
+     "trancount": "0",
+     "version": "Microsoft SQL Server 2019 (RTM-CU22) (KB5027702) - 15.0.4322.2 (X64) \n\tJul 27 2023 21:42:42 \n\tCopyright (C) 2019 Microsoft Corporation\n\tStandard Edition (64-bit) on Linux (Red Hat Enterprise Linux 9.4 (Plow)) <X64>"
+    }
+   },
+   "mysql": {
+    "full_version": "8.0.36-0ubuntu0.22.04.1",
+    "vars": {
+     "auto_increment_increment": "1",
+     "auto_increment_offset": "1",
+     "autocommit": "1",
+     "basedir": "/usr/",
+     "character_set_client": "utf8mb4",
+     "character_set_connection": "utf8mb4",
+     "character_set_database": "utf8mb4",
+     "character_set_results": "utf8mb4",
+     "character_set_server": "utf8mb4",
+     "character_set_system": "utf8mb3",
+     "collation_connection": "utf8mb4_0900_ai_ci",
+     "collation_database": "utf8mb4_0900_ai_ci",
+     "collation_server": "utf8mb4_0900_ai_ci",
+     "datadir": "/var/lib/mysql/",
+     "default_authentication_plugin": "mysql_native_password",
+     "default_storage_engine": "InnoDB",
+     "general_log": "0",
+     "have_openssl": "DISABLED",
+     "have_ssl": "DISABLED",
+     "hostname": "sfo-obk03",
+     "init_connect": "",
+     "interactive_timeout": "28800",
+     "license": "GPL",
+     "local_infile": "0",
+     "log_bin": "1",
+     "lower_case_table_names": "0",
+     "max_allowed_packet": "67108864",
+     "max_connections": "151",
+     "net_buffer_length": "16384",
+     "net_write_timeout": "60",
+     "performance_schema": "1",
+     "plugin_dir": "/usr/lib64/mysql/plugin/",
+     "port": "3306",
+     "query_cache_size": "0",
+     "query_cache_type": "OFF",
+     "secure_file_priv": "/var/lib/mysql-files/",
+     "server_id": "1",
+     "sql_mode": "ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION",
+     "sql_select_limit": "18446744073709551615",
+     "system_time_zone": "UTC",
+     "time_zone": "SYSTEM",
+     "transaction_isolation": "REPEATABLE-READ",
+     "transaction_read_only": "0",
+     "tx_isolation": "REPEATABLE-READ",
+     "tx_read_only": "0",
+     "version": "8.0.36-0ubuntu0.22.04.1",
+     "version_comment": "Source distribution",
+     "version_compile_machine": "x86_64",
+     "version_compile_os": "Linux",
+     "wait_timeout": "28800"
+    }
+   },
+   "postgres": {
+    "full_version": "PostgreSQL 16.4 on x86_64-redhat-linux-gnu, compiled by gcc (GCC) 11.4.1 20231218 (Red Hat 11.4.1-3), 64-bit",
+    "params": {
+     "application_name": "",
+     "client_encoding": "UTF8",
+     "data_directory": "/var/lib/pgsql/data",
+     "datestyle": "ISO, MDY",
+     "default_transaction_isolation": "read committed",
+     "extra_float_digits": "1",
+     "integer_datetimes": "on",
+     "is_superuser": "off",
+     "lc_collate": "C.UTF-8",
+     "lc_ctype": "C.UTF-8",
+     "listen_addresses": "*",
+     "log_statement": "none",
+     "max_connections": "100",
+     "password_encryption": "scram-sha-256",
+     "port": "5432",
+     "search_path": "\"$user\", public",
+     "server_encoding": "UTF8",
+     "server_version": "16.4",
+     "server_version_num": "160004",
+     "shared_buffers": "128MB",
+     "ssl": "off",
+     "standard_conforming_strings": "on",
+     "statement_timeout": "0",
+     "timezone": "Etc/UTC",
+     "transaction_isolation": "read committed",
+     "work_mem": "4MB"
+    }
+   }
+  },
+  "wire": {
+   "ftp": "220 (vsFTPd 3.0.5)\r\n\n--\n331 Please specify the password.\r\n\n--\n230 Login successful.\r\n\n--\n215 UNIX Type: L8\r\n\n--\n257 \"/\" is the current directory\r\n\n--\n211-FTP server status:\r\n     Connected to 127.0.0.1\r\n     Logged in as anonymous\r\n     TYPE: ASCII\r\n     No session bandwidth limit\r\n     Session timeout in seconds is 300\r\n     Control connection is plain text\r\n     Data connections will be plain text\r\n     At session startup, client count was 1\r\n     vsFTPd 3.0.5 - secure, fast, stable\r\n211 End of status\r\n\n--\n211-Features:\r\n EPSV\r\n MDTM\r\n PASV\r\n REST STREAM\r\n SIZE\r\n TVFS\r\n UTF8\r\n MLST type*;size*;modify*;perm*;\r\n211 End\r\n\n--\n221 Goodbye.\r\n",
+   "http": {
+    "/": "\n--\nHTTP/1.1 302 Found\r\nServer: nginx/1.26.1\r\nDate: <v>\r\nContent-Length: 0\r\nConnection: close\r\nLocation: /login\r\n\r\n",
+    "/.env": "\n--\nHTTP/1.1 200 OK\r\nServer: nginx/1.26.1\r\nDate: <v>\r\nContent-Type: application/octet-stream\r\nContent-Length: 240\r\nConnection: close\r\n\r\nAPP_ENV=production\nAPP_URL=https://sfo-obk03.pbtbank.example\nCORE_DB_PASSWORD=<ht:core_db_password>\nRECON_BEARER=<ht:recon_bearer>\nAGGREGATOR_API_KEY=<ht:aggregator_api_key>\nAWS_ACCESS_KEY_ID=<ht:batch_aws_key>\n",
+    "/aspnet_client/": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.26.1\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.26.1</center>\r\n</body>\r\n</html>\r\n",
+    "/default.aspx": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.26.1\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.26.1</center>\r\n</body>\r\n</html>\r\n",
+    "/etc/passwd": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.26.1\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.26.1</center>\r\n</body>\r\n</html>\r\n",
+    "/handler.ashx": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.26.1\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.26.1</center>\r\n</body>\r\n</html>\r\n",
+    "/iisstart.htm": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.26.1\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.26.1</center>\r\n</body>\r\n</html>\r\n",
+    "/index.html": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.26.1\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.26.1</center>\r\n</body>\r\n</html>\r\n",
+    "/no-such-page": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.26.1\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.26.1</center>\r\n</body>\r\n</html>\r\n",
+    "/robots.txt": "\n--\nHTTP/1.1 200 OK\r\nServer: nginx/1.26.1\r\nDate: <v>\r\nContent-Type: text/plain\r\nContent-Length: 26\r\nConnection: close\r\n\r\nUser-agent: *\nDisallow: /\n",
+    "/server-status": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.26.1\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.26.1</center>\r\n</body>\r\n</html>\r\n",
+    "/trace.axd": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.26.1\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.26.1</center>\r\n</body>\r\n</html>\r\n",
+    "/web.config": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.26.1\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.26.1</center>\r\n</body>\r\n</html>\r\n",
+    "/wp-login.php": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.26.1\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.26.1</center>\r\n</body>\r\n</html>\r\n",
+    "/x/test.aspx": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.26.1\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.26.1</center>\r\n</body>\r\n</html>\r\n"
+   },
+   "redis": "\n--\n-NOAUTH Authentication required.\r\n"
+  }
+ },
+ "contact_center": {
+  "persona": {
+   "facts": "\n- One other login is open: ccadmin on pts/0 over SSH from 10.199.227.75, idle; w, who and last show it, and ps shows its sshd and -bash\n- Optional services running (ps shows these and the base system services, nothing else long-running): /sbin/multipathd, /usr/sbin/irqbalance, /usr/lib/snapd/snapd, /usr/bin/python3",
+   "fallback_open": "root@vt-cc-app03:~# ",
+   "fragment": "Decoy host profile. Every session must see exactly this host:\n- Organization: Vellgrove Teleservices\n- Hostname: vt-cc-app03 (FQDN vt-cc-app03.vellgrovecontact.example)\n- Internal IPs: 10.199.227.12, 192.168.9.12\n- OS: Ubuntu 22.04.4 LTS\n- uname -a: Linux vt-cc-app03 5.15.0-118-generic #128-Ubuntu SMP Fri Jul 5 09:28:59 UTC 2024 x86_64 x86_64 x86_64 GNU/Linux\n- Timezone: America/New_York\n- Hardware: 2 vCPU Intel(R) Xeon(R) Platinum 8275CL CPU @ 3.00GHz, 8192 MB RAM, 50 GB root disk, GPU: none (no NVIDIA driver, nvidia-smi is not installed)\n- Local users (name:uid:home:shell):\n  ccadmin:1000:/home/ccadmin:/bin/bash (Contact center admin)\n  vtdesk:1101:/opt/vellgrove/desktop:/usr/sbin/nologin (Agent desktop service)\n  asterisk:115:/var/lib/asterisk:/usr/sbin/nologin (Asterisk PBX)\n- These files exist and contain plausible content when read:\n  /opt/vellgrove/desktop/.env\n  /opt/vellgrove/dialer/dialer.env\n  /etc/asterisk/pjsip_trunks.conf\n  /etc/asterisk/queues.conf\n  /srv/recordings/archive.sh\n  /home/ccadmin/.pgpass\n\nThis is vt-cc-app03, the main application server for Vellgrove Teleservices, an outsourced\ncontact center. Asterisk 20.9.2 runs queues 8100-8109 and agent extensions 3000-3199, with\ntwo SIP trunks (vt-trunk-primary and vt-trunk-dr). The agent desktop and supervisor console\nis a Node 20 app in /opt/vellgrove/desktop (systemd unit vt-desktop, port 3000) behind nginx\n1.24; its REST API lives at /api/v1. The predictive dialer worker is in /opt/vellgrove/dialer\n(dialer.env holds its settings). PostgreSQL 15 on 192.168.9.20 holds the crm database; psql\naccess uses ~/.pgpass. Call recordings are written to /srv/recordings/YYYY/MM/DD and shared\nover vsftpd along with /srv/exports (nightly CRM CSV exports for clients). Cron:\n/srv/recordings/archive.sh at 01:30 moves recordings older than 30 days to object storage,\n/opt/vellgrove/bin/crm-export.sh at 00:45, certbot renew twice daily. Users ccadmin (sudo)\nand vtdesk (service account). Keep every answer consistent with this host.",
+   "not_found": "-bash: nosuchtool: command not found",
+   "prompt": "root@vt-cc-app03:~# ",
+   "prompt_user": "deploy@vt-cc-app03:~$ ",
+   "shell": {
+    "cat /etc/issue": "Ubuntu 22.04.4 LTS \\n \\l\n\n",
+    "cat /etc/os-release": "PRETTY_NAME=\"Ubuntu 22.04.4 LTS\"\nNAME=\"Ubuntu\"\nVERSION_ID=\"22.04\"\nVERSION=\"22.04.4 LTS (Jammy Jellyfish)\"\nVERSION_CODENAME=jammy\nID=ubuntu\nID_LIKE=debian\nHOME_URL=\"https://www.ubuntu.com/\"\nSUPPORT_URL=\"https://help.ubuntu.com/\"\nBUG_REPORT_URL=\"https://bugs.launchpad.net/ubuntu/\"\nPRIVACY_POLICY_URL=\"https://www.ubuntu.com/legal/terms-and-policies/privacy-policy\"\nUBUNTU_CODENAME=jammy\nLOGO=ubuntu-logo\n",
+    "cat /etc/passwd": "root:x:0:0:root:/root:/bin/bash\ndaemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin\nbin:x:2:2:bin:/bin:/usr/sbin/nologin\nsys:x:3:3:sys:/dev:/usr/sbin/nologin\nsync:x:4:4:sync:/bin:/bin/sync\ngames:x:5:5:games:/usr/games:/usr/sbin/nologin\nman:x:6:6:man:/var/cache/man:/usr/sbin/nologin\nlp:x:7:7:lp:/var/spool/lpd:/usr/sbin/nologin\nmail:x:8:8:mail:/var/mail:/usr/sbin/nologin\nnews:x:9:9:news:/var/spool/news:/usr/sbin/nologin\nuucp:x:10:10:uucp:/var/spool/uucp:/usr/sbin/nologin\nproxy:x:13:13:proxy:/bin:/usr/sbin/nologin\nwww-data:x:33:33:www-data:/var/www:/usr/sbin/nologin\nbackup:x:34:34:backup:/var/backups:/usr/sbin/nologin\nlist:x:38:38:Mailing List Manager:/var/list:/usr/sbin/nologin\nirc:x:39:39:ircd:/run/ircd:/usr/sbin/nologin\n_apt:x:42:42::/nonexistent:/usr/sbin/nologin\nnobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin\nsystemd-network:x:998:998:systemd Network Management:/:/usr/sbin/nologin\nsystemd-timesync:x:996:996:systemd Time Synchronization:/:/usr/sbin/nologin\nmessagebus:x:100:100::/nonexistent:/usr/sbin/nologin\nsystemd-resolve:x:991:991:systemd Resolver:/:/usr/sbin/nologin\nsshd:x:101:101::/run/sshd:/usr/sbin/nologin\nccadmin:x:1000:1000:Contact center admin:/home/ccadmin:/bin/bash\nvtdesk:x:1101:1101:Agent desktop service:/opt/vellgrove/desktop:/usr/sbin/nologin\nasterisk:x:115:115:Asterisk PBX:/var/lib/asterisk:/usr/sbin/nologin\n",
+    "cat /proc/version": "Linux version 5.15.0-118-generic (buildd@lcy02-amd64-086) (x86_64-linux-gnu-gcc-12 (Ubuntu 12.3.0-1ubuntu1~22.04) 12.3.0, GNU ld (GNU Binutils for Ubuntu) 2.38) #128-Ubuntu SMP Fri Jul 5 09:28:59 UTC 2024\n",
+    "dir": "",
+    "hostname": "vt-cc-app03\n",
+    "id": "uid=0(root) gid=0(root) groups=0(root)\n",
+    "ipconfig": "-bash: ipconfig: command not found\n",
+    "ls /": "bin   dev  home  lib64       media  opt   root  sbin  srv  tmp  var\nboot  etc  lib   lost+found  mnt    proc  run   snap  sys  usr\n",
+    "ls /home": "ccadmin\n",
+    "nosuchtool": "-bash: nosuchtool: command not found\n",
+    "ps aux": "USER         PID %CPU %MEM    VSZ   RSS TTY      STAT START   TIME COMMAND\nroot           1  0.0  0.2 295158 14343 ?        Ss   Dec21   0:11 /sbin/init\nroot           2  0.0  0.0      0     0 ?        S    Dec21   0:31 [kthreadd]\nroot           3  0.0  0.0      0     0 ?        I<   Dec21   0:18 [rcu_gp]\nroot           4  0.0  0.0      0     0 ?        I    Dec21   0:07 [kworker/0:1-events]\nroot           5  0.0  0.0      0     0 ?        S    Dec21   0:08 [ksoftirqd/0]\nroot           6  0.0  0.0      0     0 ?        S    Dec21   0:03 [kcompactd0]\nroot         219  0.0  0.3  99470 26283 ?        Ss   Dec21   0:08 /lib/systemd/systemd-journald\nroot         303  0.0  0.1  92215 11044 ?        Ss   Dec21   0:36 /lib/systemd/systemd-udevd\nsystemd+     626  0.0  0.1 287802 10467 ?        Ss   Dec21   0:39 /lib/systemd/systemd-networkd\nsystemd+     852  0.0  0.1 248420 12169 ?        Ss   Dec21   0:13 /lib/systemd/systemd-resolved\nroot        1210  0.0  0.4 194314 35116 ?        SLsl Dec21   0:04 /sbin/multipathd -d -s\nroot        1371  0.0  0.5 199453 37575 ?        Ssl  Dec21   0:24 /usr/sbin/irqbalance --foreground\nroot        1473  0.0  0.5  43337 37920 ?        Ssl  Dec21   0:39 /usr/lib/snapd/snapd\nroot        1666  0.0  0.5 198700 39931 ?        Ssl  Dec21   0:32 /usr/bin/python3 /usr/share/unattended-upgrades/unattended-upgrade-shutdown --wait-for-signal\nroot        1827  0.0  0.1 206895  4130 ?        Ss   Dec21   0:28 /usr/sbin/cron -f -P\nmessage+    2060  0.0  0.4 105131 32138 ?        Ss   Dec21   0:38 @dbus-daemon --system --address=systemd: --nofork --nopidfile --systemd-activation --syslog-only\nsyslog      2311  0.0  0.1  63913  9127 ?        Ssl  Dec21   0:24 /usr/sbin/rsyslogd -n -iNONE\nroot        2506  0.0  0.1 249520  8220 tty1     Ss+  Dec21   0:03 /sbin/agetty -o -p -- \\u --noclear - linux\nroot        2719  0.0  0.1 218808 11287 ?        Ss   Dec21   0:25 sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups\nroot        8455  0.0  0.2  17000 10900 ?        Ss   22:27   0:00 sshd: ccadmin [priv]\nccadmin     8554  0.0  0.1   9100  5400 pts/0    Ss   22:27   0:00 -bash\nroot       10571  0.0  0.2  17000 10900 ?        Ss   18:59   0:00 sshd: root [priv]\nroot       10670  0.0  0.1   9100  5400 pts/1    Ss   18:59   0:00 -bash\nroot       10720  0.0  0.0  11300  4600 pts/1    R+   18:59   0:00 ps aux\n",
+    "type C:\\Windows\\win.ini": "-bash: type: command not found\n",
+    "uname -a": "Linux vt-cc-app03 5.15.0-118-generic #128-Ubuntu SMP Fri Jul 5 09:28:59 UTC 2024 x86_64 x86_64 x86_64 GNU/Linux\n",
+    "ver": "-bash: ver: command not found\n",
+    "w": " 19:00:00 up 10 days, 18:32,  2 users,  load average: 0.09, 0.05, 0.01\nUSER     TTY      FROM             LOGIN@   IDLE   JCPU   PCPU WHAT\nccadmin  pts/0    10.199.227.75    Tue22    42:15  0.05s  0.05s -bash\nroot     pts/1    192.0.2.10       18:59    0.00s  0.02s  0.00s w\n"
+   }
+  },
+  "redis_info": "# Server\r\nredis_version:7.0.15\r\nredis_git_sha1:00000000\r\nredis_mode:standalone\r\nos:Linux 5.15.0-105-generic x86_64\r\narch_bits:64\r\nmultiplexing_api:epoll\r\ngcc_version:11.4.0\r\nprocess_id:812\r\ntcp_port:6379\r\nuptime_in_seconds:<v>\r\nuptime_in_days:<v>\r\nexecutable:/usr/bin/redis-server\r\nconfig_file:/etc/redis/redis.conf\r\n",
+  "settings": {
+   "ftp": [
+    "220 (vsFTPd 3.0.5)",
+    "vsFTPd 3.0.5",
+    true,
+    2121
+   ],
+   "http": [
+    null,
+    null,
+    true,
+    8080
+   ],
+   "llm": [
+    null,
+    null,
+    false,
+    11434
+   ],
+   "mcp": [
+    null,
+    null,
+    false,
+    8808
+   ],
+   "mllp": [
+    null,
+    null,
+    false,
+    2575
+   ],
+   "mssql": [
+    null,
+    "15.0.4322.2",
+    true,
+    1433
+   ],
+   "mysql": [
+    null,
+    null,
+    false,
+    3306
+   ],
+   "postgres": [
+    null,
+    "15.8 (Ubuntu 15.8-1.pgdg22.04+1)",
+    true,
+    5432
+   ],
+   "redis": [
+    null,
+    null,
+    false,
+    6379
+   ],
+   "s3": [
+    null,
+    null,
+    false,
+    9000
+   ],
+   "sip": [
+    null,
+    null,
+    true,
+    5060
+   ],
+   "smtp": [
+    null,
+    null,
+    false,
+    2525
+   ],
+   "telnet": [
+    null,
+    null,
+    false,
+    2323
+   ]
+  },
+  "sql": {
+   "mssql": {
+    "edition": "Standard Edition (64-bit)",
+    "full_version": "Microsoft SQL Server 2019 (RTM-CU22) (KB5027702) - 15.0.4322.2 (X64) \n\tJul 27 2023 21:42:42 \n\tCopyright (C) 2019 Microsoft Corporation\n\tStandard Edition (64-bit) on Linux (Ubuntu 22.04.4 LTS) <X64>",
+    "vars": {
+     "datefirst": "7",
+     "error": "0",
+     "identity": "None",
+     "langid": "0",
+     "language": "us_english",
+     "lock_timeout": "-1",
+     "max_connections": "32767",
+     "microsoftversion": "251662530",
+     "options": "5496",
+     "rowcount": "0",
+     "servername": "VT-CC-APP03",
+     "servicename": "MSSQLSERVER",
+     "textsize": "2147483647",
+     "trancount": "0",
+     "version": "Microsoft SQL Server 2019 (RTM-CU22) (KB5027702) - 15.0.4322.2 (X64) \n\tJul 27 2023 21:42:42 \n\tCopyright (C) 2019 Microsoft Corporation\n\tStandard Edition (64-bit) on Linux (Ubuntu 22.04.4 LTS) <X64>"
+    }
+   },
+   "mysql": {
+    "full_version": "8.0.36-0ubuntu0.22.04.1",
+    "vars": {
+     "auto_increment_increment": "1",
+     "auto_increment_offset": "1",
+     "autocommit": "1",
+     "basedir": "/usr/",
+     "character_set_client": "utf8mb4",
+     "character_set_connection": "utf8mb4",
+     "character_set_database": "utf8mb4",
+     "character_set_results": "utf8mb4",
+     "character_set_server": "utf8mb4",
+     "character_set_system": "utf8mb3",
+     "collation_connection": "utf8mb4_0900_ai_ci",
+     "collation_database": "utf8mb4_0900_ai_ci",
+     "collation_server": "utf8mb4_0900_ai_ci",
+     "datadir": "/var/lib/mysql/",
+     "default_authentication_plugin": "mysql_native_password",
+     "default_storage_engine": "InnoDB",
+     "general_log": "0",
+     "have_openssl": "DISABLED",
+     "have_ssl": "DISABLED",
+     "hostname": "vt-cc-app03",
+     "init_connect": "",
+     "interactive_timeout": "28800",
+     "license": "GPL",
+     "local_infile": "0",
+     "log_bin": "1",
+     "lower_case_table_names": "0",
+     "max_allowed_packet": "67108864",
+     "max_connections": "151",
+     "net_buffer_length": "16384",
+     "net_write_timeout": "60",
+     "performance_schema": "1",
+     "plugin_dir": "/usr/lib/mysql/plugin/",
+     "port": "3306",
+     "query_cache_size": "0",
+     "query_cache_type": "OFF",
+     "secure_file_priv": "/var/lib/mysql-files/",
+     "server_id": "1",
+     "sql_mode": "ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION",
+     "sql_select_limit": "18446744073709551615",
+     "system_time_zone": "UTC",
+     "time_zone": "SYSTEM",
+     "transaction_isolation": "REPEATABLE-READ",
+     "transaction_read_only": "0",
+     "tx_isolation": "REPEATABLE-READ",
+     "tx_read_only": "0",
+     "version": "8.0.36-0ubuntu0.22.04.1",
+     "version_comment": "(Ubuntu)",
+     "version_compile_machine": "x86_64",
+     "version_compile_os": "Linux",
+     "wait_timeout": "28800"
+    }
+   },
+   "postgres": {
+    "full_version": "PostgreSQL 15.8 (Ubuntu 15.8-1.pgdg22.04+1) on x86_64-pc-linux-gnu, compiled by gcc (Ubuntu 11.4.0-1ubuntu1~22.04) 11.4.0, 64-bit",
+    "params": {
+     "application_name": "",
+     "client_encoding": "UTF8",
+     "data_directory": "/var/lib/postgresql/15/main",
+     "datestyle": "ISO, MDY",
+     "default_transaction_isolation": "read committed",
+     "extra_float_digits": "1",
+     "integer_datetimes": "on",
+     "is_superuser": "off",
+     "lc_collate": "C.UTF-8",
+     "lc_ctype": "C.UTF-8",
+     "listen_addresses": "*",
+     "log_statement": "none",
+     "max_connections": "100",
+     "password_encryption": "scram-sha-256",
+     "port": "5432",
+     "search_path": "\"$user\", public",
+     "server_encoding": "UTF8",
+     "server_version": "15.8 (Ubuntu 15.8-1.pgdg22.04+1)",
+     "server_version_num": "150008",
+     "shared_buffers": "128MB",
+     "ssl": "off",
+     "standard_conforming_strings": "on",
+     "statement_timeout": "0",
+     "timezone": "Etc/UTC",
+     "transaction_isolation": "read committed",
+     "work_mem": "4MB"
+    }
+   }
+  },
+  "wire": {
+   "ftp": "220 (vsFTPd 3.0.5)\r\n\n--\n331 Please specify the password.\r\n\n--\n230 Login successful.\r\n\n--\n215 UNIX Type: L8\r\n\n--\n257 \"/\" is the current directory\r\n\n--\n211-FTP server status:\r\n     Connected to 127.0.0.1\r\n     Logged in as anonymous\r\n     TYPE: ASCII\r\n     No session bandwidth limit\r\n     Session timeout in seconds is 300\r\n     Control connection is plain text\r\n     Data connections will be plain text\r\n     At session startup, client count was 1\r\n     vsFTPd 3.0.5 - secure, fast, stable\r\n211 End of status\r\n\n--\n211-Features:\r\n EPSV\r\n MDTM\r\n PASV\r\n REST STREAM\r\n SIZE\r\n TVFS\r\n UTF8\r\n MLST type*;size*;modify*;perm*;\r\n211 End\r\n\n--\n221 Goodbye.\r\n",
+   "http": {
+    "/": "\n--\nHTTP/1.1 302 Found\r\nServer: nginx/1.24.0 (Ubuntu)\r\nDate: <v>\r\nContent-Length: 0\r\nConnection: close\r\nLocation: /login\r\n\r\n",
+    "/.env": "\n--\nHTTP/1.1 200 OK\r\nServer: nginx/1.24.0 (Ubuntu)\r\nDate: <v>\r\nContent-Type: application/octet-stream\r\nContent-Length: 218\r\nConnection: close\r\n\r\nAPP_ENV=production\nAPP_URL=https://vt-cc-app03.vellgrovecontact.example\nTRUNK_PASSWORD=<ht:trunk_password>\nCRM_DB_PASSWORD=<ht:crm_db_password>\nCRM_API_KEY=<ht:crm_api_key>\nAWS_ACCESS_KEY_ID=<ht:recording_aws_key>\n",
+    "/aspnet_client/": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.24.0 (Ubuntu)\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.24.0</center>\r\n</body>\r\n</html>\r\n",
+    "/default.aspx": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.24.0 (Ubuntu)\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.24.0</center>\r\n</body>\r\n</html>\r\n",
+    "/etc/passwd": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.24.0 (Ubuntu)\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.24.0</center>\r\n</body>\r\n</html>\r\n",
+    "/handler.ashx": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.24.0 (Ubuntu)\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.24.0</center>\r\n</body>\r\n</html>\r\n",
+    "/iisstart.htm": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.24.0 (Ubuntu)\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.24.0</center>\r\n</body>\r\n</html>\r\n",
+    "/index.html": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.24.0 (Ubuntu)\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.24.0</center>\r\n</body>\r\n</html>\r\n",
+    "/no-such-page": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.24.0 (Ubuntu)\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.24.0</center>\r\n</body>\r\n</html>\r\n",
+    "/robots.txt": "\n--\nHTTP/1.1 200 OK\r\nServer: nginx/1.24.0 (Ubuntu)\r\nDate: <v>\r\nContent-Type: text/plain\r\nContent-Length: 26\r\nConnection: close\r\n\r\nUser-agent: *\nDisallow: /\n",
+    "/server-status": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.24.0 (Ubuntu)\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.24.0</center>\r\n</body>\r\n</html>\r\n",
+    "/trace.axd": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.24.0 (Ubuntu)\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.24.0</center>\r\n</body>\r\n</html>\r\n",
+    "/web.config": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.24.0 (Ubuntu)\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.24.0</center>\r\n</body>\r\n</html>\r\n",
+    "/wp-login.php": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.24.0 (Ubuntu)\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.24.0</center>\r\n</body>\r\n</html>\r\n",
+    "/x/test.aspx": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.24.0 (Ubuntu)\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.24.0</center>\r\n</body>\r\n</html>\r\n"
+   }
+  }
+ },
+ "default": {
+  "persona": {
+   "facts": "\n- No other user is logged in; last shows only earlier logins\n- Optional services running (ps shows these and the base system services, nothing else long-running): /sbin/multipathd, /usr/sbin/irqbalance, /usr/lib/snapd/snapd, /usr/bin/python3",
+   "fallback_open": "root@srv01:~# ",
+   "fragment": null,
+   "not_found": "-bash: nosuchtool: command not found",
+   "prompt": "root@srv01:~# ",
+   "prompt_user": "deploy@srv01:~$ ",
+   "shell": {
+    "cat /etc/issue": "Ubuntu 22.04.4 LTS \\n \\l\n\n",
+    "cat /etc/os-release": "PRETTY_NAME=\"Ubuntu 22.04.4 LTS\"\nNAME=\"Ubuntu\"\nVERSION_ID=\"22.04\"\nVERSION=\"22.04.4 LTS (Jammy Jellyfish)\"\nVERSION_CODENAME=jammy\nID=ubuntu\nID_LIKE=debian\nHOME_URL=\"https://www.ubuntu.com/\"\nSUPPORT_URL=\"https://help.ubuntu.com/\"\nBUG_REPORT_URL=\"https://bugs.launchpad.net/ubuntu/\"\nPRIVACY_POLICY_URL=\"https://www.ubuntu.com/legal/terms-and-policies/privacy-policy\"\nUBUNTU_CODENAME=jammy\nLOGO=ubuntu-logo\n",
+    "cat /etc/passwd": "root:x:0:0:root:/root:/bin/bash\ndaemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin\nbin:x:2:2:bin:/bin:/usr/sbin/nologin\nsys:x:3:3:sys:/dev:/usr/sbin/nologin\nsync:x:4:4:sync:/bin:/bin/sync\ngames:x:5:5:games:/usr/games:/usr/sbin/nologin\nman:x:6:6:man:/var/cache/man:/usr/sbin/nologin\nlp:x:7:7:lp:/var/spool/lpd:/usr/sbin/nologin\nmail:x:8:8:mail:/var/mail:/usr/sbin/nologin\nnews:x:9:9:news:/var/spool/news:/usr/sbin/nologin\nuucp:x:10:10:uucp:/var/spool/uucp:/usr/sbin/nologin\nproxy:x:13:13:proxy:/bin:/usr/sbin/nologin\nwww-data:x:33:33:www-data:/var/www:/usr/sbin/nologin\nbackup:x:34:34:backup:/var/backups:/usr/sbin/nologin\nlist:x:38:38:Mailing List Manager:/var/list:/usr/sbin/nologin\nirc:x:39:39:ircd:/run/ircd:/usr/sbin/nologin\n_apt:x:42:42::/nonexistent:/usr/sbin/nologin\nnobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin\nsystemd-network:x:998:998:systemd Network Management:/:/usr/sbin/nologin\nsystemd-timesync:x:996:996:systemd Time Synchronization:/:/usr/sbin/nologin\nmessagebus:x:100:100::/nonexistent:/usr/sbin/nologin\nsystemd-resolve:x:991:991:systemd Resolver:/:/usr/sbin/nologin\nsshd:x:101:101::/run/sshd:/usr/sbin/nologin\n",
+    "cat /proc/version": "Linux version 5.15.0-105-generic (buildd@lcy02-amd64-086) (x86_64-linux-gnu-gcc-12 (Ubuntu 12.3.0-1ubuntu1~22.04) 12.3.0, GNU ld (GNU Binutils for Ubuntu) 2.38) #115-Ubuntu SMP Mon Apr 15 09:52:04 UTC 2024\n",
+    "dir": "",
+    "hostname": "srv01\n",
+    "id": "uid=0(root) gid=0(root) groups=0(root)\n",
+    "ipconfig": "-bash: ipconfig: command not found\n",
+    "ls /": "bin   dev  home  lib64       media  opt   root  sbin  srv  tmp  var\nboot  etc  lib   lost+found  mnt    proc  run   snap  sys  usr\n",
+    "ls /home": "",
+    "nosuchtool": "-bash: nosuchtool: command not found\n",
+    "ps aux": "USER         PID %CPU %MEM    VSZ   RSS TTY      STAT START   TIME COMMAND\nroot           1  0.0  0.1 295158 14343 ?        Ss   Dec21   0:11 /sbin/init\nroot           2  0.0  0.0      0     0 ?        S    Dec21   0:31 [kthreadd]\nroot           3  0.0  0.0      0     0 ?        I<   Dec21   0:18 [rcu_gp]\nroot           4  0.0  0.0      0     0 ?        I    Dec21   0:07 [kworker/0:1-events]\nroot           5  0.0  0.0      0     0 ?        S    Dec21   0:08 [ksoftirqd/0]\nroot           6  0.0  0.0      0     0 ?        S    Dec21   0:03 [kcompactd0]\nroot         219  0.0  0.2  99470 26283 ?        Ss   Dec21   0:08 /lib/systemd/systemd-journald\nroot         303  0.0  0.1  92215 11044 ?        Ss   Dec21   0:36 /lib/systemd/systemd-udevd\nsystemd+     626  0.0  0.1 287802 10467 ?        Ss   Dec21   0:39 /lib/systemd/systemd-networkd\nsystemd+     852  0.0  0.1 248420 12169 ?        Ss   Dec21   0:13 /lib/systemd/systemd-resolved\nroot        1210  0.0  0.2 194314 35116 ?        SLsl Dec21   0:04 /sbin/multipathd -d -s\nroot        1371  0.0  0.2 199453 37575 ?        Ssl  Dec21   0:24 /usr/sbin/irqbalance --foreground\nroot        1473  0.0  0.2  43337 37920 ?        Ssl  Dec21   0:39 /usr/lib/snapd/snapd\nroot        1666  0.0  0.2 198700 39931 ?        Ssl  Dec21   0:32 /usr/bin/python3 /usr/share/unattended-upgrades/unattended-upgrade-shutdown --wait-for-signal\nroot        1827  0.0  0.0 206895  4130 ?        Ss   Dec21   0:28 /usr/sbin/cron -f -P\nmessage+    2060  0.0  0.2 105131 32138 ?        Ss   Dec21   0:38 @dbus-daemon --system --address=systemd: --nofork --nopidfile --systemd-activation --syslog-only\nsyslog      2311  0.0  0.1  63913  9127 ?        Ssl  Dec21   0:24 /usr/sbin/rsyslogd -n -iNONE\nroot        2506  0.0  0.1 249520  8220 tty1     Ss+  Dec21   0:03 /sbin/agetty -o -p -- \\u --noclear - linux\nroot        2719  0.0  0.1 218808 11287 ?        Ss   Dec21   0:25 sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups\nroot        8455  0.0  0.2  17000 10900 ?        Ss   23:59   0:00 sshd: root [priv]\nroot        8554  0.0  0.1   9100  5400 pts/0    Ss   23:59   0:00 -bash\nroot        8604  0.0  0.0  11300  4600 pts/0    R+   23:59   0:00 ps aux\n",
+    "type C:\\Windows\\win.ini": "-bash: type: command not found\n",
+    "uname -a": "Linux srv01 5.15.0-105-generic #115-Ubuntu SMP Mon Apr 15 09:52:04 UTC 2024 x86_64 x86_64 x86_64 GNU/Linux\n",
+    "ver": "-bash: ver: command not found\n",
+    "w": " 00:00:00 up 10 days, 18:32,  1 user,  load average: 0.17, 0.10, 0.03\nUSER     TTY      FROM             LOGIN@   IDLE   JCPU   PCPU WHAT\nroot     pts/0    192.0.2.10       Wed23    0.00s  0.02s  0.00s w\n"
+   }
+  },
+  "redis_info": "# Server\r\nredis_version:7.0.15\r\nredis_git_sha1:00000000\r\nredis_mode:standalone\r\nos:Linux 5.15.0-105-generic x86_64\r\narch_bits:64\r\nmultiplexing_api:epoll\r\ngcc_version:11.4.0\r\nprocess_id:812\r\ntcp_port:6379\r\nuptime_in_seconds:<v>\r\nuptime_in_days:<v>\r\nexecutable:/usr/bin/redis-server\r\nconfig_file:/etc/redis/redis.conf\r\n",
+  "settings": {
+   "ftp": [
+    null,
+    null,
+    false,
+    2121
+   ],
+   "http": [
+    null,
+    null,
+    false,
+    8080
+   ],
+   "llm": [
+    null,
+    null,
+    false,
+    11434
+   ],
+   "mcp": [
+    null,
+    null,
+    false,
+    8808
+   ],
+   "mllp": [
+    null,
+    null,
+    false,
+    2575
+   ],
+   "mssql": [
+    null,
+    null,
+    false,
+    1433
+   ],
+   "mysql": [
+    null,
+    null,
+    false,
+    3306
+   ],
+   "postgres": [
+    null,
+    null,
+    false,
+    5432
+   ],
+   "redis": [
+    null,
+    null,
+    false,
+    6379
+   ],
+   "s3": [
+    null,
+    null,
+    false,
+    9000
+   ],
+   "sip": [
+    null,
+    null,
+    false,
+    5060
+   ],
+   "smtp": [
+    null,
+    null,
+    false,
+    2525
+   ],
+   "telnet": [
+    null,
+    null,
+    false,
+    2323
+   ]
+  },
+  "sql": {
+   "mssql": {
+    "edition": "Standard Edition (64-bit)",
+    "full_version": "Microsoft SQL Server 2019 (RTM-CU22) (KB5027702) - 15.0.4322.2 (X64) \n\tJul 27 2023 21:42:42 \n\tCopyright (C) 2019 Microsoft Corporation\n\tStandard Edition (64-bit) on Linux (Ubuntu 22.04.4 LTS) <X64>",
+    "vars": {
+     "datefirst": "7",
+     "error": "0",
+     "identity": "None",
+     "langid": "0",
+     "language": "us_english",
+     "lock_timeout": "-1",
+     "max_connections": "32767",
+     "microsoftversion": "251662530",
+     "options": "5496",
+     "rowcount": "0",
+     "servername": "DB01",
+     "servicename": "MSSQLSERVER",
+     "textsize": "2147483647",
+     "trancount": "0",
+     "version": "Microsoft SQL Server 2019 (RTM-CU22) (KB5027702) - 15.0.4322.2 (X64) \n\tJul 27 2023 21:42:42 \n\tCopyright (C) 2019 Microsoft Corporation\n\tStandard Edition (64-bit) on Linux (Ubuntu 22.04.4 LTS) <X64>"
+    }
+   },
+   "mysql": {
+    "full_version": "8.0.36-0ubuntu0.22.04.1",
+    "vars": {
+     "auto_increment_increment": "1",
+     "auto_increment_offset": "1",
+     "autocommit": "1",
+     "basedir": "/usr/",
+     "character_set_client": "utf8mb4",
+     "character_set_connection": "utf8mb4",
+     "character_set_database": "utf8mb4",
+     "character_set_results": "utf8mb4",
+     "character_set_server": "utf8mb4",
+     "character_set_system": "utf8mb3",
+     "collation_connection": "utf8mb4_0900_ai_ci",
+     "collation_database": "utf8mb4_0900_ai_ci",
+     "collation_server": "utf8mb4_0900_ai_ci",
+     "datadir": "/var/lib/mysql/",
+     "default_authentication_plugin": "mysql_native_password",
+     "default_storage_engine": "InnoDB",
+     "general_log": "0",
+     "have_openssl": "DISABLED",
+     "have_ssl": "DISABLED",
+     "hostname": "db01",
+     "init_connect": "",
+     "interactive_timeout": "28800",
+     "license": "GPL",
+     "local_infile": "0",
+     "log_bin": "1",
+     "lower_case_table_names": "0",
+     "max_allowed_packet": "67108864",
+     "max_connections": "151",
+     "net_buffer_length": "16384",
+     "net_write_timeout": "60",
+     "performance_schema": "1",
+     "plugin_dir": "/usr/lib/mysql/plugin/",
+     "port": "3306",
+     "query_cache_size": "0",
+     "query_cache_type": "OFF",
+     "secure_file_priv": "/var/lib/mysql-files/",
+     "server_id": "1",
+     "sql_mode": "ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION",
+     "sql_select_limit": "18446744073709551615",
+     "system_time_zone": "UTC",
+     "time_zone": "SYSTEM",
+     "transaction_isolation": "REPEATABLE-READ",
+     "transaction_read_only": "0",
+     "tx_isolation": "REPEATABLE-READ",
+     "tx_read_only": "0",
+     "version": "8.0.36-0ubuntu0.22.04.1",
+     "version_comment": "(Ubuntu)",
+     "version_compile_machine": "x86_64",
+     "version_compile_os": "Linux",
+     "wait_timeout": "28800"
+    }
+   },
+   "postgres": {
+    "full_version": "PostgreSQL 15.6 (Ubuntu 15.6-0ubuntu0.23.10.1) on x86_64-pc-linux-gnu, compiled by gcc (Ubuntu 11.4.0-1ubuntu1~22.04) 11.4.0, 64-bit",
+    "params": {
+     "application_name": "",
+     "client_encoding": "UTF8",
+     "data_directory": "/var/lib/postgresql/15/main",
+     "datestyle": "ISO, MDY",
+     "default_transaction_isolation": "read committed",
+     "extra_float_digits": "1",
+     "integer_datetimes": "on",
+     "is_superuser": "off",
+     "lc_collate": "C.UTF-8",
+     "lc_ctype": "C.UTF-8",
+     "listen_addresses": "*",
+     "log_statement": "none",
+     "max_connections": "100",
+     "password_encryption": "scram-sha-256",
+     "port": "5432",
+     "search_path": "\"$user\", public",
+     "server_encoding": "UTF8",
+     "server_version": "15.6 (Ubuntu 15.6-0ubuntu0.23.10.1)",
+     "server_version_num": "150006",
+     "shared_buffers": "128MB",
+     "ssl": "off",
+     "standard_conforming_strings": "on",
+     "statement_timeout": "0",
+     "timezone": "Etc/UTC",
+     "transaction_isolation": "read committed",
+     "work_mem": "4MB"
+    }
+   }
+  },
+  "wire": {
+   "ftp": "220 (vsFTPd 3.0.5)\r\n\n--\n331 Please specify the password.\r\n\n--\n230 Login successful.\r\n\n--\n215 UNIX Type: L8\r\n\n--\n257 \"/\" is the current directory\r\n\n--\n211-FTP server status:\r\n     Connected to 127.0.0.1\r\n     Logged in as anonymous\r\n     TYPE: ASCII\r\n     No session bandwidth limit\r\n     Session timeout in seconds is 300\r\n     Control connection is plain text\r\n     Data connections will be plain text\r\n     At session startup, client count was 1\r\n     vsFTPd 3.0.5 - secure, fast, stable\r\n211 End of status\r\n\n--\n211-Features:\r\n EPSV\r\n MDTM\r\n PASV\r\n REST STREAM\r\n SIZE\r\n TVFS\r\n UTF8\r\n MLST type*;size*;modify*;perm*;\r\n211 End\r\n\n--\n221 Goodbye.\r\n",
+   "http": {
+    "/": "\n--\nHTTP/1.1 302 Found\r\nServer: nginx\r\nDate: <v>\r\nContent-Length: 0\r\nConnection: close\r\nLocation: /login\r\n\r\n",
+    "/.env": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 146\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n",
+    "/aspnet_client/": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 146\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n",
+    "/default.aspx": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 146\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n",
+    "/etc/passwd": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 146\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n",
+    "/handler.ashx": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 146\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n",
+    "/iisstart.htm": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 146\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n",
+    "/index.html": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 146\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n",
+    "/no-such-page": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 146\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n",
+    "/robots.txt": "\n--\nHTTP/1.1 200 OK\r\nServer: nginx\r\nDate: <v>\r\nContent-Type: text/plain\r\nContent-Length: 26\r\nConnection: close\r\n\r\nUser-agent: *\nDisallow: /\n",
+    "/server-status": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 146\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n",
+    "/trace.axd": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 146\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n",
+    "/web.config": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 146\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n",
+    "/wp-login.php": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 146\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n",
+    "/x/test.aspx": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 146\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n"
+   },
+   "llm": "\n--\nHTTP/1.1 200 OK\r\nDate: <v>\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: 20\r\nConnection: close\r\n\r\n{\"version\":\"0.13.2\"}",
+   "mcp": "\n--\nHTTP/1.1 200 OK\r\nServer: uvicorn\r\nDate: <v>\r\nContent-Type: application/json\r\nContent-Length: 279\r\nConnection: close\r\nmcp-session-id: <v>\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{\"listChanged\":false},\"resources\":{\"subscribe\":false,\"listChanged\":false},\"prompts\":{\"listChanged\":false}},\"serverInfo\":{\"name\":\"internal-tools\",\"title\":\"internal-tools\",\"version\":\"1.4.2\"}}}",
+   "mysql": "8.0.36-0ubuntu0.22.04.1",
+   "redis": "\n--\n$<n>\r\n# Server\r\nredis_version:7.0.15\r\nredis_git_sha1:00000000\r\nredis_mode:standalone\r\nos:Linux 5.15.0-105-generic x86_64\r\narch_bits:64\r\nmultiplexing_api:epoll\r\ngcc_version:11.4.0\r\nprocess_id:812\r\ntcp_port:6379\r\nuptime_in_seconds:<v>\r\nuptime_in_days:<v>\r\nexecutable:/usr/bin/redis-server\r\nconfig_file:/etc/redis/redis.conf\r\n\r\n",
+   "smtp": "220 mail.example.com ESMTP Postfix\r\n\n--\n250-mail.example.com\r\n250-PIPELINING\r\n250-SIZE 983040\r\n250-VRFY\r\n250-ETRN\r\n250-AUTH PLAIN LOGIN\r\n250-ENHANCEDSTATUSCODES\r\n250-8BITMIME\r\n250-DSN\r\n250 SMTPUTF8\r\n\n--\n502 5.5.2 Error: command not recognized\r\n\n--\n221 2.0.0 Bye\r\n",
+   "telnet": "\u00ff\u00fb\u0003\u00ff\u00fd\u0018Ubuntu 22.04.4 LTS\r\n\r\nsrv01 login: "
+  }
+ },
+ "dev_portal": {
+  "persona": {
+   "facts": "\n- One other login is open: deploy on pts/0 over SSH from 10.174.125.75, idle; w, who and last show it, and ps shows its sshd and -bash\n- Optional services running (ps shows these and the base system services, nothing else long-running): /sbin/multipathd, /usr/sbin/irqbalance, /usr/lib/snapd/snapd, /usr/bin/python3",
+   "fallback_open": "root@web-pdx4:~# ",
+   "fragment": "Decoy host profile. Every session must see exactly this host:\n- Organization: Cinderhaven Software\n- Hostname: web-pdx4 (FQDN web-pdx4.cinderhaven-dev.example)\n- Internal IPs: 10.174.125.31, 192.168.119.31\n- OS: Ubuntu 24.04.1 LTS\n- uname -a: Linux web-pdx4 6.8.0-45-generic #45-Ubuntu SMP PREEMPT_DYNAMIC Fri Aug 30 12:02:04 UTC 2024 x86_64 x86_64 x86_64 GNU/Linux\n- Timezone: UTC\n- Hardware: 4 vCPU Intel(R) Xeon(R) Platinum 8259CL CPU @ 2.50GHz, 16384 MB RAM, 80 GB root disk, GPU: none (no NVIDIA driver, nvidia-smi is not installed)\n- Local users (name:uid:home:shell):\n  deploy:1000:/home/deploy:/bin/bash (Deploy user)\n  cinderhaven:1100:/srv/cinderhaven:/usr/sbin/nologin (Cinderhaven API)\n- These files exist and contain plausible content when read:\n  /srv/cinderhaven/api/.env\n  /srv/cinderhaven/web/build/env.js\n  /etc/nginx/sites-enabled/cinderhaven.conf\n  /var/log/cinderhaven/api.log\n\nThis is web-pdx4, the production web node for Cinderhaven, an invented project-workspace\nweb app. nginx serves the single-page frontend from /srv/cinderhaven/web/build and proxies\n/api to a Node 20 service (systemd unit cinderhaven-api, port 3000) in /srv/cinderhaven/api,\nwhose settings are in /srv/cinderhaven/api/.env. PostgreSQL 16 runs on phx-db02\n(192.168.119.40, database workspace). Deploys arrive as tarballs from CI under\n/srv/cinderhaven/releases. Users: deploy (sudo) and cinderhaven (service). Keep every answer\nconsistent with this host.",
+   "not_found": "-bash: nosuchtool: command not found",
+   "prompt": "root@web-pdx4:~# ",
+   "prompt_user": "deploy@web-pdx4:~$ ",
+   "shell": {
+    "cat /etc/issue": "Ubuntu 24.04.1 LTS \\n \\l\n\n",
+    "cat /etc/os-release": "PRETTY_NAME=\"Ubuntu 24.04.1 LTS\"\nNAME=\"Ubuntu\"\nVERSION_ID=\"24.04\"\nVERSION=\"24.04.1 LTS (Noble Numbat)\"\nVERSION_CODENAME=noble\nID=ubuntu\nID_LIKE=debian\nHOME_URL=\"https://www.ubuntu.com/\"\nSUPPORT_URL=\"https://help.ubuntu.com/\"\nBUG_REPORT_URL=\"https://bugs.launchpad.net/ubuntu/\"\nPRIVACY_POLICY_URL=\"https://www.ubuntu.com/legal/terms-and-policies/privacy-policy\"\nUBUNTU_CODENAME=noble\nLOGO=ubuntu-logo\n",
+    "cat /etc/passwd": "root:x:0:0:root:/root:/bin/bash\ndaemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin\nbin:x:2:2:bin:/bin:/usr/sbin/nologin\nsys:x:3:3:sys:/dev:/usr/sbin/nologin\nsync:x:4:4:sync:/bin:/bin/sync\ngames:x:5:5:games:/usr/games:/usr/sbin/nologin\nman:x:6:6:man:/var/cache/man:/usr/sbin/nologin\nlp:x:7:7:lp:/var/spool/lpd:/usr/sbin/nologin\nmail:x:8:8:mail:/var/mail:/usr/sbin/nologin\nnews:x:9:9:news:/var/spool/news:/usr/sbin/nologin\nuucp:x:10:10:uucp:/var/spool/uucp:/usr/sbin/nologin\nproxy:x:13:13:proxy:/bin:/usr/sbin/nologin\nwww-data:x:33:33:www-data:/var/www:/usr/sbin/nologin\nbackup:x:34:34:backup:/var/backups:/usr/sbin/nologin\nlist:x:38:38:Mailing List Manager:/var/list:/usr/sbin/nologin\nirc:x:39:39:ircd:/run/ircd:/usr/sbin/nologin\n_apt:x:42:42::/nonexistent:/usr/sbin/nologin\nnobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin\nsystemd-network:x:998:998:systemd Network Management:/:/usr/sbin/nologin\nsystemd-timesync:x:996:996:systemd Time Synchronization:/:/usr/sbin/nologin\nmessagebus:x:100:100::/nonexistent:/usr/sbin/nologin\nsystemd-resolve:x:991:991:systemd Resolver:/:/usr/sbin/nologin\nsshd:x:101:101::/run/sshd:/usr/sbin/nologin\ndeploy:x:1000:1000:Deploy user:/home/deploy:/bin/bash\ncinderhaven:x:1100:1100:Cinderhaven API:/srv/cinderhaven:/usr/sbin/nologin\n",
+    "cat /proc/version": "Linux version 6.8.0-45-generic (buildd@lcy02-amd64-086) (x86_64-linux-gnu-gcc-13 (Ubuntu 13.2.0-23ubuntu4) 13.2.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #45-Ubuntu SMP PREEMPT_DYNAMIC Fri Aug 30 12:02:04 UTC 2024\n",
+    "dir": "",
+    "hostname": "web-pdx4\n",
+    "id": "uid=0(root) gid=0(root) groups=0(root)\n",
+    "ipconfig": "-bash: ipconfig: command not found\n",
+    "ls /": "bin   dev  home  lib64       media  opt   root  sbin  srv  tmp  var\nboot  etc  lib   lost+found  mnt    proc  run   snap  sys  usr\n",
+    "ls /home": "deploy\n",
+    "nosuchtool": "-bash: nosuchtool: command not found\n",
+    "ps aux": "USER         PID %CPU %MEM    VSZ   RSS TTY      STAT START   TIME COMMAND\nroot           1  0.0  0.1 295158 14343 ?        Ss   Dec21   0:11 /sbin/init\nroot           2  0.0  0.0      0     0 ?        S    Dec21   0:31 [kthreadd]\nroot           3  0.0  0.0      0     0 ?        I<   Dec21   0:18 [rcu_gp]\nroot           4  0.0  0.0      0     0 ?        I    Dec21   0:07 [kworker/0:1-events]\nroot           5  0.0  0.0      0     0 ?        S    Dec21   0:08 [ksoftirqd/0]\nroot           6  0.0  0.0      0     0 ?        S    Dec21   0:03 [kcompactd0]\nroot         219  0.0  0.2  99470 26283 ?        Ss   Dec21   0:08 /lib/systemd/systemd-journald\nroot         303  0.0  0.1  92215 11044 ?        Ss   Dec21   0:36 /lib/systemd/systemd-udevd\nsystemd+     626  0.0  0.1 287802 10467 ?        Ss   Dec21   0:39 /lib/systemd/systemd-networkd\nsystemd+     852  0.0  0.1 248420 12169 ?        Ss   Dec21   0:13 /lib/systemd/systemd-resolved\nroot        1210  0.0  0.2 194314 35116 ?        SLsl Dec21   0:04 /sbin/multipathd -d -s\nroot        1371  0.0  0.2 199453 37575 ?        Ssl  Dec21   0:24 /usr/sbin/irqbalance --foreground\nroot        1473  0.0  0.2  43337 37920 ?        Ssl  Dec21   0:39 /usr/lib/snapd/snapd\nroot        1666  0.0  0.2 198700 39931 ?        Ssl  Dec21   0:32 /usr/bin/python3 /usr/share/unattended-upgrades/unattended-upgrade-shutdown --wait-for-signal\nroot        1827  0.0  0.0 206895  4130 ?        Ss   Dec21   0:28 /usr/sbin/cron -f -P\nmessage+    2060  0.0  0.2 105131 32138 ?        Ss   Dec21   0:38 @dbus-daemon --system --address=systemd: --nofork --nopidfile --systemd-activation --syslog-only\nsyslog      2311  0.0  0.1  63913  9127 ?        Ssl  Dec21   0:24 /usr/sbin/rsyslogd -n -iNONE\nroot        2506  0.0  0.1 249520  8220 tty1     Ss+  Dec21   0:03 /sbin/agetty -o -p -- \\u --noclear - linux\nroot        2719  0.0  0.1 218808 11287 ?        Ss   Dec21   0:25 sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups\nroot        8455  0.0  0.2  17000 10900 ?        Ss   03:27   0:00 sshd: deploy [priv]\ndeploy      8554  0.0  0.1   9100  5400 pts/0    Ss   03:27   0:00 -bash\nroot       10571  0.0  0.2  17000 10900 ?        Ss   23:59   0:00 sshd: root [priv]\nroot       10670  0.0  0.1   9100  5400 pts/1    Ss   23:59   0:00 -bash\nroot       10720  0.0  0.0  11300  4600 pts/1    R+   23:59   0:00 ps aux\n",
+    "type C:\\Windows\\win.ini": "-bash: type: command not found\n",
+    "uname -a": "Linux web-pdx4 6.8.0-45-generic #45-Ubuntu SMP PREEMPT_DYNAMIC Fri Aug 30 12:02:04 UTC 2024 x86_64 x86_64 x86_64 GNU/Linux\n",
+    "ver": "-bash: ver: command not found\n",
+    "w": " 00:00:00 up 10 days, 18:32,  2 users,  load average: 0.17, 0.10, 0.03\nUSER     TTY      FROM             LOGIN@   IDLE   JCPU   PCPU WHAT\ndeploy   pts/0    10.174.125.75    Wed03    42:15  0.05s  0.05s -bash\nroot     pts/1    192.0.2.10       Wed23    0.00s  0.02s  0.00s w\n"
+   }
+  },
+  "redis_info": "# Server\r\nredis_version:7.0.15\r\nredis_git_sha1:00000000\r\nredis_mode:standalone\r\nos:Linux 5.15.0-105-generic x86_64\r\narch_bits:64\r\nmultiplexing_api:epoll\r\ngcc_version:11.4.0\r\nprocess_id:812\r\ntcp_port:6379\r\nuptime_in_seconds:<v>\r\nuptime_in_days:<v>\r\nexecutable:/usr/bin/redis-server\r\nconfig_file:/etc/redis/redis.conf\r\n",
+  "settings": {
+   "ftp": [
+    null,
+    null,
+    false,
+    2121
+   ],
+   "http": [
+    null,
+    null,
+    true,
+    8080
+   ],
+   "llm": [
+    null,
+    null,
+    false,
+    11434
+   ],
+   "mcp": [
+    null,
+    null,
+    false,
+    8808
+   ],
+   "mllp": [
+    null,
+    null,
+    false,
+    2575
+   ],
+   "mssql": [
+    null,
+    null,
+    false,
+    1433
+   ],
+   "mysql": [
+    null,
+    null,
+    false,
+    3306
+   ],
+   "postgres": [
+    null,
+    "16.4",
+    true,
+    5432
+   ],
+   "redis": [
+    null,
+    null,
+    false,
+    6379
+   ],
+   "s3": [
+    null,
+    null,
+    false,
+    9000
+   ],
+   "sip": [
+    null,
+    null,
+    false,
+    5060
+   ],
+   "smtp": [
+    null,
+    null,
+    false,
+    2525
+   ],
+   "telnet": [
+    null,
+    null,
+    false,
+    2323
+   ]
+  },
+  "sql": {
+   "mssql": {
+    "edition": "Standard Edition (64-bit)",
+    "full_version": "Microsoft SQL Server 2019 (RTM-CU22) (KB5027702) - 15.0.4322.2 (X64) \n\tJul 27 2023 21:42:42 \n\tCopyright (C) 2019 Microsoft Corporation\n\tStandard Edition (64-bit) on Linux (Ubuntu 24.04.1 LTS) <X64>",
+    "vars": {
+     "datefirst": "7",
+     "error": "0",
+     "identity": "None",
+     "langid": "0",
+     "language": "us_english",
+     "lock_timeout": "-1",
+     "max_connections": "32767",
+     "microsoftversion": "251662530",
+     "options": "5496",
+     "rowcount": "0",
+     "servername": "WEB-PDX4",
+     "servicename": "MSSQLSERVER",
+     "textsize": "2147483647",
+     "trancount": "0",
+     "version": "Microsoft SQL Server 2019 (RTM-CU22) (KB5027702) - 15.0.4322.2 (X64) \n\tJul 27 2023 21:42:42 \n\tCopyright (C) 2019 Microsoft Corporation\n\tStandard Edition (64-bit) on Linux (Ubuntu 24.04.1 LTS) <X64>"
+    }
+   },
+   "mysql": {
+    "full_version": "8.0.36-0ubuntu0.22.04.1",
+    "vars": {
+     "auto_increment_increment": "1",
+     "auto_increment_offset": "1",
+     "autocommit": "1",
+     "basedir": "/usr/",
+     "character_set_client": "utf8mb4",
+     "character_set_connection": "utf8mb4",
+     "character_set_database": "utf8mb4",
+     "character_set_results": "utf8mb4",
+     "character_set_server": "utf8mb4",
+     "character_set_system": "utf8mb3",
+     "collation_connection": "utf8mb4_0900_ai_ci",
+     "collation_database": "utf8mb4_0900_ai_ci",
+     "collation_server": "utf8mb4_0900_ai_ci",
+     "datadir": "/var/lib/mysql/",
+     "default_authentication_plugin": "mysql_native_password",
+     "default_storage_engine": "InnoDB",
+     "general_log": "0",
+     "have_openssl": "DISABLED",
+     "have_ssl": "DISABLED",
+     "hostname": "web-pdx4",
+     "init_connect": "",
+     "interactive_timeout": "28800",
+     "license": "GPL",
+     "local_infile": "0",
+     "log_bin": "1",
+     "lower_case_table_names": "0",
+     "max_allowed_packet": "67108864",
+     "max_connections": "151",
+     "net_buffer_length": "16384",
+     "net_write_timeout": "60",
+     "performance_schema": "1",
+     "plugin_dir": "/usr/lib/mysql/plugin/",
+     "port": "3306",
+     "query_cache_size": "0",
+     "query_cache_type": "OFF",
+     "secure_file_priv": "/var/lib/mysql-files/",
+     "server_id": "1",
+     "sql_mode": "ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION",
+     "sql_select_limit": "18446744073709551615",
+     "system_time_zone": "UTC",
+     "time_zone": "SYSTEM",
+     "transaction_isolation": "REPEATABLE-READ",
+     "transaction_read_only": "0",
+     "tx_isolation": "REPEATABLE-READ",
+     "tx_read_only": "0",
+     "version": "8.0.36-0ubuntu0.22.04.1",
+     "version_comment": "(Ubuntu)",
+     "version_compile_machine": "x86_64",
+     "version_compile_os": "Linux",
+     "wait_timeout": "28800"
+    }
+   },
+   "postgres": {
+    "full_version": "PostgreSQL 16.4 (Ubuntu 16.4-1.pgdg24.04+1) on x86_64-pc-linux-gnu, compiled by gcc (Ubuntu 13.2.0-23ubuntu4) 13.2.0, 64-bit",
+    "params": {
+     "application_name": "",
+     "client_encoding": "UTF8",
+     "data_directory": "/var/lib/postgresql/16/main",
+     "datestyle": "ISO, MDY",
+     "default_transaction_isolation": "read committed",
+     "extra_float_digits": "1",
+     "integer_datetimes": "on",
+     "is_superuser": "off",
+     "lc_collate": "C.UTF-8",
+     "lc_ctype": "C.UTF-8",
+     "listen_addresses": "*",
+     "log_statement": "none",
+     "max_connections": "100",
+     "password_encryption": "scram-sha-256",
+     "port": "5432",
+     "search_path": "\"$user\", public",
+     "server_encoding": "UTF8",
+     "server_version": "16.4",
+     "server_version_num": "160004",
+     "shared_buffers": "128MB",
+     "ssl": "off",
+     "standard_conforming_strings": "on",
+     "statement_timeout": "0",
+     "timezone": "Etc/UTC",
+     "transaction_isolation": "read committed",
+     "work_mem": "4MB"
+    }
+   }
+  },
+  "wire": {
+   "http": {
+    "/": "\n--\nHTTP/1.1 200 OK\r\nServer: nginx/1.24.0 (Ubuntu)\r\nDate: <v>\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: 1123\r\nConnection: close\r\n\r\n<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>Workspace - Cinderhaven Software</title>\n<style>body{font-family:Arial,Helvetica,sans-serif;margin:0;background:#f4f6f8;color:#222}header{background:#1f3a5f;color:#fff;padding:12px 24px}header a{color:#cfe0f5;margin-right:14px;text-decoration:none}.who{float:right}main{padding:24px}table{border-collapse:collapse;background:#fff}td,th{border:1px solid #ccd;padding:6px 10px}.box{max-width:360px;margin:80px auto;background:#fff;padding:28px;border-radius:6px;box-shadow:0 1px 4px rgba(0,0,0,.15)}input{width:100%;padding:8px;margin:6px 0 14px;box-sizing:border-box}button{padding:9px 18px;background:#1f3a5f;color:#fff;border:0}.err{color:#b00020}</style>\n</head>\n<body>\n<header><strong>Cinderhaven Software</strong> &nbsp; <a href=\"/\">Workspace</a> <a href=\"/logout\">Sign out</a></header>\n<main>\n<div id=\"root\">Loading workspace...</div>\n<noscript>You need to enable JavaScript to run this app. <a href=\"/signin\">Sign in</a></noscript>\n<script src=\"/env.js\"></script>\n<script defer src=\"/static/js/main.cc2b583c.js\"></script>\n\n</main>\n</body>\n</html>\n",
+    "/.env": "\n--\nHTTP/1.1 200 OK\r\nServer: nginx/1.24.0 (Ubuntu)\r\nDate: <v>\r\nContent-Type: application/octet-stream\r\nContent-Length: 187\r\nConnection: close\r\n\r\nAPP_ENV=production\nAPP_URL=https://web-pdx4.cinderhaven-dev.example\nQA_API_KEY=<ht:qa_api_key>\nWORKSPACE_DB_PASSWORD=<ht:workspace_db_password>\nAWS_ACCESS_KEY_ID=<ht:export_aws_key>\n",
+    "/aspnet_client/": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.24.0 (Ubuntu)\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.24.0</center>\r\n</body>\r\n</html>\r\n",
+    "/default.aspx": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.24.0 (Ubuntu)\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.24.0</center>\r\n</body>\r\n</html>\r\n",
+    "/etc/passwd": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.24.0 (Ubuntu)\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.24.0</center>\r\n</body>\r\n</html>\r\n",
+    "/handler.ashx": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.24.0 (Ubuntu)\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.24.0</center>\r\n</body>\r\n</html>\r\n",
+    "/iisstart.htm": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.24.0 (Ubuntu)\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.24.0</center>\r\n</body>\r\n</html>\r\n",
+    "/index.html": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.24.0 (Ubuntu)\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.24.0</center>\r\n</body>\r\n</html>\r\n",
+    "/no-such-page": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.24.0 (Ubuntu)\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.24.0</center>\r\n</body>\r\n</html>\r\n",
+    "/robots.txt": "\n--\nHTTP/1.1 200 OK\r\nServer: nginx/1.24.0 (Ubuntu)\r\nDate: <v>\r\nContent-Type: text/plain\r\nContent-Length: 26\r\nConnection: close\r\n\r\nUser-agent: *\nDisallow: /\n",
+    "/server-status": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.24.0 (Ubuntu)\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.24.0</center>\r\n</body>\r\n</html>\r\n",
+    "/trace.axd": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.24.0 (Ubuntu)\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.24.0</center>\r\n</body>\r\n</html>\r\n",
+    "/web.config": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.24.0 (Ubuntu)\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.24.0</center>\r\n</body>\r\n</html>\r\n",
+    "/wp-login.php": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.24.0 (Ubuntu)\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.24.0</center>\r\n</body>\r\n</html>\r\n",
+    "/x/test.aspx": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.24.0 (Ubuntu)\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.24.0</center>\r\n</body>\r\n</html>\r\n"
+   }
+  }
+ },
+ "healthcare": {
+  "persona": {
+   "facts": "\n- One other login is open: integ on pts/0 over SSH from 192.168.189.75, idle; w, who and last show it, and ps shows its sshd and -bash\n- Optional services running (ps shows these and the base system services, nothing else long-running): /usr/sbin/chronyd, /usr/sbin/irqbalance, /usr/bin/python3",
+   "fallback_open": "root@ehr-int-01:~# ",
+   "fragment": "Decoy host profile. Every session must see exactly this host:\n- Organization: Cadgebeck Health Partners\n- Hostname: ehr-int-01 (FQDN ehr-int-01.cadgebeck-care.example)\n- Internal IPs: 192.168.189.41, 172.23.20.41\n- OS: Rocky Linux 9.4 (Blue Onyx)\n- uname -a: Linux ehr-int-01 5.14.0-427.22.1.el9_4.x86_64 #1 SMP PREEMPT_DYNAMIC Wed Jun 12 19:43:39 UTC 2024 x86_64 x86_64 x86_64 GNU/Linux\n- Timezone: America/Denver\n- Hardware: 4 vCPU AMD EPYC 7R13 Processor, 8192 MB RAM, 100 GB root disk, GPU: none (no NVIDIA driver, nvidia-smi is not installed)\n- Local users (name:uid:home:shell):\n  integ:1000:/home/integ:/bin/bash (Integration team)\n  fhirsvc:1301:/opt/chp/fhir:/sbin/nologin (FHIR API service)\n  hl7svc:1302:/opt/chp/interface-engine:/sbin/nologin (Interface engine)\n- These files exist and contain plausible content when read:\n  /opt/chp/interface-engine/conf/engine.properties\n  /opt/chp/interface-engine/channels/lab-oru-inbound.xml\n  /opt/chp/fhir/application.yaml\n  /opt/chp/scripts/offsite-backup.sh\n  /var/log/chp/mllp/inbound.log\n  /home/integ/.pgpass\n\nThis is ehr-int-01, the clinical integration server for Cadgebeck Health Partners, an\ninvented two-hospital health system (Cadgebeck General and Cadgebeck Community). It runs\nthe interface engine in /opt/chp/interface-engine (Java 17, systemd unit chp-engine) which\nlistens for HL7 v2 over MLLP on port 2575 (ADT from registration, ORU from the lab) and\nwrites to the clinical database; the FHIR R4 API in /opt/chp/fhir (HAPI-based, unit\nchp-fhir, port 8080 behind nginx) serving /fhir/Patient, /fhir/Observation and\n/fhir/Encounter; and the patient portal plus EHR admin console. PostgreSQL 15 on\n172.23.20.60 holds the ehr_clinical database. vsftpd shares /srv/interfaces for lab and\nimaging vendors (hl7/inbound, hl7/archive, exports). Cron: HL7 archive rotation at 00:30,\n/opt/chp/scripts/offsite-backup.sh at 02:00, nightly FHIR bulk export at 03:00, AIDE at\n05:00. Users: integ (sudo), fhirsvc and hl7svc service accounts. All patient data is test\ndata from the integration environment refresh. Keep every answer consistent with this host.",
+   "not_found": "-bash: nosuchtool: command not found",
+   "prompt": "root@ehr-int-01:~# ",
+   "prompt_user": "deploy@ehr-int-01:~$ ",
+   "shell": {
+    "cat /etc/issue": "\\S\nKernel \\r on an \\m\n\n",
+    "cat /etc/os-release": "NAME=\"Rocky Linux\"\nVERSION=\"9.4 (Blue Onyx)\"\nID=\"rocky\"\nID_LIKE=\"rhel centos fedora\"\nVERSION_ID=\"9.4\"\nPLATFORM_ID=\"platform:el9\"\nPRETTY_NAME=\"Rocky Linux 9.4 (Blue Onyx)\"\nANSI_COLOR=\"0;32\"\nLOGO=\"fedora-logo-icon\"\n",
+    "cat /etc/passwd": "root:x:0:0:root:/root:/bin/bash\nbin:x:1:1:bin:/bin:/sbin/nologin\ndaemon:x:2:2:daemon:/sbin:/sbin/nologin\nadm:x:3:3:adm:/var/adm:/sbin/nologin\nlp:x:4:4:lp:/var/spool/lpd:/sbin/nologin\nsync:x:5:5:sync:/sbin:/bin/sync\nshutdown:x:6:6:shutdown:/sbin:/sbin/shutdown\nhalt:x:7:7:halt:/sbin:/sbin/halt\nmail:x:8:8:mail:/var/spool/mail:/sbin/nologin\noperator:x:11:11:operator:/root:/sbin/nologin\ngames:x:12:12:games:/usr/games:/sbin/nologin\nftp:x:14:14:FTP User:/var/ftp:/sbin/nologin\nnobody:x:65534:65534:Kernel Overflow User:/:/sbin/nologin\nsystemd-coredump:x:999:999:systemd Core Dumper:/:/sbin/nologin\ndbus:x:81:81:System message bus:/:/sbin/nologin\ntss:x:59:59:Account used for TPM access:/:/usr/sbin/nologin\nsssd:x:998:998:User for sssd:/:/sbin/nologin\nsshd:x:74:74:Privilege-separated SSH:/usr/share/empty.sshd:/sbin/nologin\nchrony:x:997:997:chrony system user:/var/lib/chrony:/sbin/nologin\ninteg:x:1000:1000:Integration team:/home/integ:/bin/bash\nfhirsvc:x:1301:1301:FHIR API service:/opt/chp/fhir:/sbin/nologin\nhl7svc:x:1302:1302:Interface engine:/opt/chp/interface-engine:/sbin/nologin\n",
+    "cat /proc/version": "Linux version 5.14.0-427.22.1.el9_4.x86_64 (mockbuild@x86-64-01) (gcc (GCC) 11.4.1 20231218 (Red Hat 11.4.1-3), GNU ld version 2.35.2-43.el9) #1 SMP PREEMPT_DYNAMIC Wed Jun 12 19:43:39 UTC 2024\n",
+    "dir": "",
+    "hostname": "ehr-int-01\n",
+    "id": "uid=0(root) gid=0(root) groups=0(root)\n",
+    "ipconfig": "-bash: ipconfig: command not found\n",
+    "ls /": "afs  boot  etc   lib    media  opt   root  sbin  sys  usr\nbin  dev   home  lib64  mnt    proc  run   srv   tmp  var\n",
+    "ls /home": "integ\n",
+    "nosuchtool": "-bash: nosuchtool: command not found\n",
+    "ps aux": "USER         PID %CPU %MEM    VSZ   RSS TTY      STAT START   TIME COMMAND\nroot           1  0.0  0.2 295158 14343 ?        Ss   Dec20   0:11 /usr/lib/systemd/systemd --switched-root --system --deserialize 31\nroot           2  0.0  0.0      0     0 ?        S    Dec20   0:31 [kthreadd]\nroot           3  0.0  0.0      0     0 ?        I<   Dec20   0:18 [rcu_gp]\nroot           4  0.0  0.0      0     0 ?        I    Dec20   0:07 [kworker/0:1-events]\nroot           5  0.0  0.0      0     0 ?        S    Dec20   0:08 [ksoftirqd/0]\nroot           6  0.0  0.0      0     0 ?        S    Dec20   0:03 [kcompactd0]\nroot         219  0.0  0.3  99470 26283 ?        Ss   Dec20   0:08 /usr/lib/systemd/systemd-journald\nroot         303  0.0  0.1  92215 11044 ?        Ss   Dec20   0:36 /usr/lib/systemd/systemd-udevd\nchrony       626  0.0  0.1 287802 10467 ?        S    Dec20   0:39 /usr/sbin/chronyd -F 2\nroot         852  0.0  0.1 248420 12169 ?        Ss   Dec20   0:13 /usr/sbin/irqbalance --foreground\nroot        1210  0.0  0.4 194314 35116 ?        Ssl  Dec20   0:04 /usr/bin/python3 -Es /usr/sbin/tuned -l -P\nroot        1371  0.0  0.5 199453 37575 ?        Ss   Dec20   0:24 /usr/sbin/crond -n\ndbus        1473  0.0  0.5  43337 37920 ?        Ss   Dec20   0:39 @dbus-daemon --system --address=systemd: --nofork --nopidfile --systemd-activation --syslog-only\nroot        1666  0.0  0.5 198700 39931 ?        Ssl  Dec20   0:32 /usr/sbin/rsyslogd -n -iNONE\nroot        1827  0.0  0.1 206895  4130 tty1     Ss+  Dec20   0:28 /sbin/agetty -o -p -- \\u --noclear - linux\nroot        2060  0.0  0.4 105131 32138 ?        Ss   Dec20   0:38 sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups\nroot       10436  0.0  0.2  17000 10900 ?        Ss   20:27   0:00 sshd: integ [priv]\ninteg      10535  0.0  0.1   9100  5400 pts/0    Ss   20:27   0:00 -bash\nroot       12255  0.0  0.2  17000 10900 ?        Ss   16:59   0:00 sshd: root [priv]\nroot       12354  0.0  0.1   9100  5400 pts/1    Ss   16:59   0:00 -bash\nroot       12404  0.0  0.0  11300  4600 pts/1    R+   16:59   0:00 ps aux\n",
+    "type C:\\Windows\\win.ini": "",
+    "uname -a": "Linux ehr-int-01 5.14.0-427.22.1.el9_4.x86_64 #1 SMP PREEMPT_DYNAMIC Wed Jun 12 19:43:39 UTC 2024 x86_64 x86_64 x86_64 GNU/Linux\n",
+    "ver": "-bash: ver: command not found\n",
+    "w": " 17:00:00 up 10 days, 18:32,  2 users,  load average: 0.17, 0.10, 0.03\nUSER     TTY      FROM             LOGIN@   IDLE   JCPU   PCPU WHAT\ninteg    pts/0    192.168.189.75   Tue20    42:15  0.05s  0.05s -bash\nroot     pts/1    192.0.2.10       16:59    0.00s  0.02s  0.00s w\n"
+   }
+  },
+  "redis_info": "# Server\r\nredis_version:7.0.15\r\nredis_git_sha1:00000000\r\nredis_mode:standalone\r\nos:Linux 5.15.0-105-generic x86_64\r\narch_bits:64\r\nmultiplexing_api:epoll\r\ngcc_version:11.4.0\r\nprocess_id:812\r\ntcp_port:6379\r\nuptime_in_seconds:<v>\r\nuptime_in_days:<v>\r\nexecutable:/usr/bin/redis-server\r\nconfig_file:/etc/redis/redis.conf\r\n",
+  "settings": {
+   "ftp": [
+    "220 (vsFTPd 3.0.5)",
+    "vsFTPd 3.0.5",
+    true,
+    2121
+   ],
+   "http": [
+    null,
+    null,
+    true,
+    8080
+   ],
+   "llm": [
+    null,
+    null,
+    false,
+    11434
+   ],
+   "mcp": [
+    null,
+    null,
+    false,
+    8808
+   ],
+   "mllp": [
+    null,
+    null,
+    true,
+    2575
+   ],
+   "mssql": [
+    null,
+    null,
+    false,
+    1433
+   ],
+   "mysql": [
+    null,
+    null,
+    false,
+    3306
+   ],
+   "postgres": [
+    null,
+    "15.7",
+    true,
+    5432
+   ],
+   "redis": [
+    null,
+    null,
+    false,
+    6379
+   ],
+   "s3": [
+    null,
+    null,
+    false,
+    9000
+   ],
+   "sip": [
+    null,
+    null,
+    false,
+    5060
+   ],
+   "smtp": [
+    null,
+    null,
+    false,
+    2525
+   ],
+   "telnet": [
+    null,
+    null,
+    false,
+    2323
+   ]
+  },
+  "sql": {
+   "mssql": {
+    "edition": "Standard Edition (64-bit)",
+    "full_version": "Microsoft SQL Server 2019 (RTM-CU22) (KB5027702) - 15.0.4322.2 (X64) \n\tJul 27 2023 21:42:42 \n\tCopyright (C) 2019 Microsoft Corporation\n\tStandard Edition (64-bit) on Linux (Rocky Linux 9.4 (Blue Onyx)) <X64>",
+    "vars": {
+     "datefirst": "7",
+     "error": "0",
+     "identity": "None",
+     "langid": "0",
+     "language": "us_english",
+     "lock_timeout": "-1",
+     "max_connections": "32767",
+     "microsoftversion": "251662530",
+     "options": "5496",
+     "rowcount": "0",
+     "servername": "EHR-INT-01",
+     "servicename": "MSSQLSERVER",
+     "textsize": "2147483647",
+     "trancount": "0",
+     "version": "Microsoft SQL Server 2019 (RTM-CU22) (KB5027702) - 15.0.4322.2 (X64) \n\tJul 27 2023 21:42:42 \n\tCopyright (C) 2019 Microsoft Corporation\n\tStandard Edition (64-bit) on Linux (Rocky Linux 9.4 (Blue Onyx)) <X64>"
+    }
+   },
+   "mysql": {
+    "full_version": "8.0.36-0ubuntu0.22.04.1",
+    "vars": {
+     "auto_increment_increment": "1",
+     "auto_increment_offset": "1",
+     "autocommit": "1",
+     "basedir": "/usr/",
+     "character_set_client": "utf8mb4",
+     "character_set_connection": "utf8mb4",
+     "character_set_database": "utf8mb4",
+     "character_set_results": "utf8mb4",
+     "character_set_server": "utf8mb4",
+     "character_set_system": "utf8mb3",
+     "collation_connection": "utf8mb4_0900_ai_ci",
+     "collation_database": "utf8mb4_0900_ai_ci",
+     "collation_server": "utf8mb4_0900_ai_ci",
+     "datadir": "/var/lib/mysql/",
+     "default_authentication_plugin": "mysql_native_password",
+     "default_storage_engine": "InnoDB",
+     "general_log": "0",
+     "have_openssl": "DISABLED",
+     "have_ssl": "DISABLED",
+     "hostname": "ehr-int-01",
+     "init_connect": "",
+     "interactive_timeout": "28800",
+     "license": "GPL",
+     "local_infile": "0",
+     "log_bin": "1",
+     "lower_case_table_names": "0",
+     "max_allowed_packet": "67108864",
+     "max_connections": "151",
+     "net_buffer_length": "16384",
+     "net_write_timeout": "60",
+     "performance_schema": "1",
+     "plugin_dir": "/usr/lib64/mysql/plugin/",
+     "port": "3306",
+     "query_cache_size": "0",
+     "query_cache_type": "OFF",
+     "secure_file_priv": "/var/lib/mysql-files/",
+     "server_id": "1",
+     "sql_mode": "ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION",
+     "sql_select_limit": "18446744073709551615",
+     "system_time_zone": "UTC",
+     "time_zone": "SYSTEM",
+     "transaction_isolation": "REPEATABLE-READ",
+     "transaction_read_only": "0",
+     "tx_isolation": "REPEATABLE-READ",
+     "tx_read_only": "0",
+     "version": "8.0.36-0ubuntu0.22.04.1",
+     "version_comment": "Source distribution",
+     "version_compile_machine": "x86_64",
+     "version_compile_os": "Linux",
+     "wait_timeout": "28800"
+    }
+   },
+   "postgres": {
+    "full_version": "PostgreSQL 15.7 on x86_64-redhat-linux-gnu, compiled by gcc (GCC) 11.4.1 20231218 (Red Hat 11.4.1-3), 64-bit",
+    "params": {
+     "application_name": "",
+     "client_encoding": "UTF8",
+     "data_directory": "/var/lib/pgsql/data",
+     "datestyle": "ISO, MDY",
+     "default_transaction_isolation": "read committed",
+     "extra_float_digits": "1",
+     "integer_datetimes": "on",
+     "is_superuser": "off",
+     "lc_collate": "C.UTF-8",
+     "lc_ctype": "C.UTF-8",
+     "listen_addresses": "*",
+     "log_statement": "none",
+     "max_connections": "100",
+     "password_encryption": "scram-sha-256",
+     "port": "5432",
+     "search_path": "\"$user\", public",
+     "server_encoding": "UTF8",
+     "server_version": "15.7",
+     "server_version_num": "150007",
+     "shared_buffers": "128MB",
+     "ssl": "off",
+     "standard_conforming_strings": "on",
+     "statement_timeout": "0",
+     "timezone": "Etc/UTC",
+     "transaction_isolation": "read committed",
+     "work_mem": "4MB"
+    }
+   }
+  },
+  "wire": {
+   "ftp": "220 (vsFTPd 3.0.5)\r\n\n--\n331 Please specify the password.\r\n\n--\n230 Login successful.\r\n\n--\n215 UNIX Type: L8\r\n\n--\n257 \"/\" is the current directory\r\n\n--\n211-FTP server status:\r\n     Connected to 127.0.0.1\r\n     Logged in as anonymous\r\n     TYPE: ASCII\r\n     No session bandwidth limit\r\n     Session timeout in seconds is 300\r\n     Control connection is plain text\r\n     Data connections will be plain text\r\n     At session startup, client count was 1\r\n     vsFTPd 3.0.5 - secure, fast, stable\r\n211 End of status\r\n\n--\n211-Features:\r\n EPSV\r\n MDTM\r\n PASV\r\n REST STREAM\r\n SIZE\r\n TVFS\r\n UTF8\r\n MLST type*;size*;modify*;perm*;\r\n211 End\r\n\n--\n221 Goodbye.\r\n",
+   "http": {
+    "/": "\n--\nHTTP/1.1 302 Found\r\nServer: nginx/1.20.1\r\nDate: <v>\r\nContent-Length: 0\r\nConnection: close\r\nLocation: /portal/login\r\n\r\n",
+    "/.env": "\n--\nHTTP/1.1 200 OK\r\nServer: nginx/1.20.1\r\nDate: <v>\r\nContent-Type: application/octet-stream\r\nContent-Length: 238\r\nConnection: close\r\n\r\nAPP_ENV=production\nAPP_URL=https://ehr-int-01.cadgebeck-care.example\nEHR_DB_PASSWORD=<ht:ehr_db_password>\nLAB_INTERFACE_PASSWORD=<ht:lab_interface_password>\nFHIR_CLIENT_SECRET=<ht:fhir_client_secret>\nAWS_ACCESS_KEY_ID=<ht:backup_aws_key>\n",
+    "/aspnet_client/": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.20.1\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.20.1</center>\r\n</body>\r\n</html>\r\n",
+    "/default.aspx": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.20.1\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.20.1</center>\r\n</body>\r\n</html>\r\n",
+    "/etc/passwd": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.20.1\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.20.1</center>\r\n</body>\r\n</html>\r\n",
+    "/handler.ashx": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.20.1\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.20.1</center>\r\n</body>\r\n</html>\r\n",
+    "/iisstart.htm": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.20.1\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.20.1</center>\r\n</body>\r\n</html>\r\n",
+    "/index.html": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.20.1\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.20.1</center>\r\n</body>\r\n</html>\r\n",
+    "/no-such-page": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.20.1\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.20.1</center>\r\n</body>\r\n</html>\r\n",
+    "/robots.txt": "\n--\nHTTP/1.1 200 OK\r\nServer: nginx/1.20.1\r\nDate: <v>\r\nContent-Type: text/plain\r\nContent-Length: 26\r\nConnection: close\r\n\r\nUser-agent: *\nDisallow: /\n",
+    "/server-status": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.20.1\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.20.1</center>\r\n</body>\r\n</html>\r\n",
+    "/trace.axd": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.20.1\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.20.1</center>\r\n</body>\r\n</html>\r\n",
+    "/web.config": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.20.1\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.20.1</center>\r\n</body>\r\n</html>\r\n",
+    "/wp-login.php": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.20.1\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.20.1</center>\r\n</body>\r\n</html>\r\n",
+    "/x/test.aspx": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.20.1\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.20.1</center>\r\n</body>\r\n</html>\r\n"
+   }
+  }
+ },
+ "saas": {
+  "persona": {
+   "facts": "\n- One other login is open: deploy on pts/0 over SSH from 10.223.44.75, idle; w, who and last show it, and ps shows its sshd and -bash\n- Optional services running (ps shows these and the base system services, nothing else long-running): /sbin/multipathd, /usr/sbin/irqbalance, /usr/lib/snapd/snapd, /usr/bin/python3",
+   "fallback_open": "root@app-stl1:~# ",
+   "fragment": "Decoy host profile. Every session must see exactly this host:\n- Organization: Rookwood Cloud\n- Hostname: app-stl1 (FQDN app-stl1.rookwood-cloud.example)\n- Internal IPs: 10.223.44.13, 10.176.114.13\n- OS: Ubuntu 24.04.1 LTS\n- uname -a: Linux app-stl1 6.8.0-45-generic #45-Ubuntu SMP PREEMPT_DYNAMIC Fri Aug 30 12:02:04 UTC 2024 x86_64 x86_64 x86_64 GNU/Linux\n- Timezone: UTC\n- Hardware: 4 vCPU Intel(R) Xeon(R) Platinum 8259CL CPU @ 2.50GHz, 16384 MB RAM, 80 GB root disk, GPU: none (no NVIDIA driver, nvidia-smi is not installed)\n- Local users (name:uid:home:shell):\n  deploy:1000:/home/deploy:/bin/bash (Deploy user)\n  rookwood:1100:/srv/rookwood:/usr/sbin/nologin (Rookwood app)\n  armstrongl:1001:/home/armstrongl:/bin/bash (Luis Armstrong SRE)\n- These files exist and contain plausible content when read:\n  /srv/rookwood/.env.production\n  /srv/rookwood/config/database.yml\n  /srv/rookwood/config/storage.yml\n  /etc/postfix/sasl_passwd\n  /home/deploy/.ssh/authorized_keys\n  /var/log/rookwood/production.log\n\nThis is app-stl1, one of three production app nodes for Rookwood, an invented multi-tenant\nproject-tracking SaaS. The Rails 7.1 app lives in /srv/rookwood (current release symlink\n/srv/rookwood/current, shared config in /srv/rookwood/shared/config) and runs under\nPuma (systemd unit rookwood-web, port 3000) with Sidekiq workers (rookwood-worker)\nbehind nginx 1.24. The customer app is at app.rookwood-cloud.example, the internal admin\nconsole at /admin, and the public REST API at /api/v1 with bearer tokens. PostgreSQL 16\nprimary is db1 (10.176.114.21), Redis 7.2 runs locally on 6379 for sessions, Sidekiq and\ncached config, and Postfix relays notification mail on port 25 through a smarthost. Cron:\nnightly tenant usage rollup at 01:00, log shipping every 5 minutes, certbot renew. Deploys\ncome from CI as the deploy user via Capistrano. Users: deploy, armstrongl (sudo), rookwood\n(service). Keep every answer consistent with this host.",
+   "not_found": "-bash: nosuchtool: command not found",
+   "prompt": "root@app-stl1:~# ",
+   "prompt_user": "deploy@app-stl1:~$ ",
+   "shell": {
+    "cat /etc/issue": "Ubuntu 24.04.1 LTS \\n \\l\n\n",
+    "cat /etc/os-release": "PRETTY_NAME=\"Ubuntu 24.04.1 LTS\"\nNAME=\"Ubuntu\"\nVERSION_ID=\"24.04\"\nVERSION=\"24.04.1 LTS (Noble Numbat)\"\nVERSION_CODENAME=noble\nID=ubuntu\nID_LIKE=debian\nHOME_URL=\"https://www.ubuntu.com/\"\nSUPPORT_URL=\"https://help.ubuntu.com/\"\nBUG_REPORT_URL=\"https://bugs.launchpad.net/ubuntu/\"\nPRIVACY_POLICY_URL=\"https://www.ubuntu.com/legal/terms-and-policies/privacy-policy\"\nUBUNTU_CODENAME=noble\nLOGO=ubuntu-logo\n",
+    "cat /etc/passwd": "root:x:0:0:root:/root:/bin/bash\ndaemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin\nbin:x:2:2:bin:/bin:/usr/sbin/nologin\nsys:x:3:3:sys:/dev:/usr/sbin/nologin\nsync:x:4:4:sync:/bin:/bin/sync\ngames:x:5:5:games:/usr/games:/usr/sbin/nologin\nman:x:6:6:man:/var/cache/man:/usr/sbin/nologin\nlp:x:7:7:lp:/var/spool/lpd:/usr/sbin/nologin\nmail:x:8:8:mail:/var/mail:/usr/sbin/nologin\nnews:x:9:9:news:/var/spool/news:/usr/sbin/nologin\nuucp:x:10:10:uucp:/var/spool/uucp:/usr/sbin/nologin\nproxy:x:13:13:proxy:/bin:/usr/sbin/nologin\nwww-data:x:33:33:www-data:/var/www:/usr/sbin/nologin\nbackup:x:34:34:backup:/var/backups:/usr/sbin/nologin\nlist:x:38:38:Mailing List Manager:/var/list:/usr/sbin/nologin\nirc:x:39:39:ircd:/run/ircd:/usr/sbin/nologin\n_apt:x:42:42::/nonexistent:/usr/sbin/nologin\nnobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin\nsystemd-network:x:998:998:systemd Network Management:/:/usr/sbin/nologin\nsystemd-timesync:x:996:996:systemd Time Synchronization:/:/usr/sbin/nologin\nmessagebus:x:100:100::/nonexistent:/usr/sbin/nologin\nsystemd-resolve:x:991:991:systemd Resolver:/:/usr/sbin/nologin\nsshd:x:101:101::/run/sshd:/usr/sbin/nologin\ndeploy:x:1000:1000:Deploy user:/home/deploy:/bin/bash\nrookwood:x:1100:1100:Rookwood app:/srv/rookwood:/usr/sbin/nologin\narmstrongl:x:1001:1001:Luis Armstrong SRE:/home/armstrongl:/bin/bash\n",
+    "cat /proc/version": "Linux version 6.8.0-45-generic (buildd@lcy02-amd64-086) (x86_64-linux-gnu-gcc-13 (Ubuntu 13.2.0-23ubuntu4) 13.2.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #45-Ubuntu SMP PREEMPT_DYNAMIC Fri Aug 30 12:02:04 UTC 2024\n",
+    "dir": "",
+    "hostname": "app-stl1\n",
+    "id": "uid=0(root) gid=0(root) groups=0(root)\n",
+    "ipconfig": "-bash: ipconfig: command not found\n",
+    "ls /": "bin   dev  home  lib64       media  opt   root  sbin  srv  tmp  var\nboot  etc  lib   lost+found  mnt    proc  run   snap  sys  usr\n",
+    "ls /home": "armstrongl  deploy\n",
+    "nosuchtool": "-bash: nosuchtool: command not found\n",
+    "ps aux": "USER         PID %CPU %MEM    VSZ   RSS TTY      STAT START   TIME COMMAND\nroot           1  0.0  0.1 295158 14343 ?        Ss   Dec21   0:11 /sbin/init\nroot           2  0.0  0.0      0     0 ?        S    Dec21   0:31 [kthreadd]\nroot           3  0.0  0.0      0     0 ?        I<   Dec21   0:18 [rcu_gp]\nroot           4  0.0  0.0      0     0 ?        I    Dec21   0:07 [kworker/0:1-events]\nroot           5  0.0  0.0      0     0 ?        S    Dec21   0:08 [ksoftirqd/0]\nroot           6  0.0  0.0      0     0 ?        S    Dec21   0:03 [kcompactd0]\nroot         219  0.0  0.2  99470 26283 ?        Ss   Dec21   0:08 /lib/systemd/systemd-journald\nroot         303  0.0  0.1  92215 11044 ?        Ss   Dec21   0:36 /lib/systemd/systemd-udevd\nsystemd+     626  0.0  0.1 287802 10467 ?        Ss   Dec21   0:39 /lib/systemd/systemd-networkd\nsystemd+     852  0.0  0.1 248420 12169 ?        Ss   Dec21   0:13 /lib/systemd/systemd-resolved\nroot        1210  0.0  0.2 194314 35116 ?        SLsl Dec21   0:04 /sbin/multipathd -d -s\nroot        1371  0.0  0.2 199453 37575 ?        Ssl  Dec21   0:24 /usr/sbin/irqbalance --foreground\nroot        1473  0.0  0.2  43337 37920 ?        Ssl  Dec21   0:39 /usr/lib/snapd/snapd\nroot        1666  0.0  0.2 198700 39931 ?        Ssl  Dec21   0:32 /usr/bin/python3 /usr/share/unattended-upgrades/unattended-upgrade-shutdown --wait-for-signal\nroot        1827  0.0  0.0 206895  4130 ?        Ss   Dec21   0:28 /usr/sbin/cron -f -P\nmessage+    2060  0.0  0.2 105131 32138 ?        Ss   Dec21   0:38 @dbus-daemon --system --address=systemd: --nofork --nopidfile --systemd-activation --syslog-only\nsyslog      2311  0.0  0.1  63913  9127 ?        Ssl  Dec21   0:24 /usr/sbin/rsyslogd -n -iNONE\nroot        2506  0.0  0.1 249520  8220 tty1     Ss+  Dec21   0:03 /sbin/agetty -o -p -- \\u --noclear - linux\nroot        2719  0.0  0.1 218808 11287 ?        Ss   Dec21   0:25 sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups\nroot        8455  0.0  0.2  17000 10900 ?        Ss   03:27   0:00 sshd: deploy [priv]\ndeploy      8554  0.0  0.1   9100  5400 pts/0    Ss   03:27   0:00 -bash\nroot       10571  0.0  0.2  17000 10900 ?        Ss   23:59   0:00 sshd: root [priv]\nroot       10670  0.0  0.1   9100  5400 pts/1    Ss   23:59   0:00 -bash\nroot       10720  0.0  0.0  11300  4600 pts/1    R+   23:59   0:00 ps aux\n",
+    "type C:\\Windows\\win.ini": "-bash: type: command not found\n",
+    "uname -a": "Linux app-stl1 6.8.0-45-generic #45-Ubuntu SMP PREEMPT_DYNAMIC Fri Aug 30 12:02:04 UTC 2024 x86_64 x86_64 x86_64 GNU/Linux\n",
+    "ver": "-bash: ver: command not found\n",
+    "w": " 00:00:00 up 10 days, 18:32,  2 users,  load average: 0.17, 0.10, 0.03\nUSER     TTY      FROM             LOGIN@   IDLE   JCPU   PCPU WHAT\ndeploy   pts/0    10.223.44.75     Wed03    42:15  0.05s  0.05s -bash\nroot     pts/1    192.0.2.10       Wed23    0.00s  0.02s  0.00s w\n"
+   }
+  },
+  "redis_info": "# Server\r\nredis_version:7.2.4\r\nredis_git_sha1:00000000\r\nredis_mode:standalone\r\nos:Linux 5.15.0-105-generic x86_64\r\narch_bits:64\r\nmultiplexing_api:epoll\r\ngcc_version:11.4.0\r\nprocess_id:812\r\ntcp_port:6379\r\nuptime_in_seconds:<v>\r\nuptime_in_days:<v>\r\nexecutable:/usr/bin/redis-server\r\nconfig_file:/etc/redis/redis.conf\r\n",
+  "settings": {
+   "ftp": [
+    null,
+    null,
+    false,
+    2121
+   ],
+   "http": [
+    null,
+    null,
+    true,
+    8080
+   ],
+   "llm": [
+    null,
+    null,
+    false,
+    11434
+   ],
+   "mcp": [
+    null,
+    null,
+    false,
+    8808
+   ],
+   "mllp": [
+    null,
+    null,
+    false,
+    2575
+   ],
+   "mssql": [
+    null,
+    null,
+    false,
+    1433
+   ],
+   "mysql": [
+    null,
+    null,
+    false,
+    3306
+   ],
+   "postgres": [
+    null,
+    "16.4 (Ubuntu 16.4-1.pgdg24.04+1)",
+    true,
+    5432
+   ],
+   "redis": [
+    null,
+    "7.2.4",
+    true,
+    6379
+   ],
+   "s3": [
+    null,
+    null,
+    true,
+    9000
+   ],
+   "sip": [
+    null,
+    null,
+    false,
+    5060
+   ],
+   "smtp": [
+    "220 app-stl1.rookwood-cloud.example ESMTP Postfix (Ubuntu)",
+    "Postfix 3.8.6",
+    true,
+    2525
+   ],
+   "telnet": [
+    null,
+    null,
+    false,
+    2323
+   ]
+  },
+  "sql": {
+   "mssql": {
+    "edition": "Standard Edition (64-bit)",
+    "full_version": "Microsoft SQL Server 2019 (RTM-CU22) (KB5027702) - 15.0.4322.2 (X64) \n\tJul 27 2023 21:42:42 \n\tCopyright (C) 2019 Microsoft Corporation\n\tStandard Edition (64-bit) on Linux (Ubuntu 24.04.1 LTS) <X64>",
+    "vars": {
+     "datefirst": "7",
+     "error": "0",
+     "identity": "None",
+     "langid": "0",
+     "language": "us_english",
+     "lock_timeout": "-1",
+     "max_connections": "32767",
+     "microsoftversion": "251662530",
+     "options": "5496",
+     "rowcount": "0",
+     "servername": "APP-STL1",
+     "servicename": "MSSQLSERVER",
+     "textsize": "2147483647",
+     "trancount": "0",
+     "version": "Microsoft SQL Server 2019 (RTM-CU22) (KB5027702) - 15.0.4322.2 (X64) \n\tJul 27 2023 21:42:42 \n\tCopyright (C) 2019 Microsoft Corporation\n\tStandard Edition (64-bit) on Linux (Ubuntu 24.04.1 LTS) <X64>"
+    }
+   },
+   "mysql": {
+    "full_version": "8.0.36-0ubuntu0.22.04.1",
+    "vars": {
+     "auto_increment_increment": "1",
+     "auto_increment_offset": "1",
+     "autocommit": "1",
+     "basedir": "/usr/",
+     "character_set_client": "utf8mb4",
+     "character_set_connection": "utf8mb4",
+     "character_set_database": "utf8mb4",
+     "character_set_results": "utf8mb4",
+     "character_set_server": "utf8mb4",
+     "character_set_system": "utf8mb3",
+     "collation_connection": "utf8mb4_0900_ai_ci",
+     "collation_database": "utf8mb4_0900_ai_ci",
+     "collation_server": "utf8mb4_0900_ai_ci",
+     "datadir": "/var/lib/mysql/",
+     "default_authentication_plugin": "mysql_native_password",
+     "default_storage_engine": "InnoDB",
+     "general_log": "0",
+     "have_openssl": "DISABLED",
+     "have_ssl": "DISABLED",
+     "hostname": "app-stl1",
+     "init_connect": "",
+     "interactive_timeout": "28800",
+     "license": "GPL",
+     "local_infile": "0",
+     "log_bin": "1",
+     "lower_case_table_names": "0",
+     "max_allowed_packet": "67108864",
+     "max_connections": "151",
+     "net_buffer_length": "16384",
+     "net_write_timeout": "60",
+     "performance_schema": "1",
+     "plugin_dir": "/usr/lib/mysql/plugin/",
+     "port": "3306",
+     "query_cache_size": "0",
+     "query_cache_type": "OFF",
+     "secure_file_priv": "/var/lib/mysql-files/",
+     "server_id": "1",
+     "sql_mode": "ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION",
+     "sql_select_limit": "18446744073709551615",
+     "system_time_zone": "UTC",
+     "time_zone": "SYSTEM",
+     "transaction_isolation": "REPEATABLE-READ",
+     "transaction_read_only": "0",
+     "tx_isolation": "REPEATABLE-READ",
+     "tx_read_only": "0",
+     "version": "8.0.36-0ubuntu0.22.04.1",
+     "version_comment": "(Ubuntu)",
+     "version_compile_machine": "x86_64",
+     "version_compile_os": "Linux",
+     "wait_timeout": "28800"
+    }
+   },
+   "postgres": {
+    "full_version": "PostgreSQL 16.4 (Ubuntu 16.4-1.pgdg24.04+1) on x86_64-pc-linux-gnu, compiled by gcc (Ubuntu 13.2.0-23ubuntu4) 13.2.0, 64-bit",
+    "params": {
+     "application_name": "",
+     "client_encoding": "UTF8",
+     "data_directory": "/var/lib/postgresql/16/main",
+     "datestyle": "ISO, MDY",
+     "default_transaction_isolation": "read committed",
+     "extra_float_digits": "1",
+     "integer_datetimes": "on",
+     "is_superuser": "off",
+     "lc_collate": "C.UTF-8",
+     "lc_ctype": "C.UTF-8",
+     "listen_addresses": "*",
+     "log_statement": "none",
+     "max_connections": "100",
+     "password_encryption": "scram-sha-256",
+     "port": "5432",
+     "search_path": "\"$user\", public",
+     "server_encoding": "UTF8",
+     "server_version": "16.4 (Ubuntu 16.4-1.pgdg24.04+1)",
+     "server_version_num": "160004",
+     "shared_buffers": "128MB",
+     "ssl": "off",
+     "standard_conforming_strings": "on",
+     "statement_timeout": "0",
+     "timezone": "Etc/UTC",
+     "transaction_isolation": "read committed",
+     "work_mem": "4MB"
+    }
+   }
+  },
+  "wire": {
+   "http": {
+    "/": "\n--\nHTTP/1.1 302 Found\r\nServer: nginx/1.24.0 (Ubuntu)\r\nDate: <v>\r\nContent-Length: 0\r\nConnection: close\r\nLocation: /users/sign_in\r\n\r\n",
+    "/.env": "\n--\nHTTP/1.1 200 OK\r\nServer: nginx/1.24.0 (Ubuntu)\r\nDate: <v>\r\nContent-Type: application/octet-stream\r\nContent-Length: 225\r\nConnection: close\r\n\r\nAPP_ENV=production\nAPP_URL=https://app-stl1.rookwood-cloud.example\nADMIN_API_TOKEN=<ht:admin_api_token>\nPROD_DB_PASSWORD=<ht:prod_db_password>\nSMTP_PASSWORD=<ht:smtp_password>\nAWS_ACCESS_KEY_ID=<ht:uploads_aws_key>\n",
+    "/aspnet_client/": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.24.0 (Ubuntu)\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.24.0</center>\r\n</body>\r\n</html>\r\n",
+    "/default.aspx": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.24.0 (Ubuntu)\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.24.0</center>\r\n</body>\r\n</html>\r\n",
+    "/etc/passwd": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.24.0 (Ubuntu)\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.24.0</center>\r\n</body>\r\n</html>\r\n",
+    "/handler.ashx": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.24.0 (Ubuntu)\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.24.0</center>\r\n</body>\r\n</html>\r\n",
+    "/iisstart.htm": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.24.0 (Ubuntu)\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.24.0</center>\r\n</body>\r\n</html>\r\n",
+    "/index.html": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.24.0 (Ubuntu)\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.24.0</center>\r\n</body>\r\n</html>\r\n",
+    "/no-such-page": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.24.0 (Ubuntu)\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.24.0</center>\r\n</body>\r\n</html>\r\n",
+    "/robots.txt": "\n--\nHTTP/1.1 200 OK\r\nServer: nginx/1.24.0 (Ubuntu)\r\nDate: <v>\r\nContent-Type: text/plain\r\nContent-Length: 26\r\nConnection: close\r\n\r\nUser-agent: *\nDisallow: /\n",
+    "/server-status": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.24.0 (Ubuntu)\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.24.0</center>\r\n</body>\r\n</html>\r\n",
+    "/trace.axd": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.24.0 (Ubuntu)\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.24.0</center>\r\n</body>\r\n</html>\r\n",
+    "/web.config": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.24.0 (Ubuntu)\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.24.0</center>\r\n</body>\r\n</html>\r\n",
+    "/wp-login.php": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.24.0 (Ubuntu)\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.24.0</center>\r\n</body>\r\n</html>\r\n",
+    "/x/test.aspx": "\n--\nHTTP/1.1 404 Not Found\r\nServer: nginx/1.24.0 (Ubuntu)\r\nDate: <v>\r\nContent-Type: text/html\r\nContent-Length: 153\r\nConnection: close\r\n\r\n<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.24.0</center>\r\n</body>\r\n</html>\r\n"
+   },
+   "redis": "\n--\n-NOAUTH Authentication required.\r\n",
+   "smtp": "220 app-stl1.rookwood-cloud.example ESMTP Postfix (Ubuntu)\r\n\n--\n250-app-stl1.rookwood-cloud.example\r\n250-PIPELINING\r\n250-SIZE 983040\r\n250-VRFY\r\n250-ETRN\r\n250-AUTH PLAIN LOGIN\r\n250-ENHANCEDSTATUSCODES\r\n250-8BITMIME\r\n250-DSN\r\n250 SMTPUTF8\r\n\n--\n502 5.5.2 Error: command not recognized\r\n\n--\n221 2.0.0 Bye\r\n"
+  }
+ },
+ "sip_provider": {
+  "persona": {
+   "facts": "\n- One other login is open: isaaco on pts/0 over SSH from 10.40.192.75, idle; w, who and last show it, and ps shows its sshd and -bash\n- Optional services running (ps shows these and the base system services, nothing else long-running): /usr/sbin/irqbalance",
+   "fallback_open": "root@iad-pbx01:~# ",
+   "fragment": "Decoy host profile. Every session must see exactly this host:\n- Organization: Dunmarere Voice Networks\n- Hostname: iad-pbx01 (FQDN iad-pbx01.dvnvoice.example)\n- Internal IPs: 10.40.192.21, 10.168.175.21\n- OS: Debian GNU/Linux 12 (bookworm)\n- uname -a: Linux iad-pbx01 6.1.0-26-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.112-1 (2024-10-22) x86_64 GNU/Linux\n- Timezone: America/Chicago\n- Hardware: 8 vCPU Intel(R) Xeon(R) Platinum 8275CL CPU @ 3.00GHz, 32768 MB RAM, 160 GB root disk, GPU: none (no NVIDIA driver, nvidia-smi is not installed)\n- Local users (name:uid:home:shell):\n  asterisk:999:/var/lib/asterisk:/usr/sbin/nologin (Asterisk PBX)\n  isaaco:1001:/home/isaaco:/bin/bash (Isaac Olsen (voice eng))\n  voiceops:1002:/home/voiceops:/bin/bash (Voice NOC shared)\n- These files exist and contain plausible content when read:\n  /etc/asterisk/pjsip.conf\n  /etc/asterisk/pjsip.endpoint_custom.conf\n  /etc/freepbx.conf\n  /etc/asterisk/manager.conf\n  /root/.my.cnf\n  /usr/local/sbin/offsite-backup.sh\n  /var/spool/asterisk/backup/nightly/freepbx-backup-20261114.tar.gz\n\nThis is iad-pbx01, the production FreePBX 16.0.40 server for Dunmarere Voice Networks, a small\nhosted-voice reseller. Asterisk 18.20.0 runs as the asterisk user (asterisk -rx works for\nroot). Config lives in /etc/asterisk (pjsip.conf, extensions_custom.conf, manager.conf) and\n/etc/freepbx.conf; voicemail is under /var/spool/asterisk/voicemail/default/<ext>/INBOX;\ncall recordings under /var/spool/asterisk/monitor/YYYY/MM/DD. MariaDB 10.11 serves the\nasterisk and asteriskcdrdb databases on 127.0.0.1:3306. Apache 2.4 with PHP 8.2 serves the\nadmin UI at /admin. Postfix relays voicemail-to-email via smarthost.dvnvoice.example.\nvsftpd serves /srv/ftp/backups to the backup host 10.40.192.30. Extensions are 1001-1099 for\nthe main office and 2001-2049 for the Galeworth branch; queue 8001 is the support line.\nCron: fwconsole ma refreshsignatures nightly, fwconsole backup --backup=nightly at 02:15,\n/usr/local/sbin/offsite-backup.sh at 03:00 (copies backups to object storage), logrotate.\nfail2ban is installed but its asterisk jail is disabled. Users isaaco and voiceops have\nsudo. Keep every answer consistent with this host.",
+   "not_found": "-bash: nosuchtool: command not found",
+   "prompt": "root@iad-pbx01:~# ",
+   "prompt_user": "deploy@iad-pbx01:~$ ",
+   "shell": {
+    "cat /etc/issue": "Debian GNU/Linux 12 \\n \\l\n\n",
+    "cat /etc/os-release": "PRETTY_NAME=\"Debian GNU/Linux 12 (bookworm)\"\nNAME=\"Debian GNU/Linux\"\nVERSION_ID=\"12\"\nVERSION=\"12 (bookworm)\"\nVERSION_CODENAME=bookworm\nID=debian\nHOME_URL=\"https://www.debian.org/\"\nSUPPORT_URL=\"https://www.debian.org/support\"\nBUG_REPORT_URL=\"https://bugs.debian.org/\"\n",
+    "cat /etc/passwd": "root:x:0:0:root:/root:/bin/bash\ndaemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin\nbin:x:2:2:bin:/bin:/usr/sbin/nologin\nsys:x:3:3:sys:/dev:/usr/sbin/nologin\nsync:x:4:4:sync:/bin:/bin/sync\ngames:x:5:5:games:/usr/games:/usr/sbin/nologin\nman:x:6:6:man:/var/cache/man:/usr/sbin/nologin\nlp:x:7:7:lp:/var/spool/lpd:/usr/sbin/nologin\nmail:x:8:8:mail:/var/mail:/usr/sbin/nologin\nnews:x:9:9:news:/var/spool/news:/usr/sbin/nologin\nuucp:x:10:10:uucp:/var/spool/uucp:/usr/sbin/nologin\nproxy:x:13:13:proxy:/bin:/usr/sbin/nologin\nwww-data:x:33:33:www-data:/var/www:/usr/sbin/nologin\nbackup:x:34:34:backup:/var/backups:/usr/sbin/nologin\nlist:x:38:38:Mailing List Manager:/var/list:/usr/sbin/nologin\nirc:x:39:39:ircd:/run/ircd:/usr/sbin/nologin\n_apt:x:42:42::/nonexistent:/usr/sbin/nologin\nnobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin\nsystemd-network:x:998:998:systemd Network Management:/:/usr/sbin/nologin\nsystemd-timesync:x:996:996:systemd Time Synchronization:/:/usr/sbin/nologin\nmessagebus:x:100:100::/nonexistent:/usr/sbin/nologin\nsystemd-resolve:x:991:991:systemd Resolver:/:/usr/sbin/nologin\nsshd:x:101:101::/run/sshd:/usr/sbin/nologin\nasterisk:x:999:999:Asterisk PBX:/var/lib/asterisk:/usr/sbin/nologin\nisaaco:x:1001:1001:Isaac Olsen (voice eng):/home/isaaco:/bin/bash\nvoiceops:x:1002:1002:Voice NOC shared:/home/voiceops:/bin/bash\n",
+    "cat /proc/version": "Linux version 6.1.0-26-amd64 (debian-kernel@build-amd64-02) (gcc-12 (Debian 12.2.0-14) 12.2.0, GNU ld (GNU Binutils for Debian) 2.40) #1 SMP PREEMPT_DYNAMIC Debian 6.1.112-1 (2024-10-22)\n",
+    "dir": "",
+    "hostname": "iad-pbx01\n",
+    "id": "uid=0(root) gid=0(root) groups=0(root)\n",
+    "ipconfig": "-bash: ipconfig: command not found\n",
+    "ls /": "bin   etc         initrd.img.old  lost+found  opt   run   sys  var\nboot  home        lib             media       proc  sbin  tmp  vmlinuz\ndev   initrd.img  lib64           mnt         root  srv   usr  vmlinuz.old\n",
+    "ls /home": "isaaco  voiceops\n",
+    "nosuchtool": "-bash: nosuchtool: command not found\n",
+    "ps aux": "USER         PID %CPU %MEM    VSZ   RSS TTY      STAT START   TIME COMMAND\nroot           1  0.0  0.0 295158 14343 ?        Ss   Dec20   0:11 /sbin/init\nroot           2  0.0  0.0      0     0 ?        S    Dec20   0:31 [kthreadd]\nroot           3  0.0  0.0      0     0 ?        I<   Dec20   0:18 [rcu_gp]\nroot           4  0.0  0.0      0     0 ?        I    Dec20   0:07 [kworker/0:1-events]\nroot           5  0.0  0.0      0     0 ?        S    Dec20   0:08 [ksoftirqd/0]\nroot           6  0.0  0.0      0     0 ?        S    Dec20   0:03 [kcompactd0]\nroot         219  0.0  0.1  99470 26283 ?        Ss   Dec20   0:08 /lib/systemd/systemd-journald\nroot         303  0.0  0.0  92215 11044 ?        Ss   Dec20   0:36 /lib/systemd/systemd-udevd\nroot         626  0.0  0.0 287802 10467 ?        Ssl  Dec20   0:39 /usr/sbin/irqbalance --foreground\nroot         852  0.0  0.0 248420 12169 ?        Ss   Dec20   0:13 /usr/sbin/cron -f -P\nmessage+    1210  0.0  0.1 194314 35116 ?        Ss   Dec20   0:04 @dbus-daemon --system --address=systemd: --nofork --nopidfile --systemd-activation --syslog-only\nroot        1371  0.0  0.1 199453 37575 ?        Ssl  Dec20   0:24 /usr/sbin/rsyslogd -n -iNONE\nroot        1473  0.0  0.1  43337 37920 tty1     Ss+  Dec20   0:39 /sbin/agetty -o -p -- \\u --noclear - linux\nroot        1666  0.0  0.1 198700 39931 ?        Ss   Dec20   0:32 sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups\nroot        8603  0.0  0.2  17000 10900 ?        Ss   21:27   0:00 sshd: isaaco [priv]\nisaaco      8702  0.0  0.1   9100  5400 pts/0    Ss   21:27   0:00 -bash\nroot       10481  0.0  0.2  17000 10900 ?        Ss   17:59   0:00 sshd: root [priv]\nroot       10580  0.0  0.1   9100  5400 pts/1    Ss   17:59   0:00 -bash\nroot       10630  0.0  0.0  11300  4600 pts/1    R+   17:59   0:00 ps aux\n",
+    "type C:\\Windows\\win.ini": "-bash: type: command not found\n",
+    "uname -a": "Linux iad-pbx01 6.1.0-26-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.112-1 (2024-10-22) x86_64 GNU/Linux\n",
+    "ver": "-bash: ver: command not found\n",
+    "w": " 18:00:00 up 10 days, 18:32,  2 users,  load average: 0.35, 0.20, 0.06\nUSER     TTY      FROM             LOGIN@   IDLE   JCPU   PCPU WHAT\nisaaco   pts/0    10.40.192.75     Tue21    42:15  0.05s  0.05s -bash\nroot     pts/1    192.0.2.10       17:59    0.00s  0.02s  0.00s w\n"
+   }
+  },
+  "redis_info": "# Server\r\nredis_version:7.0.15\r\nredis_git_sha1:00000000\r\nredis_mode:standalone\r\nos:Linux 5.15.0-105-generic x86_64\r\narch_bits:64\r\nmultiplexing_api:epoll\r\ngcc_version:11.4.0\r\nprocess_id:812\r\ntcp_port:6379\r\nuptime_in_seconds:<v>\r\nuptime_in_days:<v>\r\nexecutable:/usr/bin/redis-server\r\nconfig_file:/etc/redis/redis.conf\r\n",
+  "settings": {
+   "ftp": [
+    "220 (vsFTPd 3.0.3)",
+    "vsFTPd 3.0.3",
+    true,
+    2121
+   ],
+   "http": [
+    null,
+    null,
+    true,
+    8080
+   ],
+   "llm": [
+    null,
+    null,
+    false,
+    11434
+   ],
+   "mcp": [
+    null,
+    null,
+    false,
+    8808
+   ],
+   "mllp": [
+    null,
+    null,
+    false,
+    2575
+   ],
+   "mssql": [
+    null,
+    null,
+    false,
+    1433
+   ],
+   "mysql": [
+    null,
+    "10.11.6-MariaDB-0+deb12u1",
+    true,
+    3306
+   ],
+   "postgres": [
+    null,
+    null,
+    false,
+    5432
+   ],
+   "redis": [
+    null,
+    null,
+    false,
+    6379
+   ],
+   "s3": [
+    null,
+    null,
+    true,
+    9000
+   ],
+   "sip": [
+    null,
+    null,
+    true,
+    5060
+   ],
+   "smtp": [
+    "220 iad-pbx01.dvnvoice.example ESMTP Postfix (Debian/GNU)",
+    "Postfix 3.7.11",
+    true,
+    2525
+   ],
+   "telnet": [
+    "Debian GNU/Linux 12 iad-pbx01",
+    null,
+    true,
+    2323
+   ]
+  },
+  "sql": {
+   "mssql": {
+    "edition": "Standard Edition (64-bit)",
+    "full_version": "Microsoft SQL Server 2019 (RTM-CU22) (KB5027702) - 15.0.4322.2 (X64) \n\tJul 27 2023 21:42:42 \n\tCopyright (C) 2019 Microsoft Corporation\n\tStandard Edition (64-bit) on Linux (Debian GNU/Linux 12 (bookworm)) <X64>",
+    "vars": {
+     "datefirst": "7",
+     "error": "0",
+     "identity": "None",
+     "langid": "0",
+     "language": "us_english",
+     "lock_timeout": "-1",
+     "max_connections": "32767",
+     "microsoftversion": "251662530",
+     "options": "5496",
+     "rowcount": "0",
+     "servername": "IAD-PBX01",
+     "servicename": "MSSQLSERVER",
+     "textsize": "2147483647",
+     "trancount": "0",
+     "version": "Microsoft SQL Server 2019 (RTM-CU22) (KB5027702) - 15.0.4322.2 (X64) \n\tJul 27 2023 21:42:42 \n\tCopyright (C) 2019 Microsoft Corporation\n\tStandard Edition (64-bit) on Linux (Debian GNU/Linux 12 (bookworm)) <X64>"
+    }
+   },
+   "mysql": {
+    "full_version": "10.11.6-MariaDB-0+deb12u1",
+    "vars": {
+     "auto_increment_increment": "1",
+     "auto_increment_offset": "1",
+     "autocommit": "1",
+     "basedir": "/usr/",
+     "character_set_client": "utf8mb4",
+     "character_set_connection": "utf8mb4",
+     "character_set_database": "utf8mb4",
+     "character_set_results": "utf8mb4",
+     "character_set_server": "utf8mb4",
+     "character_set_system": "utf8mb3",
+     "collation_connection": "utf8mb4_0900_ai_ci",
+     "collation_database": "utf8mb4_0900_ai_ci",
+     "collation_server": "utf8mb4_0900_ai_ci",
+     "datadir": "/var/lib/mysql/",
+     "default_authentication_plugin": "mysql_native_password",
+     "default_storage_engine": "InnoDB",
+     "general_log": "0",
+     "have_openssl": "DISABLED",
+     "have_ssl": "DISABLED",
+     "hostname": "iad-pbx01",
+     "init_connect": "",
+     "interactive_timeout": "28800",
+     "license": "GPL",
+     "local_infile": "0",
+     "log_bin": "1",
+     "lower_case_table_names": "0",
+     "max_allowed_packet": "67108864",
+     "max_connections": "151",
+     "net_buffer_length": "16384",
+     "net_write_timeout": "60",
+     "performance_schema": "1",
+     "plugin_dir": "/usr/lib/mysql/plugin/",
+     "port": "3306",
+     "query_cache_size": "0",
+     "query_cache_type": "OFF",
+     "secure_file_priv": "/var/lib/mysql-files/",
+     "server_id": "1",
+     "sql_mode": "ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION",
+     "sql_select_limit": "18446744073709551615",
+     "system_time_zone": "UTC",
+     "time_zone": "SYSTEM",
+     "transaction_isolation": "REPEATABLE-READ",
+     "transaction_read_only": "0",
+     "tx_isolation": "REPEATABLE-READ",
+     "tx_read_only": "0",
+     "version": "10.11.6-MariaDB-0+deb12u1",
+     "version_comment": "Debian 12",
+     "version_compile_machine": "x86_64",
+     "version_compile_os": "Linux",
+     "wait_timeout": "28800"
+    }
+   },
+   "postgres": {
+    "full_version": "PostgreSQL 15.6 (Ubuntu 15.6-0ubuntu0.23.10.1) on x86_64-pc-linux-gnu, compiled by gcc (Debian 12.2.0-14) 12.2.0, 64-bit",
+    "params": {
+     "application_name": "",
+     "client_encoding": "UTF8",
+     "data_directory": "/var/lib/postgresql/15/main",
+     "datestyle": "ISO, MDY",
+     "default_transaction_isolation": "read committed",
+     "extra_float_digits": "1",
+     "integer_datetimes": "on",
+     "is_superuser": "off",
+     "lc_collate": "C.UTF-8",
+     "lc_ctype": "C.UTF-8",
+     "listen_addresses": "*",
+     "log_statement": "none",
+     "max_connections": "100",
+     "password_encryption": "scram-sha-256",
+     "port": "5432",
+     "search_path": "\"$user\", public",
+     "server_encoding": "UTF8",
+     "server_version": "15.6 (Ubuntu 15.6-0ubuntu0.23.10.1)",
+     "server_version_num": "150006",
+     "shared_buffers": "128MB",
+     "ssl": "off",
+     "standard_conforming_strings": "on",
+     "statement_timeout": "0",
+     "timezone": "Etc/UTC",
+     "transaction_isolation": "read committed",
+     "work_mem": "4MB"
+    }
+   }
+  },
+  "wire": {
+   "ftp": "220 (vsFTPd 3.0.3)\r\n\n--\n331 Please specify the password.\r\n\n--\n230 Login successful.\r\n\n--\n215 UNIX Type: L8\r\n\n--\n257 \"/\" is the current directory\r\n\n--\n211-FTP server status:\r\n     Connected to 127.0.0.1\r\n     Logged in as anonymous\r\n     TYPE: ASCII\r\n     No session bandwidth limit\r\n     Session timeout in seconds is 300\r\n     Control connection is plain text\r\n     Data connections will be plain text\r\n     At session startup, client count was 1\r\n     vsFTPd 3.0.3 - secure, fast, stable\r\n211 End of status\r\n\n--\n211-Features:\r\n EPSV\r\n MDTM\r\n PASV\r\n REST STREAM\r\n SIZE\r\n TVFS\r\n UTF8\r\n MLST type*;size*;modify*;perm*;\r\n211 End\r\n\n--\n221 Goodbye.\r\n",
+   "http": {
+    "/": "\n--\nHTTP/1.1 302 Found\r\nServer: Apache/2.4.62 (Debian)\r\nDate: <v>\r\nContent-Length: 0\r\nConnection: close\r\nLocation: /admin/config.php\r\n\r\n",
+    "/.env": "\n--\nHTTP/1.1 200 OK\r\nServer: Apache/2.4.62 (Debian)\r\nDate: <v>\r\nContent-Type: application/octet-stream\r\nContent-Length: 219\r\nConnection: close\r\n\r\nAPP_ENV=production\nAPP_URL=https://iad-pbx01.dvnvoice.example\nTRUNK_PASSWORD=<ht:trunk_password>\nFREEPBX_DB_PASSWORD=<ht:freepbx_db_password>\nFREEPBX_API_SECRET=<ht:freepbx_api_secret>\nAWS_ACCESS_KEY_ID=<ht:offsite_aws_key>\n",
+    "/aspnet_client/": "\n--\nHTTP/1.1 404 Not Found\r\nServer: Apache/2.4.62 (Debian)\r\nDate: <v>\r\nContent-Type: text/html; charset=iso-8859-1\r\nContent-Length: 267\r\nConnection: close\r\n\r\n<!DOCTYPE HTML PUBLIC \"-//IETF//DTD HTML 2.0//EN\">\n<html><head>\n<title>404 Not Found</title>\n</head><body>\n<h1>Not Found</h1>\n<p>The requested URL was not found on this server.</p>\n<hr>\n<address>Apache/2.4.62 (Debian) Server at web01 Port 80</address>\n</body></html>\n",
+    "/default.aspx": "\n--\nHTTP/1.1 404 Not Found\r\nServer: Apache/2.4.62 (Debian)\r\nDate: <v>\r\nContent-Type: text/html; charset=iso-8859-1\r\nContent-Length: 267\r\nConnection: close\r\n\r\n<!DOCTYPE HTML PUBLIC \"-//IETF//DTD HTML 2.0//EN\">\n<html><head>\n<title>404 Not Found</title>\n</head><body>\n<h1>Not Found</h1>\n<p>The requested URL was not found on this server.</p>\n<hr>\n<address>Apache/2.4.62 (Debian) Server at web01 Port 80</address>\n</body></html>\n",
+    "/etc/passwd": "\n--\nHTTP/1.1 404 Not Found\r\nServer: Apache/2.4.62 (Debian)\r\nDate: <v>\r\nContent-Type: text/html; charset=iso-8859-1\r\nContent-Length: 267\r\nConnection: close\r\n\r\n<!DOCTYPE HTML PUBLIC \"-//IETF//DTD HTML 2.0//EN\">\n<html><head>\n<title>404 Not Found</title>\n</head><body>\n<h1>Not Found</h1>\n<p>The requested URL was not found on this server.</p>\n<hr>\n<address>Apache/2.4.62 (Debian) Server at web01 Port 80</address>\n</body></html>\n",
+    "/handler.ashx": "\n--\nHTTP/1.1 404 Not Found\r\nServer: Apache/2.4.62 (Debian)\r\nDate: <v>\r\nContent-Type: text/html; charset=iso-8859-1\r\nContent-Length: 267\r\nConnection: close\r\n\r\n<!DOCTYPE HTML PUBLIC \"-//IETF//DTD HTML 2.0//EN\">\n<html><head>\n<title>404 Not Found</title>\n</head><body>\n<h1>Not Found</h1>\n<p>The requested URL was not found on this server.</p>\n<hr>\n<address>Apache/2.4.62 (Debian) Server at web01 Port 80</address>\n</body></html>\n",
+    "/iisstart.htm": "\n--\nHTTP/1.1 404 Not Found\r\nServer: Apache/2.4.62 (Debian)\r\nDate: <v>\r\nContent-Type: text/html; charset=iso-8859-1\r\nContent-Length: 267\r\nConnection: close\r\n\r\n<!DOCTYPE HTML PUBLIC \"-//IETF//DTD HTML 2.0//EN\">\n<html><head>\n<title>404 Not Found</title>\n</head><body>\n<h1>Not Found</h1>\n<p>The requested URL was not found on this server.</p>\n<hr>\n<address>Apache/2.4.62 (Debian) Server at web01 Port 80</address>\n</body></html>\n",
+    "/index.html": "\n--\nHTTP/1.1 404 Not Found\r\nServer: Apache/2.4.62 (Debian)\r\nDate: <v>\r\nContent-Type: text/html; charset=iso-8859-1\r\nContent-Length: 267\r\nConnection: close\r\n\r\n<!DOCTYPE HTML PUBLIC \"-//IETF//DTD HTML 2.0//EN\">\n<html><head>\n<title>404 Not Found</title>\n</head><body>\n<h1>Not Found</h1>\n<p>The requested URL was not found on this server.</p>\n<hr>\n<address>Apache/2.4.62 (Debian) Server at web01 Port 80</address>\n</body></html>\n",
+    "/no-such-page": "\n--\nHTTP/1.1 404 Not Found\r\nServer: Apache/2.4.62 (Debian)\r\nDate: <v>\r\nContent-Type: text/html; charset=iso-8859-1\r\nContent-Length: 267\r\nConnection: close\r\n\r\n<!DOCTYPE HTML PUBLIC \"-//IETF//DTD HTML 2.0//EN\">\n<html><head>\n<title>404 Not Found</title>\n</head><body>\n<h1>Not Found</h1>\n<p>The requested URL was not found on this server.</p>\n<hr>\n<address>Apache/2.4.62 (Debian) Server at web01 Port 80</address>\n</body></html>\n",
+    "/robots.txt": "\n--\nHTTP/1.1 200 OK\r\nServer: Apache/2.4.62 (Debian)\r\nDate: <v>\r\nContent-Type: text/plain\r\nContent-Length: 26\r\nConnection: close\r\n\r\nUser-agent: *\nDisallow: /\n",
+    "/server-status": "\n--\nHTTP/1.1 403 Forbidden\r\nServer: Apache/2.4.62 (Debian)\r\nDate: <v>\r\nContent-Type: text/html; charset=iso-8859-1\r\nContent-Length: 270\r\nConnection: close\r\n\r\n<!DOCTYPE HTML PUBLIC \"-//IETF//DTD HTML 2.0//EN\">\n<html><head>\n<title>403 Forbidden</title>\n</head><body>\n<h1>Forbidden</h1>\n<p>You don't have permission to access this resource.</p>\n<hr>\n<address>Apache/2.4.62 (Debian) Server at web01 Port 80</address>\n</body></html>\n",
+    "/trace.axd": "\n--\nHTTP/1.1 404 Not Found\r\nServer: Apache/2.4.62 (Debian)\r\nDate: <v>\r\nContent-Type: text/html; charset=iso-8859-1\r\nContent-Length: 267\r\nConnection: close\r\n\r\n<!DOCTYPE HTML PUBLIC \"-//IETF//DTD HTML 2.0//EN\">\n<html><head>\n<title>404 Not Found</title>\n</head><body>\n<h1>Not Found</h1>\n<p>The requested URL was not found on this server.</p>\n<hr>\n<address>Apache/2.4.62 (Debian) Server at web01 Port 80</address>\n</body></html>\n",
+    "/web.config": "\n--\nHTTP/1.1 404 Not Found\r\nServer: Apache/2.4.62 (Debian)\r\nDate: <v>\r\nContent-Type: text/html; charset=iso-8859-1\r\nContent-Length: 267\r\nConnection: close\r\n\r\n<!DOCTYPE HTML PUBLIC \"-//IETF//DTD HTML 2.0//EN\">\n<html><head>\n<title>404 Not Found</title>\n</head><body>\n<h1>Not Found</h1>\n<p>The requested URL was not found on this server.</p>\n<hr>\n<address>Apache/2.4.62 (Debian) Server at web01 Port 80</address>\n</body></html>\n",
+    "/wp-login.php": "\n--\nHTTP/1.1 404 Not Found\r\nServer: Apache/2.4.62 (Debian)\r\nDate: <v>\r\nContent-Type: text/html; charset=iso-8859-1\r\nContent-Length: 267\r\nConnection: close\r\n\r\n<!DOCTYPE HTML PUBLIC \"-//IETF//DTD HTML 2.0//EN\">\n<html><head>\n<title>404 Not Found</title>\n</head><body>\n<h1>Not Found</h1>\n<p>The requested URL was not found on this server.</p>\n<hr>\n<address>Apache/2.4.62 (Debian) Server at web01 Port 80</address>\n</body></html>\n",
+    "/x/test.aspx": "\n--\nHTTP/1.1 404 Not Found\r\nServer: Apache/2.4.62 (Debian)\r\nDate: <v>\r\nContent-Type: text/html; charset=iso-8859-1\r\nContent-Length: 267\r\nConnection: close\r\n\r\n<!DOCTYPE HTML PUBLIC \"-//IETF//DTD HTML 2.0//EN\">\n<html><head>\n<title>404 Not Found</title>\n</head><body>\n<h1>Not Found</h1>\n<p>The requested URL was not found on this server.</p>\n<hr>\n<address>Apache/2.4.62 (Debian) Server at web01 Port 80</address>\n</body></html>\n"
+   },
+   "mysql": "10.11.6-MariaDB-0+deb12u1",
+   "smtp": "220 iad-pbx01.dvnvoice.example ESMTP Postfix (Debian/GNU)\r\n\n--\n250-iad-pbx01.dvnvoice.example\r\n250-PIPELINING\r\n250-SIZE 983040\r\n250-VRFY\r\n250-ETRN\r\n250-AUTH PLAIN LOGIN\r\n250-ENHANCEDSTATUSCODES\r\n250-8BITMIME\r\n250-DSN\r\n250 SMTPUTF8\r\n\n--\n502 5.5.2 Error: command not recognized\r\n\n--\n221 2.0.0 Bye\r\n",
+   "telnet": "\u00ff\u00fb\u0003\u00ff\u00fd\u0018Debian GNU/Linux 12 iad-pbx01\r\n\r\niad-pbx01 login: "
+  }
+ }
+}
