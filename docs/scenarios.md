@@ -470,9 +470,13 @@ shipped profiles.
   paths, `X-Powered-By: ASP.NET`, and `X-AspNet-Version` on application pages. An unknown
   `.aspx`, `.ashx`, `.asmx` or `.axd` path gets ASP.NET's runtime error page with no model
   call. Request filtering refuses `web.config`, `bin`, `App_Data` and similar paths with
-  IIS's 404 and logs the substatus (`404.7`, `404.8`). Paths longer than the logged 500
-  characters keep their last 500 in `path_tail`, so a long traversal (the NemesIIS
-  `/WinSxS/` requests) is logged whole and matched by the indicators.
+  IIS's 404 and logs the substatus (`404.7`, `404.8`). The event logs the path exactly as
+  the client sent it. A path longer than the logged 500 characters is logged as its first
+  500 in `path` and its last 500 in `path_tail`, with `path_len` (the full length) and
+  `path_truncated`; the middle is not kept. Path indicators match either part, so a long
+  traversal (the NemesIIS `/WinSxS/` requests) still matches.
+- IIS behavior comes from the profile. A scenario without `os` that sets an IIS
+  `server_header` sends that header and nothing else changes.
 - **SSH and Telnet**: a cmd.exe shell (PowerShell when the profile's `ssh.shell` says so) with
   the `user@COMPUTER C:\path>` prompt OpenSSH for Windows sets, answered locally for `ver`,
   `hostname`, `whoami`, `systeminfo`, `ipconfig`, `set`, `echo`, `cd`, `dir` and `type`,

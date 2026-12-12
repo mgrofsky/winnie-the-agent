@@ -1554,7 +1554,7 @@ async def test_iis_error_pages_for_405_and_400():
 
 async def test_nemesiis_style_traversal_gets_patched_iis_answer_and_full_logging():
     ctx, servers, port = await start_iis()
-    path = "/" + "../" * 300 + "Windows/WinSxS/amd64_x/shell.q7x"
+    path = "/" + "../" * 400 + "Windows/WinSxS/amd64_x/shell.q7x"
     try:
         resp = await raw(port, f"GET {path} HTTP/1.1\r\nHost: web01\r\n"
                                "User-Agent: nemesiis-cve-2026-142748-poc\r\n"
@@ -1563,13 +1563,21 @@ async def test_nemesiis_style_traversal_gets_patched_iis_answer_and_full_logging
         assert status in (400, 404) and headers["server"] == "Microsoft-IIS/10.0"
         await settle()
         ev = [e for e in ctx.writer.events if e["event"] in ("command", "error")][-1]
-        if ev["event"] == "command":
-            joined = ev["data"]["path"] + ev["data"].get("path_tail", "")
-            assert "/WinSxS/" in joined and ev["client"].startswith("nemesiis-")
-            from agents.sessions import http_request
-            import datetime
-            r = http_request(datetime.datetime.now(), "c", ev["client"], ev["data"])
-            assert "/WinSxS/" in r.path and r.path.endswith(".q7x")
+        assert ev["event"] == "command"
+        data = ev["data"]
+        assert data["path_truncated"] is True and data["path_len"] == len(path)
+        assert path.startswith(data["path"]) and path.endswith(data["path_tail"])
+        assert len(data["path"]) + len(data["path_tail"]) < len(path)   # the middle is gone
+        assert "/WinSxS/" in data["path_tail"] and ev["client"].startswith("nemesiis-")
+        from agents.sessions import http_request
+        import datetime
+        r = http_request(datetime.datetime.now(), "c", ev["client"], data)
+        assert r.path == data["path"] and r.path_tail.endswith(".q7x") and r.path_truncated
+        from collections import Counter
+
+        from agents.indicators import load_indicators
+        hits = load_indicators().match(Counter(), [r], protocol="http")
+        assert {"nemesiis-path-q7x", "nemesiis-path-winsxs"} <= {h.id for h in hits}
     finally:
         await stop(servers)
 
@@ -1597,3 +1605,67 @@ async def test_scenario_server_header_still_wins_over_the_profile():
         assert headers["server"] == "Microsoft-IIS/8.5"
     finally:
         await stop(servers)
+
+
+async def test_iis_logs_the_path_the_client_sent_not_the_rewritten_one():
+    ctx, servers, port = await start_iis()
+    try:
+        sent = ["/Default.aspx", "/DEFAULT.ASPX", "/iisstart.htm", "/PORTAL/Login", "/Status"]
+        for path in sent:
+            await req(port, "GET", path)
+        await settle()
+        logged = [e["data"]["path"] for e in events(ctx, "command")]
+        assert logged[-len(sent):] == sent
+    finally:
+        await stop(servers)
+
+
+async def test_iis_server_header_without_os_keeps_the_plain_behavior():
+    """A scenario without ``os`` that names IIS in its Server header gets the header only:
+    no IIS error pages, request filtering, ASP.NET pages or IIS log keys."""
+    ctx, servers, port = await start_server(server_header="Microsoft-IIS/10.0")
+    try:
+        for path in ("/x/test.aspx", "/web.config", "/Default.aspx", "/" + "a/" * 400 + "x"):
+            status, headers, body = await req(port, "GET", path)
+            assert headers["server"] == "Microsoft-IIS/10.0"
+            assert b"Runtime Error" not in body and b"File or directory not found" not in body
+            assert "x-powered-by" not in headers
+        await settle()
+        for e in events(ctx, "command"):
+            for key in ("iis_substatus", "aspnet_error", "path_tail", "path_len",
+                        "path_truncated"):
+                assert key not in e["data"], key
+        assert events(ctx, "command")[2]["data"]["path"] == "/Default.aspx"
+    finally:
+        await stop(servers)
+
+
+def test_path_record_cuts_between_escapes_and_marks_truncation():
+    from listeners.events import clean
+
+    assert http.path_record("/short") == {"path": "/short"}
+    path = "/" + "\x1b[31m" * 200 + "/end.q7x"
+    rec = http.path_record(path)
+    assert rec["path_truncated"] is True and rec["path_len"] == len(path)
+    for part in (rec["path"], rec["path_tail"]):
+        logged = clean(part)
+        assert len(logged) <= 500 and not logged.endswith(("\\", "\\x", "\\x1"))
+        assert logged == clean(part, cap=10_000)              # nothing cut by the writer
+    assert path.startswith(rec["path"]) and path.endswith(rec["path_tail"])
+
+
+def test_truncated_paths_match_indicators_part_by_part():
+    import datetime
+
+    from agents.indicators import Indicator, _path_hit
+    from agents.sessions import HttpRequest
+
+    r = HttpRequest(ts=datetime.datetime.now(), conn="c", path="/a/../../..",
+                    path_tail="../Windows/WinSxS/x.q7x", path_len=1216, path_truncated=True)
+    def ind(value, match):
+        return Indicator(id="test-path", type="path", match=match, value=value, label="t",
+                         confidence="low", reported="2026-12-11",
+                         sources=["https://example.com/x"])
+    assert _path_hit(ind("/WinSxS/", "contains"), r)
+    assert _path_hit(ind("/a/", "prefix"), r) and not _path_hit(ind("../Windows", "prefix"), r)
+    assert not _path_hit(ind("/a/../../..", "exact"), r)

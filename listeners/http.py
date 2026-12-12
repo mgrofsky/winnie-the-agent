@@ -321,6 +321,9 @@ class HttpCfg:
     default_documents: tuple = ()
     linux_lures: bool = True
     cookie_name: str = "session_id"
+    # IIS behavior (error pages, request filtering, ASP.NET, IIS log keys): only on an OS
+    # profile whose web server is IIS, never from a Server header alone.
+    iis: bool = False
 
 
 DEFAULT_PAGES = [SimpleNamespace(path="/dashboard", title="Dashboard", requires_login=True,
@@ -342,7 +345,8 @@ def _profile_cfg(cfg: HttpCfg, svc, profile) -> None:
     if profile is None:
         return
     web = profile.http
-    if is_iis(cfg.server):
+    cfg.iis = web.style == "iis" and is_iis(cfg.server)
+    if cfg.iis:
         cfg.powered_by, cfg.aspnet_version = web.powered_by, web.aspnet_version
         cfg.default_documents = web.default_documents
         cfg.cookie_name = "ASP.NET_SessionId"
@@ -609,10 +613,12 @@ APACHE_MESSAGES = {403: "You don't have permission to access this resource.",
                    404: "The requested URL was not found on this server."}
 
 
-def error_page(status: int, server: str, host: str = "localhost", port: int = 80) -> bytes:
+def error_page(status: int, server: str, host: str = "localhost", port: int = 80,
+               iis: bool = False) -> bytes:
     """The server's own error page: IIS's behind an IIS Server header, Apache's for a 403 or
-    404 behind an Apache Server header, nginx's otherwise."""
-    if is_iis(server):
+    404 behind an Apache Server header, nginx's otherwise. ``iis``: IIS's page (an OS profile
+    with IIS, ``HttpCfg.iis``)."""
+    if iis:
         if status == 400:
             return HTTPSYS_400
         title, detail = IIS_ERRORS.get(status, (f"{status} - {REASONS.get(status, 'Error')}.",
@@ -1124,10 +1130,10 @@ class Exchange:
             self.log.update({"signal": "http_proxy_attempt", "high_signal": True,
                              "route": "proxy"})
             self.close = True
-            return 400, error_page(400, cfg.server), "text/html", []
+            return 400, error_page(400, cfg.server, iis=cfg.iis), "text/html", []
         self.authenticate()
         self.recognise_marker()
-        if is_iis(cfg.server):
+        if cfg.iis:
             answer = self.iis_front()
             if answer is not None:
                 return answer
@@ -1144,7 +1150,7 @@ class Exchange:
                 return 200, self.login_page(), "text/html; charset=utf-8", []
             if method == "POST":
                 return self.form_login()
-            return 405, error_page(405, cfg.server), "text/html", []
+            return 405, error_page(405, cfg.server, iis=cfg.iis), "text/html", []
         if path == "/logout":
             self.log["route"] = "logout"
             sid = parse_cookies(req.header("cookie")).get(cfg.cookie_name)
@@ -1271,10 +1277,10 @@ class Exchange:
             port = int(m.group(2)) if m.group(2) and 0 < int(m.group(2)) < 65536 else 80
         ctype = "text/html; charset=iso-8859-1" if is_apache(self.cfg.server) and status in \
             APACHE_MESSAGES else "text/html"
-        return status, error_page(status, self.cfg.server, host, port), ctype, []
+        return status, error_page(status, self.cfg.server, host, port, iis=self.cfg.iis), ctype, []
 
     async def unknown_path(self, method: str) -> tuple[int, bytes, str, list]:
-        if is_iis(self.cfg.server) and aspnet_path(self.req.path):
+        if self.cfg.iis and aspnet_path(self.req.path):
             self.log["route"] = "aspnet_not_found"
             return self.aspnet_error(404)
         canned = self.canned(method)
@@ -1353,7 +1359,7 @@ class Exchange:
             return self.error(404)
         self.log["canned"] = "file"
         if method != "GET":     # a static file answers other methods with 405
-            return 405, error_page(405, self.cfg.server), "text/html", []
+            return 405, error_page(405, self.cfg.server, iis=self.cfg.iis), "text/html", []
         if names:
             self.log.update(lure=path, lure_tokens=",".join(names)[:200])
         elif env_name is not None:      # .env.example: the lure without a token
@@ -1487,7 +1493,7 @@ class Exchange:
                 if page.lure:
                     self.ev["lure_id"] = page.lure
                 if method != "GET":
-                    return 405, error_page(405, self.cfg.server), "text/html", []
+                    return 405, error_page(405, self.cfg.server, iis=self.cfg.iis), "text/html", []
                 ctype = page.content_type + ("; charset=utf-8" if page.content_type.startswith(
                     TEXT_TYPES) else "")
                 headers = [("Content-Security-Policy", SITE_CSP)] \
@@ -1531,7 +1537,7 @@ class Exchange:
         if method == "GET":
             return 200, self.site_login_page(), ctype, headers
         if method != "POST":
-            return 405, error_page(405, self.cfg.server), "text/html", []
+            return 405, error_page(405, self.cfg.server, iis=self.cfg.iis), "text/html", []
         fields = self.body_fields()
         self.log["form_keys"] = ",".join(sorted(fields))[:200]
         user = fields.get(login.fields.user_input)
@@ -1667,7 +1673,7 @@ class Exchange:
         self.log["route"] = "asset"
         self.ev["lure_id"] = asset.lure
         if self.req.method not in ("GET", "HEAD"):
-            return 405, error_page(405, self.cfg.server), "text/html", []
+            return 405, error_page(405, self.cfg.server, iis=self.cfg.iis), "text/html", []
         if self.cfg.markers and "{marker:" in text:
             text = self.fill_markers(text)
         body = text.encode("utf-8")
@@ -1676,14 +1682,14 @@ class Exchange:
         digest = hashlib.sha256(f"{self.cfg.hostname}|{asset.path}".encode()).digest()
         mtime = ASSET_MTIME_BASE + int.from_bytes(digest[:4], "big") % 7_000_000
         # IIS's ETag is the file time (100 ns since 1601) in hex and a change number.
-        etag = (f'"{(mtime + 11_644_473_600) * 10_000_000:x}:0"' if is_iis(self.cfg.server)
+        etag = (f'"{(mtime + 11_644_473_600) * 10_000_000:x}:0"' if self.cfg.iis
                 else f'"{mtime:x}-{len(body):x}"')
         headers = [("Last-Modified", email.utils.formatdate(mtime, usegmt=True)),
                    ("ETag", etag),
                    ("Cache-Control", "no-cache" if asset.kind == "runtime_config"
                     else "public, max-age=31536000, immutable"),
                    ("Accept-Ranges", "bytes")]
-        if is_iis(self.cfg.server):     # IIS's static file handler: Last-Modified, Accept-Ranges, ETag
+        if self.cfg.iis:     # IIS's static file handler: Last-Modified, Accept-Ranges, ETag
             headers = [headers[2], headers[0], headers[3], headers[1]]
         return 200, body, asset_type(asset), headers
 
@@ -1844,6 +1850,40 @@ def validate_http_answer(raw: Any, schema: type[LlmHttpAnswer] = LlmHttpAnswer
         return None
 
 
+LOGGED_PATH_CHARS = 500     # logged characters (control characters escaped) per path part
+
+
+def _escaped_len(ch: str) -> int:
+    """How many characters ``listeners.events.clean`` writes for ``ch``."""
+    code = ord(ch)
+    return 4 if code < 0x20 or code == 0x7F or 0x80 <= code < 0xA0 else 2 if ch == "\\" else 1
+
+
+def _fit(text: str, limit: int) -> int:
+    """How many leading characters of ``text`` fit in ``limit`` logged characters, so a cut
+    never falls inside an escape."""
+    used = 0
+    for i, ch in enumerate(text):
+        used += _escaped_len(ch)
+        if used > limit:
+            return i
+    return len(text)
+
+
+def path_record(path: str) -> dict:
+    """The path fields of an IIS-profile event. A path whose logged form fits is ``path``
+    alone. A longer one (a dot-segment traversal) is its head in ``path`` and its end, where
+    the target of the traversal is, in ``path_tail``, with ``path_len`` (the full length)
+    and ``path_truncated``: two parts of a path, never one string that looks whole. Cuts
+    fall between characters as logged, never inside an escape."""
+    head = _fit(path, LOGGED_PATH_CHARS)
+    if head == len(path):
+        return {"path": path}
+    tail = _fit(path[::-1], LOGGED_PATH_CHARS)
+    return {"path": path[:head], "path_tail": path[max(head, len(path) - tail):],
+            "path_len": len(path), "path_truncated": True}
+
+
 async def handle(conn: Conn) -> None:
     settings = conn.ctx.service("http")
     cfg = build_cfg(conn.ctx, settings)
@@ -1857,8 +1897,8 @@ async def handle(conn: Conn) -> None:
                 exc = HttpError(400, "parse_error")
             conn.emit("error", "Malformed HTTP request", data={"reason": exc.reason,
                                                                "status": exc.status})
-            page = error_page(exc.status, cfg.server)
-            if is_iis(cfg.server):
+            page = error_page(exc.status, cfg.server, iis=cfg.iis)
+            if cfg.iis:
                 await conn.write(iis_response(exc.status, cfg.server, page, "text/html", [],
                                               False, False, []))
             else:
@@ -1868,6 +1908,7 @@ async def handle(conn: Conn) -> None:
             return
         if not conn.command():
             return
+        sent_path = req.path          # routing may rewrite req.path; the log keeps this
         req_cfg, host = cfg_for(cfg, req)
         ex = Exchange(conn, req_cfg, req, host)
         status, body, ctype, headers = await ex.respond()
@@ -1876,7 +1917,7 @@ async def handle(conn: Conn) -> None:
         keep = keep and not ex.close
         if ex.set_cookie:
             headers.append(("Set-Cookie", ex.set_cookie))
-        if is_iis(cfg.server):
+        if cfg.iis:
             await conn.write(iis_response(status, cfg.server, body, ctype, headers, keep,
                                           req.method == "HEAD", ex.powered_headers()))
         else:
@@ -1885,12 +1926,10 @@ async def handle(conn: Conn) -> None:
         nreq = conn.state["http_req"] = conn.state.get("http_req", 0) + 1
         # Order matters: the event keeps its first 32 keys, so the request line, route and
         # evidence come before optional headers and body fields.
-        data = {"method": req.method, "path": req.path[:500], "query": req.query[:500],
+        data = {"method": req.method, "path": sent_path[:500], "query": req.query[:500],
                 "status": status, "host": req.header("host") or ""}
-        if len(req.path) > 500 and is_iis(cfg.server):
-            # An overlong path (a dot-segment traversal) keeps its end too, where the target
-            # of the traversal is; ``agents.sessions`` joins the two.
-            data["path_tail"] = req.path[500:][-500:]
+        if cfg.iis:
+            data.update(path_record(sent_path))
         data.update(ex.site_fields())
         for k in ("route", "rung"):
             if k in ex.log:

@@ -222,6 +222,21 @@ class IndicatorMatch(Classed):
         return self.klass or ("framework" if self.framework else "tool")
 
 
+def _path_hit(ind: Indicator, r) -> bool:
+    """A path indicator against a request. A truncated path (``path_truncated``: the head in
+    ``path``, the end in ``path_tail``) is matched part by part: a substring in either part,
+    a prefix in the head, a suffix in the end, and never an exact match."""
+    if not getattr(r, "path_truncated", False):
+        return _hit(ind, r.path)
+    if ind.match == "exact":
+        return False
+    if ind.match == "prefix":
+        return _hit(ind, r.path)
+    if ind.match == "suffix":
+        return _hit(ind, r.path_tail)
+    return _hit(ind, r.path) or _hit(ind, r.path_tail)
+
+
 def _hit(ind: Indicator, value: str) -> bool:
     if ind.type in EXACT_CASE_TYPES:
         want = ind.value
@@ -284,7 +299,7 @@ class IndicatorSet:
             elif ind.type == "rdns":
                 n = sum(1 for h in hosts if _hit(ind, h))
             elif ind.type == "path":
-                n = sum(1 for r in requests if _hit(ind, r.path))
+                n = sum(1 for r in requests if _path_hit(ind, r))
             elif ind.type == "query":
                 n = sum(1 for r in requests if r.query and _hit(ind, r.target))
             elif ind.type == "body":

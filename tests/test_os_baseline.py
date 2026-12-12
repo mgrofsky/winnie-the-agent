@@ -38,7 +38,11 @@ SHELL_LINES = ("uname -a", "cat /etc/os-release", "cat /etc/issue", "cat /proc/v
 HTTP_PATHS = ("/", "/no-such-page", "/index.html", "/default.aspx", "/x/test.aspx",
               "/handler.ashx", "/web.config", "/.env", "/robots.txt", "/wp-login.php",
               "/server-status", "/iisstart.htm", "/aspnet_client/", "/trace.axd",
-              "/etc/passwd")
+              "/etc/passwd", "/" + "../" * 400 + "Windows/WinSxS/amd64_x/shell.q7x")
+# Event fields that differ per run: when, which connection, which ports.
+EVENT_VOLATILE = ("timestamp", "task_name", "src_port", "dst_port")
+# A pack without ``os`` whose HTTP Server header names IIS: the header changes, nothing else.
+IIS_HEADER = "iis_header"
 
 VOLATILE = [
     (re.compile(r"(Date|Set-Cookie|Last-Modified|ETag|Expires): [^\r\n]*"), r"\1: <v>"),
@@ -54,6 +58,17 @@ def _norm(text: str) -> str:
     for pattern, repl in VOLATILE:
         text = pattern.sub(repl, text)
     return text
+
+
+def _events(ctx) -> list[str]:
+    """The events a trap logged: every key and value but the per-run ones, normalised."""
+    out = []
+    for e in ctx.writer.events:
+        kept = {k: v for k, v in e.items() if k not in EVENT_VOLATILE}
+        text = re.sub(r'"session": "[0-9a-f]{32}"', '"session": "<v>"',
+                      json.dumps(kept, sort_keys=True))
+        out.append(_norm(text))
+    return out
 
 
 def _ctx(scen) -> ListenerContext:
@@ -218,6 +233,9 @@ async def _wire(scen) -> dict:
             finally:
                 for s in servers:
                     s.close()
+        await asyncio.sleep(0.1)          # the last close events
+        if name in out:
+            out[f"{name}:events"] = _events(ctx)
     return out
 
 
@@ -234,8 +252,16 @@ def _mask(obj, tokens: dict[str, str]):
     return obj
 
 
+def _load(name):
+    if name == IIS_HEADER:
+        scen = load_scenario("saas", seed=SEED)
+        scen.scenario.services.http.server_header = "Microsoft-IIS/10.0"
+        return scen
+    return load_scenario(name, seed=SEED) if name else None
+
+
 async def _snapshot(name):
-    scen = load_scenario(name, seed=SEED) if name else None
+    scen = _load(name)
     snap = {"persona": _persona(scen), "sql": _sql(scen), "redis_info": _redis(scen),
             "settings": _settings(scen), "wire": await _wire(scen)}
     return _mask(snap, scen.recognised_tokens() if scen else {})
@@ -250,7 +276,7 @@ def _no_os(name: str) -> bool:
 
 
 # The packs that name no OS profile; a pack with one is not part of the baseline.
-NAMES = [None] + [n for n in list_scenarios() if _no_os(n)]
+NAMES = [None] + [n for n in list_scenarios() if _no_os(n)] + [IIS_HEADER]
 
 
 @pytest.fixture(scope="module")
