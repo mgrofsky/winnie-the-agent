@@ -378,7 +378,9 @@ async def start_server():
         server_factory=MySSHServer,
         server_host_keys=resolve_runtime_path(config['ssh'].get("host_priv_key", "ssh_host_key")),
         process_factory=lambda process: handle_client(process, MySSHServer()),
-        server_version=config['ssh'].get("server_version_string", "SSH-2.0-OpenSSH_8.2p1 Ubuntu-4ubuntu0.3"),
+        # agent layer: an OS profile's identification replaces the configured one
+        server_version=agent_hooks.server_version(
+            config['ssh'].get("server_version_string", "SSH-2.0-OpenSSH_8.2p1 Ubuntu-4ubuntu0.3")),
         login_timeout=config['ssh'].getint("login_timeout", 60),  # agent layer: bound pre-auth slots
     )
 
@@ -565,7 +567,8 @@ def with_cache_point_fallback(cached, plain):
     return runnable
 
 def get_prompts(prompt: Optional[str], prompt_file: Optional[str]) -> dict:
-    system_prompt = config['llm']['system_prompt']
+    # agent layer: an OS profile's system prompt replaces the configured (Linux) one
+    system_prompt = agent_hooks.os_system_prompt(config['llm']['system_prompt'])
     if prompt is not None:
         if not prompt.strip():
             print("Error: The prompt text cannot be empty.", file=sys.stderr)

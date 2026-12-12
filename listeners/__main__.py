@@ -36,9 +36,10 @@ def _resolve(base: Path, value: str) -> str:
     return str(p if p.is_absolute() else base / p)
 
 
-def _telnet_persona(config: ConfigParser, base: Path):
+def _telnet_persona(config: ConfigParser, base: Path, scenario=None):
     """Build the SSH persona chain for telnet (same code path as SSH). Best effort.
-    Returns (chain, the dict holding its per-session chat histories)."""
+    Returns (chain, the dict holding its per-session chat histories). ``scenario``'s OS
+    profile supplies the system prompt when it has one."""
     ssh_dir = REPO_ROOT / "SSH"
     if str(ssh_dir) not in sys.path:
         sys.path.insert(0, str(ssh_dir))
@@ -52,6 +53,8 @@ def _telnet_persona(config: ConfigParser, base: Path):
         raise FileNotFoundError("[llm] prompt_file not found")
     prompts = ssh_server.get_prompts(None, prompt_file)
     from agents import hooks
+
+    prompts["system_prompt"] = hooks.os_system_prompt(prompts["system_prompt"], scenario)
 
     hooks.note_persona_prompts(prompts["system_prompt"], prompts["user_prompt"])
     chain = ssh_server.build_message_history(prompts["system_prompt"], prompts["user_prompt"])
@@ -131,7 +134,7 @@ def build_context(config: ConfigParser, base: Path, scenario_name: Optional[str]
     if ctx.settings["telnet"].enabled and model_use and hooks.provider_unavailable(config) is None \
             and str(section.get("telnet_persona", "true")).lower() in ("1", "true", "yes", "on"):
         try:
-            ctx.persona_history, ctx.persona_sessions = _telnet_persona(config, base)
+            ctx.persona_history, ctx.persona_sessions = _telnet_persona(config, base, scenario)
         except Exception as exc:  # noqa: BLE001 - telnet falls back to the static shell
             log.warning("telnet persona unavailable: %s", type(exc).__name__)
     return ctx
