@@ -111,20 +111,32 @@ def canned_shell(ctx: ListenerContext, user: str, line: str, cwd: str,
     return _crlf(out), False
 
 
+def _windows(ctx: ListenerContext) -> bool:
+    """True when the scenario names a Windows OS profile (``[identity] os``)."""
+    prof = getattr(ctx.scenario, "os_profile", None) if ctx.scenario is not None else None
+    return prof is not None and prof.windows
+
+
+# What Microsoft Telnet Server prints after a login, before the first prompt.
+WINDOWS_WELCOME = ("*" + "=" * 63 + "\r\nMicrosoft Telnet Server.\r\n*" + "=" * 63 + "\r\n")
+
+
 async def _login(conn: Conn, reader: TelnetReader, host: str) -> Optional[str]:
+    windows = _windows(conn.ctx)
     for _ in range(MAX_LOGIN_TRIES):
-        await conn.write(f"{host} login: ")
+        await conn.write("login: " if windows else f"{host} login: ")
         user = (await reader.readline()).strip()
         if not conn.command():
             return None
         if not user:
             continue
-        await conn.write(bytes([IAC, WILL, ECHO]) + b"Password: ")
+        await conn.write(bytes([IAC, WILL, ECHO]) + (b"password: " if windows else b"Password: "))
         password = await reader.readline()
         await conn.write(bytes([IAC, WONT, ECHO]) + b"\r\n")
         if conn.login(user, password):
             return user
-        await conn.write("\r\nLogin incorrect\r\n")
+        await conn.write("\r\nThe handle is invalid.\r\n\r\nLogin Failed\r\n\r\n" if windows
+                         else "\r\nLogin incorrect\r\n")
     return None
 
 
@@ -215,9 +227,37 @@ async def _persona_session(conn: Conn, reader: TelnetReader, user: str) -> None:
         hooks.session_close(conn.task_name, ctx.persona_sessions)
 
 
+async def _windows_session(conn: Conn, reader: TelnetReader, user: str) -> None:
+    """The deterministic cmd.exe (``agents.winshell``) behind Microsoft Telnet Server."""
+    from agents import winshell
+    from agents.shell import Session
+
+    host = winshell.host_for(conn.ctx.scenario, conn.ctx.seed)
+    session = Session(cwd=host.home(user))
+    await conn.write(WINDOWS_WELCOME)
+    while True:
+        await conn.write(f"{session.cwd}>")     # Telnet Server's cmd.exe: the plain $P$G prompt
+        line = await reader.readline()
+        if not conn.command():
+            return
+        text = line.strip()
+        if text.lower() in ("exit", "logout"):
+            return
+        out = "" if not text else winshell.reply(host, text, user=user, interactive=True,
+                                                 cwd=session.cwd, src_ip=conn.src_ip,
+                                                 session=session)
+        conn.emit("command", "Telnet input", username=user,
+                  data={"input": line, "response": _logged(out), "persona": False})
+        conn.capture("telnet_input", line)
+        await conn.write(_wire(_crlf(out)))
+
+
 async def _canned_session(conn: Conn, reader: TelnetReader, user: str) -> None:
     from agents.shell import Session, prompt_path
 
+    if _windows(conn.ctx):
+        await _windows_session(conn, reader, user)
+        return
     host, os_name, _ = _identity(conn.ctx)
     home = "/root" if user == "root" else f"/home/{user}"
     sigil = "#" if user == "root" else "$"

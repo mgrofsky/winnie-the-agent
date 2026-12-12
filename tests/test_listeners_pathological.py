@@ -872,3 +872,53 @@ def test_iis_request_filtering_is_linear():
     assert iis_filtered("/" + "." * 8000) is None
     assert aspnet_path("/" + "a." * 4000 + "aspx")
     assert time.monotonic() - started < 0.5
+
+
+# Lines for the cmd.exe shell (``agents.winshell``) behind Telnet on the Windows profile.
+WINDOWS_SHELL_LINES = [
+    _line(b"cd ", b"..\\" * 1300),
+    _line(b"cd ", b"C:" * 1900),
+    _line(b"dir ", b"a\\" * 1900),
+    _line(b"type ", b"\\" * 3900),
+    _line(b"dir ", b"\\\\?\\" * 950),
+    _line(b"cd \"", b"\"" * 3900),
+    _line(b"", b"%" * 3900),
+    _line(b"echo ", b"^" * 3900),
+    _line(b"", b"&" * 3900),
+    _line(b"cd ", b"x\\.." * 900),
+]
+
+
+async def test_telnet_windows_shell_survives_pathological_lines(tmp_path):
+    from tests.os_helpers import _ctx, _scenario, _start as start_profile
+
+    scen = _scenario("windows-server-2022")
+    ctx = _ctx(scen)
+    servers, port = await start_profile(ctx, "telnet", scen)
+    try:
+        result = await hammer(port, WINDOWS_SHELL_LINES,
+                              preamble=[b"Administrator\r\n", b"pw\r\n"])
+    finally:
+        for s in servers:
+            s.close()
+    assert result.worst_payload_seconds < PAYLOAD_BOUND, result
+    assert result.worst_probe_seconds < PROBE_BOUND, result
+
+
+def test_winshell_answers_are_linear_in_line_length():
+    from agents import winshell
+    from agents.shell import Session
+    from tests.os_helpers import _scenario
+
+    host = winshell.host_for(_scenario("windows-server-2022"), "s")
+    for unit in ("..\\", "a\\", "C:", "\\\\?\\", "x\\..", "\"", "%"):
+        timings = []
+        for n in (200, 1600):
+            line = "cd " + unit * n
+            started = time.perf_counter()
+            for _ in range(5):
+                winshell.answer(host, line, session=Session())
+                winshell.answer(host, "dir " + unit * n, session=Session())
+                winshell.prompt_directory(unit * n + ">")
+            timings.append(time.perf_counter() - started)
+        assert timings[1] < max(0.05, timings[0] * 30), (unit, timings)

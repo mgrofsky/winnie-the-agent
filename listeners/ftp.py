@@ -60,6 +60,93 @@ PROFTPD_COMMANDS = ("CWD XCWD CDUP XCUP SMNT* QUIT PORT PASV EPRT EPSV ALLO* RNF
                     "MDTM RMD XRMD MKD XMKD PWD XPWD SIZE SYST HELP NOOP FEAT OPTS HOST CLNT "
                     "AUTH* CCC* CONF* ENC* MIC* PBSZ* PROT* TYPE STRU MODE RETR STOR STOU APPE "
                     "REST ABOR RANG USER PASS ACCT* REIN* LIST NLST STAT SITE MLSD MLST").split()
+# Microsoft FTP Service (an OS profile with ftp listing "dos"): its reply in place of each
+# vsftpd one, exact or by prefix. A reply not listed is sent as it is.
+IIS_REPLIES = {
+    "331 Please specify the password.": "331 Password required",
+    "230 Login successful.": "230 User logged in.",
+    "230 Already logged in.": "230 User logged in.",
+    "530 Login incorrect.": "530 User cannot log in.",
+    "530 Can't change to another user.": "530 User cannot log in.",
+    "503 Login with USER first.": "503 Login with USER first.",
+    "200 NOOP ok.": "200 NOOP command successful.",
+    "200 Always in UTF8 mode.": "200 OPTS UTF8 command successful - UTF8 encoding now ON.",
+    "225 No transfer to ABOR.": "225 ABOR command successful.",
+    "250 Directory successfully changed.": "250 CWD command successful.",
+    "550 Failed to change directory.": "550 The system cannot find the file specified. ",
+    "200 Switching to ASCII mode.": "200 Type set to A.",
+    "200 Switching to Binary mode.": "200 Type set to I.",
+    "200 Mode set to S.": "200 MODE S command successful.",
+    "200 Structure set to F.": "200 STRU F command successful.",
+    "550 Could not get file size.": "550 The system cannot find the file specified. ",
+    "550 Could not get file modification time.": "550 The system cannot find the file specified. ",
+    "550 Failed to open file.": "550 The system cannot find the file specified. ",
+    "250 Delete operation successful.": "250 DELE command successful.",
+    "550 Delete operation failed.": "550 The system cannot find the file specified. ",
+    "550 Create directory operation failed.": "550 Cannot create a file when that file already exists. ",
+    "350 Ready for RNTO.": "350 Requested file action pending further information.",
+    "550 RNFR command failed.": "550 The system cannot find the file specified. ",
+    "503 RNFR required first.": "503 Bad sequence of commands.",
+    "550 Rename failed.": "550 Access is denied. ",
+    "250 Rename successful.": "250 RNTO command successful.",
+    "550 Permission denied.": "550 Access is denied. ",
+    "500 Unknown command.": "500 Command not understood.",
+    "202 ALLO command ignored.": "202 ALLO command successful.",
+    "550 Remove directory operation failed.": "550 The directory is not empty. ",
+    "250 Remove directory operation successful.": "250 RMD command successful.",
+    "425 Use PORT or PASV first.": "425 Cannot open data connection.",
+    "425 Failed to establish connection.": "425 Cannot open data connection.",
+    "425 Could not listen for passive connection.": "425 Cannot open data connection.",
+    "226 Directory send OK.": "226 Transfer complete.",
+    "421 Too many commands, closing control connection.": "421 Terminating connection.",
+    "500 Illegal PORT command.": "501 Server cannot accept argument.",
+    "500 Unknown SITE command.": "500 Invalid SITE command.",
+}
+IIS_PREFIXES = (
+    ("150 ", "125 Data connection already open; Transfer starting."),
+    ("211 FTP server status:", "211 FTP server status: connected"),
+)
+IIS_FEATURES = ["LANG EN*", "UTF8", "AUTH TLS;TLS-C;SSL;TLS-P;", "PBSZ", "PROT C;P;", "CCC",
+                "HOST", "SIZE", "MDTM", "REST STREAM"]
+IIS_HELP = ("214-The following commands are recognized (* ==>'s unimplemented).\r\n"
+            "    ABOR\r\n    ACCT\r\n    ADAT *\r\n    ALLO\r\n    APPE\r\n    AUTH\r\n"
+            "    CCC\r\n    CDUP\r\n    CENC *\r\n    CONF *\r\n    CWD\r\n    DELE\r\n"
+            "    ENC *\r\n    EPRT\r\n    EPSV\r\n    FEAT\r\n    HELP\r\n    HOST\r\n"
+            "    LANG\r\n    LIST\r\n    MDTM\r\n    MIC *\r\n    MKD\r\n    MODE\r\n"
+            "    NLST\r\n    NOOP\r\n    OPTS\r\n    PASS\r\n    PASV\r\n    PBSZ\r\n"
+            "    PORT\r\n    PROT\r\n    PWD\r\n    QUIT\r\n    REIN\r\n    REST\r\n"
+            "    RETR\r\n    RMD\r\n    RNFR\r\n    RNTO\r\n    SITE\r\n    SIZE\r\n"
+            "    SMNT\r\n    STAT\r\n    STOR\r\n    STOU\r\n    STRU\r\n    SYST\r\n"
+            "    TYPE\r\n    USER\r\n    XCUP\r\n    XCWD\r\n    XMKD\r\n    XPWD\r\n"
+            "    XRMD\r\n214 HELP command successful.\r\n")
+
+
+def iis_reply(text: str) -> str:
+    """``text`` as Microsoft FTP Service words it (``IIS_REPLIES``, ``IIS_PREFIXES``)."""
+    if text in IIS_REPLIES:
+        return IIS_REPLIES[text]
+    if text.startswith("257 ") and text.endswith(" is the current directory"):
+        return text.replace(" is the current directory", " is current directory.")
+    if text.startswith("257 ") and text.endswith(" created"):
+        return text[:-len(" created")] + " directory created."
+    if text.startswith("350 Restart position accepted ("):
+        return f"350 Restarting at {text[31:].rstrip(').')}."
+    for prefix, said in IIS_PREFIXES:
+        if text.startswith(prefix):
+            return said
+    return text
+
+
+def dos_line(name: str, is_dir: bool, size: int, mtime: str) -> str:
+    """One LIST line in IIS's MS-DOS style: ``03-02-26  09:14AM  <DIR>  name``."""
+    date, _, clock = mtime.partition(" ")
+    y, mo, d = date.split("-")
+    hh, _, mm = (clock or "00:00").partition(":")
+    hour = int(hh)
+    stamp = f"{mo}-{d}-{y[2:]}  {hour % 12 or 12:02d}:{mm}{'AM' if hour < 12 else 'PM'}"
+    return f"{stamp}       <DIR>          {name}" if is_dir else f"{stamp} {size:>20} {name}"
+
+
 VSFTPD_VERSION_RE = re.compile(r"vsftpd\s+(\d{1,2}\.\d{1,2}\.\d{1,2})", re.IGNORECASE)
 PROFTPD_NAME_RE = re.compile(r"proftpd[^()]*\(([\x20-\x27\x2a-\x7e]{1,64})\)", re.IGNORECASE)
 
@@ -166,7 +253,11 @@ def build_tree(ctx: ListenerContext, ip: Optional[str] = None) -> Tree:
                                                        else _gen_size(f.path))
             files[f.path] = Entry(content, size, f.mtime or DEFAULT_MTIME)
     if sc is not None:
+        prof = getattr(sc, "os_profile", None)
         for p in sc.lures():
+            if prof is not None and prof.windows:
+                # the lure's Windows path, as the FTP site's root on C:\ shows it
+                p = "/" + prof.path(p)[3:].replace("\\", "/")
             files.setdefault(p, Entry(None, _gen_size(p), DEFAULT_MTIME))
     if not files:
         for p, text in DEFAULT_TREE.items():
@@ -399,6 +490,10 @@ class FtpSession:
         self.retr_max = svc.retr_max_bytes if svc is not None else 65536
         banner = settings.banner or DEFAULT_BANNER
         self.family = "proftpd" if "proftpd" in banner.lower() else "vsftpd"
+        scen = self.ctx.scenario
+        prof = getattr(scen, "os_profile", None) if scen is not None else None
+        if prof is not None and prof.ftp.listing == "dos" and "microsoft" in banner.lower():
+            self.family = "iis"
         m = VSFTPD_VERSION_RE.search(banner)
         self.vsftpd_version = m.group(1) if m else "3.0.5"
         m = PROFTPD_NAME_RE.search(banner)
@@ -407,6 +502,8 @@ class FtpSession:
         self.admin = f"root@{host}"
 
     async def reply(self, text: str) -> None:
+        if self.family == "iis":
+            text = iis_reply(text)
         await self.conn.write(text + "\r\n")
 
     def path(self, arg: str) -> str:
@@ -457,10 +554,15 @@ class FtpSession:
             else:
                 await self.reply("530 Login incorrect.")
             return True
-        simple = {"SYST": "215 UNIX Type: L8", "NOOP": "200 NOOP ok.",
+        simple = {"SYST": "215 Windows_NT" if self.family == "iis" else "215 UNIX Type: L8",
+                  "NOOP": "200 NOOP ok.",
                   "OPTS": "200 Always in UTF8 mode.", "ABOR": "225 No transfer to ABOR."}
         if cmd in simple:
             await self.reply(simple[cmd])
+            return True
+        if cmd == "FEAT" and self.family == "iis":
+            await self.conn.write("211-Extended features supported:\r\n"
+                                  + "".join(f" {f}\r\n" for f in IIS_FEATURES) + "211 END\r\n")
             return True
         if cmd == "FEAT":
             await self.conn.write("211-Features:\r\n" + "".join(f" {f}\r\n" for f in FEATURES)
@@ -652,6 +754,9 @@ class FtpSession:
                          else "250 Remove directory operation successful.")
 
     async def help(self) -> None:
+        if self.family == "iis":
+            await self.conn.write(IIS_HELP)
+            return
         if self.family == "vsftpd":
             await self.conn.write(VSFTPD_HELP)
             return
@@ -663,6 +768,13 @@ class FtpSession:
     async def stat(self) -> None:
         mode = "ASCII" if self.ascii else "BINARY"
         ip = self.conn.src_ip
+        if self.family == "iis":
+            await self.conn.write("211-FTP Server status:\r\n"
+                                  f"     Connected to {ip}\r\n"
+                                  f"     Logged in as {self.user or ''}\r\n"
+                                  f"     TYPE: {mode}; STRUcture: File; transfer MODE: STREAM\r\n"
+                                  "     No data connection\r\n211 End of status.\r\n")
+            return
         if self.family == "proftpd":
             await self.conn.write(f"211-Status of '{self.server_name}'\r\n"
                                   f" Connected from {ip} ({ip})\r\n"
@@ -709,6 +821,9 @@ class FtpSession:
         sub, rest = sub.upper(), rest.strip()
         if self.family == "proftpd":
             await self.proftpd_site(sub[:32], rest)
+        elif self.family == "iis":
+            await self.reply("200 SITE command successful." if sub == "DIRSTYLE"
+                             else "500 Invalid SITE command.")
         elif sub == "HELP":
             await self.reply("214 CHMOD UMASK HELP")
         elif sub == "CHMOD":
@@ -776,6 +891,8 @@ class FtpSession:
                 rows.append(name)
             elif cmd == "MLSD":
                 rows.append(f"{_mlst_facts(is_dir, size, mtime)} {name}")
+            elif self.family == "iis":
+                rows.append(dos_line(name, is_dir, size, mtime))
             else:
                 mode = "drwxr-xr-x" if is_dir else "-rw-r--r--"
                 links = 2 if is_dir else 1

@@ -242,3 +242,34 @@ async def test_smtp_message_over_size_gets_552(smtp_server):
     assert await s.read() == "552 5.3.4 Error: message file too big\r\n"
     assert (await s("NOOP")).startswith("250")
     w.close()
+
+
+# ---- Windows Server profile: Exchange greeting and replies -----------------------------------
+
+async def test_smtp_on_windows_profile_speaks_as_exchange():
+    from tests.os_helpers import _ctx, _scenario, _start, _talk
+
+    scen = _scenario("windows-server-2022")
+    servers, port = await _start(_ctx(scen), "smtp", scen)
+    try:
+        text = await _talk(port, [b"EHLO client.example.com\r\n", b"MAIL FROM:<a@example.com>\r\n",
+                                  b"RCPT TO:<b@elsewhere.example>\r\n", b"QUIT\r\n"])
+    finally:
+        for s in servers:
+            s.close()
+    first = text.split("\r\n", 1)[0]
+    assert first.startswith("220 ") and " Microsoft ESMTP MAIL Service ready at " in first
+    assert "250-" in text and " Hello [127.0.0.1]\r\n" in text
+    assert "250 2.1.0 Sender OK" in text
+    assert "550 5.7.54 SMTP; Unable to relay recipient in non-accepted domain" in text
+    assert "221 2.0.0 Service closing transmission channel" in text
+    assert "Postfix" not in text and "Error:" not in text
+
+
+def test_exchange_reply_wording():
+    from listeners.smtp import exchange_reply
+
+    assert exchange_reply("250 2.0.0 Ok: queued as 4F2A1") == "250 2.6.0 Queued mail for delivery"
+    assert exchange_reply("535 5.7.8 Error: authentication failed: x") == \
+        "535 5.7.3 Authentication unsuccessful"
+    assert exchange_reply("250 something else") == "250 something else"

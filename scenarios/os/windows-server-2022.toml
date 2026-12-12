@@ -14,7 +14,7 @@ system_root = 'C:\Windows'
 telnet_banner = "Welcome to Microsoft Telnet Service"
 deny = ["Ubuntu", "Debian", "nginx", "Apache", "/home/", "/etc/", "/usr/", "/var/",
         "GNU/Linux", "Linux", "vsFTPd", "ProFTPD", "Postfix", "UNIX Type", "-bash",
-        "/bin/", "systemd", "x86_64-pc-linux", "gcc", "epoll", "/root", "~$", "command not found"]
+        "/bin/", "systemd", "x86_64-pc-linux", "by gcc", "epoll", "/root", "~$", "command not found"]
 
 [ssh]
 version = "OpenSSH_for_Windows_8.1"

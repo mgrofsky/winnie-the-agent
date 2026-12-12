@@ -894,3 +894,37 @@ def test_dropping_a_created_database_keeps_mysql_grants_and_drops_postgres_datab
     answers(p, "CREATE DATABASE loot", "CREATE ROLE app", "GRANT CONNECT ON DATABASE loot TO app",
             "GRANT SELECT ON users TO app", "DROP DATABASE loot")
     assert list(p.session_users[("role", "app", "")].privileges) == ["users"]
+
+
+# ---- OS profiles: version strings, paths and server properties ------------------------------
+
+@pytest.mark.parametrize("profile", ["windows-server-2022", "ubuntu-24.04", "debian-12"])
+def test_sql_engines_follow_the_os_profile(profile):
+    from configparser import ConfigParser
+    from types import SimpleNamespace
+
+    from listeners.base import resolve_settings
+    from scenarios.osprofile import load_profile
+    from tests.os_helpers import _ctx, _scenario
+
+    prof = load_profile(profile)
+    scen = _scenario(profile)
+    settings = resolve_settings(ConfigParser(), scen)
+    conn = SimpleNamespace(ctx=_ctx(scen), task_name="t")
+    pg = FakeSql(conn, "postgres", "admin", "", version=settings["postgres"].version)
+    assert pg.full_version() == prof.postgres.full_version.replace("{version}", prof.postgres.version)
+    assert pg.pg_params()["data_directory"] == prof.postgres.data_directory
+    my = FakeSql(conn, "mysql", "admin", "", version=settings["mysql"].version)
+    v = my.mysql_vars()
+    assert v["version"] == prof.mysql.version and v["datadir"] == prof.mysql.datadir
+    assert v["version_compile_os"] == prof.mysql.compile_os
+    assert v["version_comment"] == prof.mysql.comment
+    ms = FakeSql(conn, "mssql", "sa", "", version=settings["mssql"].version)
+    assert ms.full_version().startswith("Microsoft SQL Server 2022")
+    assert ms.server_property("Edition") == prof.mssql.edition
+    assert ms.server_property("ProductUpdateLevel") == prof.mssql.update_level
+    if prof.windows:
+        assert "on Windows Server 2022 Standard" in ms.full_version()
+        assert "Visual C++" in pg.full_version() and "linux" not in pg.full_version().lower()
+    else:
+        assert "on Linux (" in ms.full_version()

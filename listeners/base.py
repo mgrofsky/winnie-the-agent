@@ -1006,6 +1006,8 @@ def resolve_settings(config: ConfigParser, scenario=None,
         if f"{name}_accept" in section:
             s.policy = LoginPolicy(accept=section.get(f"{name}_accept").strip(),
                                    after_n_min=s.policy.after_n_min, after_n_max=s.policy.after_n_max)
+        if scenario is not None:
+            _os_defaults(s, getattr(scenario, "os_profile", None))
         if name == "llm":
             _llm_settings(s, svc, section)
         if name == "http" and read_files:
@@ -1014,6 +1016,22 @@ def resolve_settings(config: ConfigParser, scenario=None,
                 s.env_lines = read_env_lines(path)
         out[name] = s
     return out
+
+
+# Services whose banner or version an OS profile supplies when the scenario sets none.
+_OS_BANNERS = {"ftp": lambda p: p.ftp.banner, "telnet": lambda p: p.telnet_banner}
+_OS_VERSIONS = {"mysql": lambda p: p.mysql.version, "postgres": lambda p: p.postgres.version,
+                "mssql": lambda p: p.mssql.version, "redis": lambda p: p.redis.version}
+
+
+def _os_defaults(s: ServiceSettings, profile) -> None:
+    """The OS profile's banner and version for a service the scenario leaves unset."""
+    if profile is None:
+        return
+    if s.banner is None and s.name in _OS_BANNERS:
+        s.banner = _OS_BANNERS[s.name](profile) or None
+    if s.version is None and s.name in _OS_VERSIONS:
+        s.version = _OS_VERSIONS[s.name](profile) or None
 
 
 def _llm_settings(s: ServiceSettings, svc, section) -> None:
