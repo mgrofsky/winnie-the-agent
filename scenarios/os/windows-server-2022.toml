@@ -114,8 +114,7 @@ config_file = 'C:\Program Files\Redis\redis.windows-service.conf'
 dir = 'C:\Program Files\Redis'
 
 [sip]
-# 3CX Phone System 18, the last release that ran on Windows (string written from the
-# documented User-Agent format, not captured; three version parts, as a four-part one
-# reads as an address to the repo hygiene check).
+# 3CX Phone System 18, the last release for Windows. The version has three parts; a
+# four-part one reads as an IP address.
 server = "3CXPhoneSystem 18.0.9"
 realm = "3CXPhoneSystem"

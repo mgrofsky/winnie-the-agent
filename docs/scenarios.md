@@ -440,9 +440,8 @@ Generator kinds: `seq`, `uuid`, `first_name`, `last_name`, `full_name`, `email`,
 
 `[identity] os` names an operating system profile. Every trap then presents that system: the
 SSH and Telnet shells, the HTTP server, the FTP, SMTP, SQL and Redis greetings and version
-strings, and the MCP trap's built-in tools. Without the key every trap behaves as it did
-before profiles existed; `tests/test_os_baseline.py` checks this byte for byte against a
-recording of the shipped scenarios.
+strings, and the MCP trap's built-in tools. Without the key, each trap takes its strings
+from the scenario and its built-in defaults.
 
 ```toml
 [identity]
@@ -474,9 +473,8 @@ shipped profiles.
   the client sent it. A path longer than the logged 500 characters is logged as its first
   500 in `path` and its last 500 in `path_tail`, with `path_len` (the full length) and
   `path_truncated`; the middle is not kept. Path indicators match either part, so a long
-  traversal (the NemesIIS `/WinSxS/` requests) still matches.
-- IIS behavior comes from the profile. A scenario without `os` that sets an IIS
-  `server_header` sends that header and nothing else changes.
+  traversal (the NemesIIS `/WinSxS/` requests) still matches. IIS behavior needs the
+  profile: in a scenario without `os`, an IIS `server_header` sets only the header.
 - **SSH and Telnet**: a cmd.exe shell (PowerShell when the profile's `ssh.shell` says so) with
   the `user@COMPUTER C:\path>` prompt OpenSSH for Windows sets, answered locally for `ver`,
   `hostname`, `whoami` (with `/all`, `/user`, `/groups`, `/priv`), `systeminfo`,
@@ -485,8 +483,8 @@ shipped profiles.
   as typed), and a `| find "text"` or `| findstr` filter over those answers. Linux commands
   get cmd.exe's "is not recognized" error. Users and lures appear under
   `C:\Users` and `C:\`. The model's system prompt and persona block come from the profile
-  and describe a Windows host; the configured `[llm] system_prompt` describes Linux and is
-  not used. Telnet is Microsoft Telnet Server's login and the same shell.
+  and describe a Windows host, in place of `[llm] system_prompt`. Telnet is Microsoft Telnet
+  Server's login and the same shell.
 - **FTP**: Microsoft FTP Service replies, `215 Windows_NT`, MS-DOS listings, IIS's `FEAT`,
   `HELP` and `STAT`. Scenario lures are listed at their Windows paths.
 - **SMTP**: the Exchange greeting with the date, Exchange's EHLO list and reply wording.
@@ -495,11 +493,11 @@ shipped profiles.
   canned command output is cmd.exe's. The model is told which system the server runs.
 - **SIP**: the `Server` header and digest realm of 3CX Phone System 18, a PBX that ran on
   Windows, in place of Asterisk's (unless the scenario sets `server_header` or `realm`).
-- The model-server trap does not name an operating system and is unchanged.
+- The model-server trap names no operating system.
 
 ### Overrides
 
-A scenario can still set any single value: `os_pretty_name`, `kernel`, a service's
+A scenario can set any single value: `os_pretty_name`, `kernel`, a service's
 `banner`, `version` or `server_header`, the SIP `realm`, `[ssh] version` (the SSH
 identification) and `[ssh] persona_prompt`. A value the scenario sets wins over the
 profile. `scenarios.check` reports a value that contradicts the profile,
@@ -518,10 +516,8 @@ Precedence, highest first:
 ### Adding a profile
 
 Copy one of `scenarios/os/*.toml`, change `name` to the file name, and fill every section.
-List the strings that must never appear on a host of this family in `deny`; the consistency
-test (`tests/test_os_consistency.py`) drives every trap on every shipped profile and fails
-on any of them. Run `uv run pytest -q -m "slow or not slow" tests/test_os_consistency.py
-tests/test_osprofile.py`.
+List in `deny` the strings a host of this family never shows. Check the profile with
+`uv run pytest -q -m "slow or not slow" tests/test_os_consistency.py tests/test_osprofile.py`.
 
 ### Known limits
 
@@ -529,14 +525,14 @@ tests/test_osprofile.py`.
   `nmap -O` or p0f read them) shows the sensor's own kernel, not Windows.
 - Microsoft removed the Telnet server from Windows Server after 2012 R2. A Telnet trap on the
   Windows profile answers as the older Telnet Server did.
-- Some strings were written from documented formats rather than captured from a running
-  server: the IIS 500 page text, the `iisstart.htm` body, the order of headers on IIS's plain
-  404, the FTP `SYST`, `STAT` and listing details, the Exchange EHLO list, Redis's
-  `os:Windows` line, the `ver` revision, `ipconfig`, `whoami` and `systeminfo` layouts, and
-  the OpenSSH for Windows prompt, Microsoft Telnet Server's login lines, and the 3CX
-  `Server` header.
-- When the model answers on the Windows profile, a reply that does not end in a cmd.exe
-  prompt is passed on as it came; the Linux prompt repairs do not apply.
+- The Windows profile sets these strings itself, and they can differ in detail from a given
+  real server's: the IIS 500 page text, the `iisstart.htm` body, the order of headers on
+  IIS's plain 404, the FTP `SYST`, `STAT` and listing details, the Exchange EHLO list,
+  Redis's `os:Windows` line, the `ver` revision, the `ipconfig`, `whoami` and `systeminfo`
+  layouts, the OpenSSH for Windows prompt, Microsoft Telnet Server's login lines, and the
+  3CX `Server` header.
+- On the Windows profile, a model reply that does not end in a cmd.exe prompt is sent as it
+  came, without prompt repair.
 - The deterministic Windows shell lists `C:\`, `C:\Users`, the profile folders,
   `C:\inetpub\wwwroot` and the folders of the scenario's lures. `dir` of any other folder,
   `C:\Windows` and `C:\ProgramData` among them, goes to the model, or offline to "Access is
