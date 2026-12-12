@@ -1669,3 +1669,33 @@ def test_truncated_paths_match_indicators_part_by_part():
     assert _path_hit(ind("/WinSxS/", "contains"), r)
     assert _path_hit(ind("/a/", "prefix"), r) and not _path_hit(ind("../Windows", "prefix"), r)
     assert not _path_hit(ind("/a/../../..", "exact"), r)
+
+
+async def test_iis_matches_api_routes_case_insensitively_and_keeps_parameter_case():
+    ctx, servers, port = await start_iis()
+    try:
+        status, headers, body = await req(port, "GET", "/API/V1/ECHO/MixedCase")
+        assert status == 200 and json.loads(body)["hello"] == "MixedCase"
+        status, _, _ = await req(port, "GET", "/Api/V1/Patients")
+        assert status == 401                       # the route's own auth, not a miss
+        status, headers, _ = await req(port, "GET", "/API/V1/nothing-here")
+        assert status == 401 and headers["content-type"] == "application/json"
+        await settle()
+        cmds = events(ctx, "command")[-3:]
+        assert [e["data"]["path"] for e in cmds] == [
+            "/API/V1/ECHO/MixedCase", "/Api/V1/Patients", "/API/V1/nothing-here"]
+        assert [e["data"].get("route") for e in cmds] == [
+            "/api/v1/echo/{name}", "/api/v1/patients", "api_unknown"]
+    finally:
+        await stop(servers)
+
+
+async def test_without_the_iis_profile_api_routes_stay_case_sensitive():
+    ctx, servers, port = await start_server()
+    try:
+        status, _, body = await req(port, "GET", "/API/V1/ECHO/x")
+        assert status == 404 and b"hello" not in body
+        status, _, body = await req(port, "GET", "/api/v1/echo/x")
+        assert status == 200
+    finally:
+        await stop(servers)

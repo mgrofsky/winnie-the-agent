@@ -724,13 +724,15 @@ def parse_json(body: bytes, max_depth: int = 32) -> Any:
         raise ValueError("nesting too deep") from None
 
 
-def route_regex(template: str) -> re.Pattern:
+def route_regex(template: str, nocase: bool = False) -> re.Pattern:
+    """A route template as a pattern; ``nocase`` (IIS) matches its literal segments in any
+    case, and the parameters keep the case the client sent."""
     rx, pos = "", 0
     for m in re.finditer(r"\{([A-Za-z_][A-Za-z0-9_]{0,63})\}", template):
         rx += re.escape(template[pos:m.start()]) + f"(?P<{m.group(1)}>[^/]{{1,200}})"
         pos = m.end()
     rx += re.escape(template[pos:])
-    return re.compile("^" + rx + "/?$")
+    return re.compile("^" + rx + "/?$", re.IGNORECASE if nocase else 0)
 
 
 def substitute(obj: Any, params: dict[str, str]) -> Any:
@@ -1119,8 +1121,10 @@ class Exchange:
                 "application/json", [("WWW-Authenticate", f'Basic realm="{realm}"')])
 
     def is_api_path(self) -> bool:
-        p = self.cfg.api_prefix
-        return bool(p) and (self.req.path == p or self.req.path.startswith(p.rstrip("/") + "/"))
+        p, path = self.cfg.api_prefix, self.req.path
+        if p and self.cfg.iis:                   # IIS paths are case-insensitive
+            p, path = p.lower(), path.lower()
+        return bool(p) and (path == p or path.startswith(p.rstrip("/") + "/"))
 
     # ---- dispatch -----------------------------------------------------------------------
 
@@ -1175,7 +1179,7 @@ class Exchange:
                 return 200, self.render_page(page), "text/html; charset=utf-8", []
         matched_path = None
         for route in cfg.routes:
-            m = route_regex(route.path).match(path)
+            m = route_regex(route.path, cfg.iis).match(path)
             if not m:
                 continue
             if matched_path is None:
@@ -1331,7 +1335,8 @@ class Exchange:
         holds a token this sensor issued; without one the path is the stack's 404."""
         path, apache = self.req.path, is_apache(self.cfg.server)
         if (path in CANNED_404 and not self.has_paths_under(path)) or \
-                (not self.cfg.api_prefix and path.startswith("/api/v1/")):
+                (not self.cfg.api_prefix and
+                 (path.lower() if self.cfg.iis else path).startswith("/api/v1/")):
             self.log["canned"] = "not_found"
             return self.error(404)
         if path in ("/server-status", "/cgi-bin/") and apache:
@@ -1377,6 +1382,8 @@ class Exchange:
         if cfg.site is not None:
             known += [p.path for p in cfg.site.pages] + \
                 ([cfg.site.login.path] if cfg.site.login is not None else [])
+        if cfg.iis:
+            prefix, known = prefix.lower(), [k.lower() for k in known]
         return any(k.startswith(prefix) for k in known)
 
     def scenario_tokens(self, kinds) -> list:

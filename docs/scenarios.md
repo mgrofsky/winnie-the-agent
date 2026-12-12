@@ -466,7 +466,7 @@ shipped profiles.
 
 - **HTTP**: IIS's header order and error pages, the default documents (`Default.htm`,
   `Default.asp`, `index.htm`, `index.html`, `iisstart.htm`, `default.aspx`), case-insensitive
-  paths, `X-Powered-By: ASP.NET`, and `X-AspNet-Version` on application pages. An unknown
+  paths (API routes included; a path parameter keeps the case sent), `X-Powered-By: ASP.NET`, and `X-AspNet-Version` on application pages. An unknown
   `.aspx`, `.ashx`, `.asmx` or `.axd` path gets ASP.NET's runtime error page with no model
   call. Request filtering refuses `web.config`, `bin`, `App_Data` and similar paths with
   IIS's 404 and logs the substatus (`404.7`, `404.8`). The event logs the path exactly as
