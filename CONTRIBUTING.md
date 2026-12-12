@@ -53,6 +53,9 @@ Each runs locally as well:
   unpickles what is in its cache directory, so it needs someone who can write there, and no
   fixed release exists. pysigma imports it only for its MITRE data downloads, which the
   sensor's rule matcher never loads.
+  PYSEC-2026-4403, PYSEC-2026-4405 and PYSEC-2026-4406 are ignored until orjson ships a
+  fix: only langsmith imports orjson, to send traces, and tracing is off unless an operator
+  sets `LANGSMITH_TRACING`. Leave tracing off on a sensor until then.
 
   ```bash
   uv sync --group security
@@ -60,7 +63,8 @@ Each runs locally as well:
   uv export --frozen --format requirements-txt --all-extras --all-groups --no-emit-project \
       -o /tmp/requirements.txt
   uv run pip-audit -r /tmp/requirements.txt --require-hashes --disable-pip \
-      --ignore-vuln PYSEC-2026-2447
+      --ignore-vuln PYSEC-2026-2447 --ignore-vuln PYSEC-2026-4403 \
+      --ignore-vuln PYSEC-2026-4405 --ignore-vuln PYSEC-2026-4406
   ```
 
 CodeQL (GitHub default setup), secret scanning and Dependabot run alongside.
