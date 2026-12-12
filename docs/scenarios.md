@@ -208,7 +208,8 @@ scenario's `kernel`, as written; with no scenario it is one Ubuntu 22.04 build
 
 `persona_prompt` (up to 6000 characters) is added to the SSH and Telnet persona's prompt
 together with a host profile rendered from `[identity]`. `[[ssh.accounts]]` adds SSH
-accounts (`username`, `password`).
+accounts (`username`, `password`). `version` sets the SSH identification string after `SSH-2.0-`, over the
+OS profile's and `config.ini`'s.
 
 ### Services
 
@@ -485,13 +486,16 @@ shipped profiles.
 - **SQL and Redis**: Windows build strings, paths and server properties.
 - **MCP**: the built-in tools and resources name `C:\mcp-tools` and a Windows service, and
   canned command output is cmd.exe's. The model is told which system the server runs.
-- The model-server trap and SIP do not name an operating system and are unchanged.
+- **SIP**: the `Server` header and digest realm of 3CX Phone System 18, a PBX that ran on
+  Windows, in place of Asterisk's (unless the scenario sets `server_header` or `realm`).
+- The model-server trap does not name an operating system and is unchanged.
 
 ### Overrides
 
 A scenario can still set any single value: `os_pretty_name`, `kernel`, a service's
-`banner`, `version` or `server_header`, and `[ssh] persona_prompt`. A value the scenario
-sets wins over the profile. `scenarios.check` reports a value that contradicts the profile,
+`banner`, `version` or `server_header`, the SIP `realm`, `[ssh] version` (the SSH
+identification) and `[ssh] persona_prompt`. A value the scenario sets wins over the
+profile. `scenarios.check` reports a value that contradicts the profile,
 for example a Linux kernel or an `nginx` header on Windows, or a Linux path among the lures.
 
 Precedence, highest first:
@@ -501,8 +505,8 @@ Precedence, highest first:
 | HTTP `Server` | service `banner`, `server_header`, profile, `nginx` |
 | FTP, Telnet greeting | service `banner`, profile, built-in default |
 | SQL and Redis version | service `version`, profile, built-in default |
-| SSH identification | profile, `[ssh] server_version_string` |
-| Model system prompt | profile `ssh.system_prompt`, `[llm] system_prompt` |
+| SSH identification | scenario `[ssh] version`, profile, `config.ini` `[ssh] server_version_string` |
+| Model system prompt | profile `ssh.system_prompt`, `[llm] system_prompt` (the `-s` option sets the latter, so it does not apply on a profile with its own prompt) |
 
 ### Adding a profile
 
@@ -522,7 +526,8 @@ tests/test_osprofile.py`.
   server: the IIS 500 page text, the `iisstart.htm` body, the order of headers on IIS's plain
   404, the FTP `SYST`, `STAT` and listing details, the Exchange EHLO list, Redis's
   `os:Windows` line, the `ver` revision, `ipconfig`, `whoami` and `systeminfo` layouts, and
-  the OpenSSH for Windows prompt.
+  the OpenSSH for Windows prompt, Microsoft Telnet Server's login lines, and the 3CX
+  `Server` header.
 - When the model answers on the Windows profile, a reply that does not end in a cmd.exe
   prompt is passed on as it came; the Linux prompt repairs do not apply.
 - The deterministic Windows shell knows the directories the scenario names (profiles,

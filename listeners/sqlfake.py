@@ -1053,8 +1053,16 @@ class FakeSql:
         return {"version": self.full_version(), "servername": self.hostname.upper(),
                 "servicename": "MSSQLSERVER", "spid": 50 + self.pid % 70, "language": "us_english",
                 "trancount": 0, "rowcount": 0, "error": 0, "identity": None,
-                "max_connections": 32767, "microsoftversion": 251662530, "langid": 0,
+                "max_connections": 32767, "microsoftversion": self._ms_version_int(), "langid": 0,
                 "lock_timeout": -1, "textsize": 2147483647, "datefirst": 7, "options": 5496}
+
+    def _ms_version_int(self) -> int:
+        """@@MICROSOFTVERSION: major << 24 | minor << 16 | build, from the OS profile's
+        version; the fixed SQL Server 2019 value otherwise."""
+        m = re.match(r"(\d+)\.(\d+)\.(\d+)", self.version) if self.profile is not None else None
+        if m is None:
+            return 251662530
+        return int(m[1]) << 24 | int(m[2]) << 16 | int(m[3])
 
     def server_property(self, prop: str) -> Any:
         p = prop.strip().strip("'").lower()

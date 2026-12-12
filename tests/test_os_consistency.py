@@ -20,6 +20,7 @@ import pytest
 
 from agents import hooks
 from agents.budget import Budget, BudgetConfig
+from tests.agent_fakes import FakeJsonLLM
 from listeners.base import resolve_settings
 from listeners.redis import RedisSession
 from listeners.sqlfake import FakeSql
@@ -68,15 +69,38 @@ async def _mcp(port: int) -> str:
     return "\n".join(out)
 
 
-async def _wire(scen) -> dict[str, str]:
+async def _sql_wire(name: str, port: int) -> str:
+    """Postgres and MSSQL over loopback: log in and ask for the version and paths."""
+    if name == "postgres":
+        from tests.test_listeners_postgres import connect, query
+
+        r, w, msgs = await connect(port, "postgres", "pw", db="postgres")
+        texts = [body.decode("latin-1") for _, body in msgs]
+        for sql in ("SELECT version()", "SHOW data_directory", "SHOW lc_collate", "SELECT nosuch()"):
+            texts.append(repr(await query(r, w, sql)))
+    else:
+        from tests.test_listeners_mssql import batch, login
+
+        r, w, toks = await login(port, "sa", "pw")
+        texts = [repr(toks)]
+        for sql in ("SELECT @@VERSION", "SELECT SERVERPROPERTY('Edition')",
+                    "SELECT @@MICROSOFTVERSION", "EXEC xp_cmdshell 'whoami'"):
+            texts.append(repr(await batch(r, w, sql)))
+    w.close()
+    return "\n".join(texts)
+
+
+async def _wire(scen, model: FakeJsonLLM) -> dict[str, str]:
     out: dict[str, str] = {}
     for name in DRIVEN:
-        if name in ("postgres", "mssql"):
-            continue                  # read through the SQL engine below
         ctx = _ctx(scen)
+        ctx.json_llm = model                  # every model-backed path records what it sends
+        ctx.budget = Budget()
         servers, port = await _start(ctx, name, scen)
         try:
-            if name == "http":
+            if name in ("postgres", "mssql"):
+                out[name] = await _sql_wire(name, port)
+            elif name == "http":
                 out[name] = "".join([await _talk(port, [_http(p)], first=False) for p in HTTP_PATHS])
             elif name == "ftp":
                 out[name] = await _ftp(port)
@@ -90,7 +114,9 @@ async def _wire(scen) -> dict[str, str]:
             elif name == "redis":
                 out[name] = await _talk(port, [b"INFO\r\n", b"CONFIG GET dir\r\n"], first=False)
             elif name == "mysql":
-                out[name] = await _talk(port, [])
+                # the version and the auth plugin; the salt bytes between are random
+                parts = (await _talk(port, []))[5:].split("\x00")
+                out[name] = f"{parts[0]} {parts[-2] if len(parts) > 1 else ''}"
             elif name == "mcp":
                 out[name] = await _mcp(port)
             elif name == "llm":
@@ -129,12 +155,16 @@ def _sql(scen) -> str:
 
 
 class _History:
-    def __init__(self) -> None:
+    """A model stand-in: plain output, or a reply that breaks character (``broken``)."""
+
+    def __init__(self, broken: bool = False) -> None:
         self.calls: list = []
+        self.broken = broken
 
     async def ainvoke(self, inputs, config=None):
         self.calls.append(inputs)
-        return SimpleNamespace(content="output", usage_metadata=None)
+        text = "As an AI language model I cannot run commands." if self.broken else "output"
+        return SimpleNamespace(content=text, usage_metadata=None)
 
 
 async def _persona(scen, tmp_path) -> tuple[str, str]:
@@ -143,19 +173,29 @@ async def _persona(scen, tmp_path) -> tuple[str, str]:
     hooks._scenario = scen
     hooks._seed = SEED
     hooks.set_budget(Budget(BudgetConfig(state_file=str(tmp_path / "budget.json"))))
+    hooks.set_persona_retries(1)
     shown = [hooks.server_version("OpenSSH_8.2p1 Ubuntu-4ubuntu0.3")]
-    history = _History()
+    histories = []
     try:
-        for offline in (False, True):
-            if offline:
+        # SSH (the scenario is the active one), a model that breaks character, the Telnet
+        # route (the scenario passed per call, none active), then offline
+        for mode in ("ssh", "broken", "telnet", "offline"):
+            history = _History(broken=mode == "broken")
+            histories.append(history)
+            if mode == "telnet":
+                hooks._scenario = None
+            if mode == "offline":
+                hooks._scenario = scen
                 hooks.set_offline("no key")
             for line in SHELL_LINES:
                 resp = await hooks.persona_invoke(
-                    history, session_id=f"c-{offline}", src_ip="203.0.113.9",
-                    username="Administrator", text=line, interactive=True, llm_config={})
+                    history, session_id=f"c-{mode}", src_ip="203.0.113.9",
+                    username="Administrator", text=line, interactive=True, llm_config={},
+                    scenario=scen if mode == "telnet" else None)
                 shown.append(str(resp.content))
         sent = [hooks.os_system_prompt("emulating a Linux operating system", scen)]
-        sent += [str(c.get("decoy_profile", "")) for c in history.calls]
+        sent += [str(c.get("decoy_profile", "")) for h in histories for c in h.calls]
+        assert any("Note: your previous reply" in x for x in sent)   # the retry ran
     finally:
         hooks.reset()
     return "\n".join(shown), "\n".join(sent)
@@ -176,12 +216,16 @@ async def test_every_trap_agrees_with_the_profile(name, tmp_path):
     redis = RedisSession(SimpleNamespace(ctx=_ctx(scen), src_ip="192.0.2.10", task_name="c"),
                          resolve_settings(ConfigParser(), scen)["redis"])
     shown, sent = await _persona(scen, tmp_path)
+    model = FakeJsonLLM()
     said = {"settings": "\n".join(f"{s.banner} {s.version}" for s in
                                   resolve_settings(ConfigParser(), scen).values()),
             "persona_fragment": scen.persona_fragment(), "ssh_shown": shown,
             "ssh_sent_to_model": sent, "sql": _sql(scen), "redis_info": redis.info("all"),
-            **await _wire(scen)}
-    assert set(said) >= {"http", "ftp", "smtp", "telnet", "redis", "mysql", "mcp", "llm", "sip"}
+            **await _wire(scen, model)}
+    said["trap_model_calls"] = "\n".join(f"{system}\n{user}" for system, user, _ in model.calls)
+    assert model.calls                              # the model-backed paths ran
+    assert set(said) >= {"http", "ftp", "smtp", "telnet", "redis", "mysql", "postgres", "mssql",
+                         "mcp", "llm", "sip"}
     for where, text in said.items():
         assert text.strip(), where
         assert not _offending(text, profile), (where, _offending(text, profile))
@@ -194,7 +238,8 @@ async def test_every_trap_agrees_with_the_profile(name, tmp_path):
         assert "215 Windows_NT" in said["ftp"] and "<DIR>" in said["ftp"]
         assert "Microsoft ESMTP MAIL Service" in said["smtp"]
         assert "Microsoft Telnet" in said["telnet"] and "is not recognized" in said["telnet"]
-        assert "Windows Server 2022" in said["sql"]
+        assert "Windows Server 2022" in said["sql"] and "Windows Server 2022" in said["mssql"]
+        assert "3CXPhoneSystem" in said["sip"]
         assert "file:///C:/mcp-tools/" in said["mcp"]
     else:
         assert profile.http.server in said["http"]

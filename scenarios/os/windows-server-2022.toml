@@ -14,7 +14,7 @@ system_root = 'C:\Windows'
 telnet_banner = "Welcome to Microsoft Telnet Service"
 deny = ["Ubuntu", "Debian", "nginx", "Apache", "/home/", "/etc/", "/usr/", "/var/",
         "GNU/Linux", "Linux", "vsFTPd", "ProFTPD", "Postfix", "UNIX Type", "-bash",
-        "/bin/", "systemd", "x86_64-pc-linux", "by gcc", "epoll", "/root", "~$", "command not found"]
+        "/bin/", "systemd", "x86_64-pc-linux", "by gcc", "epoll", "/root", "~$", "command not found", "Asterisk"]
 
 [ssh]
 version = "OpenSSH_for_Windows_8.1"
@@ -112,3 +112,10 @@ gcc_version = "0.0.0"
 executable = 'C:\Program Files\Redis\redis-server.exe'
 config_file = 'C:\Program Files\Redis\redis.windows-service.conf'
 dir = 'C:\Program Files\Redis'
+
+[sip]
+# 3CX Phone System 18, the last release that ran on Windows (string written from the
+# documented User-Agent format, not captured; three version parts, as a four-part one
+# reads as an address to the repo hygiene check).
+server = "3CXPhoneSystem 18.0.9"
+realm = "3CXPhoneSystem"

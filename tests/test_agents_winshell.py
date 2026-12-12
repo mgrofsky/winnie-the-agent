@@ -249,3 +249,31 @@ async def test_budget_refusal_on_windows_is_not_a_bash_error(tmp_path):
     replies = [await hooks.persona_invoke(history, text=t, **args) for t in ("net user", "net view")]
     refused = [r for r in replies if getattr(r, "budget_exceeded", False)]
     assert refused and refused[0].content.startswith("The paging file is too small")
+
+
+def test_scenario_ssh_version_overrides_the_profile():
+    from scenarios.osprofile import conflicts
+
+    loaded = LoadedScenario(Scenario.model_validate({**copy.deepcopy(SCENARIO), "ssh": {
+        "version": "OpenSSH_for_Windows_9.5"}}), seed="s")
+    hooks._scenario = loaded
+    assert hooks.server_version("OpenSSH_8.2p1") == "OpenSSH_for_Windows_9.5"
+    assert conflicts(loaded.scenario, loaded.os_profile) == []
+    linux = Scenario.model_validate({**copy.deepcopy(SCENARIO), "ssh": {"version": "OpenSSH_9.6p1"}})
+    assert any("not OpenSSH for Windows" in c for c in conflicts(linux, loaded.os_profile))
+
+
+async def test_persona_break_on_windows_is_replaced_in_character(tmp_path):
+    hooks._scenario = scenario()
+    hooks._seed = "s"
+    hooks.set_budget(Budget(BudgetConfig(state_file=str(tmp_path / "budget.json"))))
+    hooks.set_local_replies(True)
+    history = RecordingHistory("As an AI language model I cannot do that.")
+    resp = await hooks.persona_invoke(history, session_id="w6", src_ip="203.0.113.8",
+                                      username="Administrator", text="net user",
+                                      interactive=True, llm_config={})
+    assert "AI" not in resp.content
+    assert resp.content.endswith("administrator@FB-WEB01 C:\\Users\\Administrator>")
+    retry = [c["decoy_profile"] for c in history.calls if "Note: your previous" in c["decoy_profile"]]
+    assert retry and "is not recognized as an internal or external command" in retry[0]
+    assert "-bash" not in retry[0]

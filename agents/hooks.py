@@ -335,8 +335,13 @@ def os_profile(scenario=None):
 
 
 def server_version(configured: str) -> str:
-    """The SSH identification after ``SSH-2.0-``: the OS profile's (OpenSSH for Windows on a
-    Windows profile), else ``[ssh] server_version_string``."""
+    """The SSH identification after ``SSH-2.0-``: the scenario's ``[ssh] version``, else the
+    OS profile's (OpenSSH for Windows on a Windows profile), else ``[ssh]
+    server_version_string``."""
+    scenario = get_scenario()
+    own = scenario.scenario.ssh.version if scenario is not None else None
+    if own:
+        return own
     prof = os_profile()
     return prof.ssh.version if prof is not None else configured
 
@@ -494,7 +499,7 @@ def prompt_directory(prompt: str, username: Optional[str],
 
 
 def in_character_reply(text: str, interactive: bool, username: Optional[str],
-                       prompt: Optional[str] = None) -> str:
+                       prompt: Optional[str] = None, host=None) -> str:
     """Replacement for a model reply that stepped out of the role: the real output for
     ``echo``/``printf`` of literal arguments, otherwise empty output, then the prompt (the
     one the model showed last, when known)."""
@@ -503,7 +508,7 @@ def in_character_reply(text: str, interactive: bool, username: Optional[str],
         return "YYY-END-OF-SESSION-YYY"
     output = _literal_output(text) or ""
     if interactive:
-        return output.replace("\n", "\r\n") + (prompt or host_prompt(username, shell_host()))
+        return output.replace("\n", "\r\n") + (prompt or host_prompt(username, host or shell_host()))
     return output
 
 
@@ -1502,14 +1507,14 @@ async def _persona_invoke(history, *, session_id: str, src_ip: str, username: Op
         _leave(session_id)
         reply_key = None
         response = SimpleNamespace(content=in_character_reply(text, interactive, username,
-                                                              shown_prompt),
+                                                              shown_prompt, host),
                                    usage_metadata=getattr(response, "usage_metadata", None))
         _replace_in_history(history, session_id, response.content)
     fresh = _content(response)
     result = _model_reply(history, response, session_id=session_id, key=reply_key, text=text,
                           interactive=interactive, username=username,
                           shown_prompt=shown_prompt, src_ip=src_ip, logger=logger,
-                          log_extra=log_extra, windows=windows)
+                          log_extra=log_extra, windows=windows, host=host)
     if not isinstance(result, SimpleNamespace):
         result = SimpleNamespace(content=result.content,
                                  usage_metadata=getattr(result, "usage_metadata", None))
@@ -1551,11 +1556,19 @@ def _retry_reason(response, text: str, interactive: bool,
     return None
 
 
-def _retry_note(reason: str, interactive: bool, prompt: str) -> str:
+def _retry_note(reason: str, interactive: bool, prompt: str, host=None) -> str:
     """The note added to the persona block for a retry: what was wrong and two examples
-    of a correct terminal reply."""
+    of a correct terminal reply (cmd.exe's on a Windows host)."""
     end = prompt if interactive else ""
     nl = "\r\n" if interactive else "\n"
+    if winshell.is_windows(host):
+        missing = winshell.reply(host, "nosuchtool --help").rstrip("\n")
+        return ("\n\nNote: your previous reply to this input was rejected because "
+                f"{_RETRY_PROBLEMS[reason]}. Reply with exactly what the terminal prints for "
+                f"it{', ending with the prompt' if interactive else ''}, and nothing else. "
+                f"Examples of correct replies:\ninput: echo ok\nreply: "
+                f"{json.dumps('ok' + nl + nl + end)}\ninput: nosuchtool --help\nreply: "
+                f"{json.dumps(missing.replace(chr(10), nl) + nl + nl + end)}")
     return ("\n\nNote: your previous reply to this input was rejected because "
             f"{_RETRY_PROBLEMS[reason]}. Reply with exactly what the terminal prints for it"
             f"{', ending with the prompt' if interactive else ''}, and nothing else. Examples "
@@ -1603,7 +1616,7 @@ async def _persona_retry(history, response, reason: str, attempt: int, *, budget
                 "interactive": interactive,
                 "decoy_profile": persona_fragment(session_id, src_ip)
                 + _sh(host).persona_facts(host) + _not_found_hint(host, interactive)
-                + _retry_note(reason, interactive, prompt),
+                + _retry_note(reason, interactive, prompt, host),
             },
             config=llm_config,
         )
@@ -1625,11 +1638,12 @@ async def _persona_retry(history, response, reason: str, attempt: int, *, budget
 
 def _model_reply(history, response, *, session_id: str, key: Optional[str], text: str,
                  interactive: bool, username: Optional[str], shown_prompt: Optional[str],
-                 src_ip: str, logger, log_extra: Optional[dict], windows: bool = False):
+                 src_ip: str, logger, log_extra: Optional[dict], windows: bool = False,
+                 host=None):
     """A fresh model reply (already cut to one round) checked, tidied, kept and returned."""
     if breaks_character(_content(response), text, windows):
         _leave(session_id)
-        sent = in_character_reply(text, interactive, username, shown_prompt)
+        sent = in_character_reply(text, interactive, username, shown_prompt, host)
         _replace_in_history(history, session_id, sent)
         original = _content(response)[:MAX_BREAK_LOGGED]
         _log(logger, "Persona break", log_extra,
@@ -1639,7 +1653,7 @@ def _model_reply(history, response, *, session_id: str, key: Optional[str], text
     unfenced = _strip_fences(reply.content, text)
     if unfenced != reply.content:
         if not unfenced.strip():
-            unfenced = in_character_reply(text, interactive, username, shown_prompt)
+            unfenced = in_character_reply(text, interactive, username, shown_prompt, host)
         _replace_in_history(history, session_id, unfenced)
         reply = SimpleNamespace(content=unfenced,
                                 usage_metadata=getattr(reply, "usage_metadata", None))
@@ -1648,7 +1662,7 @@ def _model_reply(history, response, *, session_id: str, key: Optional[str], text
         if expected and expected not in reply.content:
             # echo/printf of literal text has one right answer; use it when the model's differs
             _leave(session_id)
-            sent = in_character_reply(text, interactive, username, shown_prompt)
+            sent = in_character_reply(text, interactive, username, shown_prompt, host)
             _replace_in_history(history, session_id, sent)
             return SimpleNamespace(content=sent,
                                    usage_metadata=getattr(reply, "usage_metadata", None))

@@ -241,14 +241,15 @@ async def _windows_session(conn: Conn, reader: TelnetReader, user: str) -> None:
         if not conn.command():
             return
         text = line.strip()
-        if text.lower() in ("exit", "logout"):
-            return
-        out = "" if not text else winshell.reply(host, text, user=user, interactive=True,
-                                                 cwd=session.cwd, src_ip=conn.src_ip,
-                                                 session=session)
+        close = text.lower() in ("exit", "logout")
+        out = "" if not text or close else winshell.reply(
+            host, text, user=user, interactive=True, cwd=session.cwd, src_ip=conn.src_ip,
+            session=session)
         conn.emit("command", "Telnet input", username=user,
                   data={"input": line, "response": _logged(out), "persona": False})
         conn.capture("telnet_input", line)
+        if close:
+            return
         await conn.write(_wire(_crlf(out)))
 
 

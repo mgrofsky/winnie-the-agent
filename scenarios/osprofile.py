@@ -120,6 +120,12 @@ class RedisPart(_Strict):
     dir: str = Field(default="/var/lib/redis", max_length=200, pattern=PRINTABLE)
 
 
+class SipPart(_Strict):
+    """The SIP trap's ``Server`` header and digest realm; empty keeps the trap's own."""
+    server: str = Field(default="", max_length=100, pattern=r"^[\x20-\x7e]*$")
+    realm: str = Field(default="", max_length=100, pattern=r"^[A-Za-z0-9._-]*$")
+
+
 class OsProfile(_Strict):
     name: str = Field(pattern=OS_NAME_RE)
     family: Literal["linux", "windows"]
@@ -143,6 +149,7 @@ class OsProfile(_Strict):
     postgres: PostgresPart
     mssql: MssqlPart
     redis: RedisPart
+    sip: SipPart = Field(default_factory=SipPart)
     # Strings that belong to the other family: no response may contain one, and a value the
     # scenario sets that contains one is reported by the check. Matched case-insensitively.
     deny: tuple[str, ...] = Field(default=(), max_length=64)
@@ -282,6 +289,12 @@ def conflicts(scenario, profile: OsProfile) -> list[str]:
         for field in ("banner", "version", "server_header"):
             if _explicit(svc, field):
                 check(f"services.{name}.{field}", getattr(svc, field))
+    ssh_version = scenario.ssh.version or ""
+    if ssh_version:
+        check("ssh.version", ssh_version)
+    if profile.windows and "OpenSSH_" in ssh_version and "for_Windows" not in ssh_version:
+        out.append(f"ssh.version {ssh_version[:80]!r} is not OpenSSH for Windows, "
+                   f"but os is {profile.name!r}")
     for site in scenario.sites:
         check(f"site {site.name}", getattr(site, "server_header", None))
     return out

@@ -713,6 +713,8 @@ class SshService(Strict):
 
     persona_prompt: str = Field(default="", max_length=6000)
     accounts: list[Account] = Field(default_factory=list, max_length=20)
+    # The SSH identification after "SSH-2.0-"; over the OS profile's and the configured one.
+    version: Optional[str] = Field(default=None, max_length=200, pattern=r"^[\x21-\x7e][\x20-\x7e]*$")
 
 
 class Services(Strict):

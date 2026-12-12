@@ -312,3 +312,19 @@ async def test_telnet_on_windows_profile_is_microsoft_telnet_with_cmd_exe():
     assert "C:\\inetpub\\wwwroot>" in text and " Directory of C:\\inetpub\\wwwroot" in text
     for word in ("login incorrect", "$ ", "# ", "/home/", "Linux"):
         assert word not in text
+
+
+async def test_telnet_windows_exit_is_logged():
+    from tests.os_helpers import _ctx, _scenario, _start, _talk
+
+    scen = _scenario("windows-server-2022")
+    ctx = _ctx(scen)
+    servers, port = await _start(ctx, "telnet", scen)
+    try:
+        await _talk(port, [b"Administrator\r\n", b"pw\r\n", b"ver\r\n", b"exit\r\n"])
+    finally:
+        for s in servers:
+            s.close()
+    inputs = [e["data"]["input"].strip() for e in ctx.writer.events
+              if e["event"] == "command" and e["message"] == "Telnet input"]
+    assert inputs == ["ver", "exit"]
