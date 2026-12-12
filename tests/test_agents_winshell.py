@@ -128,7 +128,7 @@ def test_hostile_lines_are_bounded(host):
                  "echo " + "x" * 5000, "cd " + "C:" * 2000, "\x00dir"):
         run(host, line, Session())
     assert time.monotonic() - started < 1.0
-    assert run(host, "echo %USERNAME%") is None          # variables are the model's
+    assert run(host, "echo %USERNAME%").output == "Administrator\n\n"   # the fake environment
 
 
 def test_powershell_profile_prompt_and_errors():
@@ -277,3 +277,61 @@ async def test_persona_break_on_windows_is_replaced_in_character(tmp_path):
     retry = [c["decoy_profile"] for c in history.calls if "Note: your previous" in c["decoy_profile"]]
     assert retry and "is not recognized as an internal or external command" in retry[0]
     assert "-bash" not in retry[0]
+
+
+# ---- cmd.exe builtins answered offline ------------------------------------------------------
+
+@pytest.mark.parametrize("line, expected", [
+    ('echo "hi"', '"hi"\n'),
+    ("echo %USERNAME%", "Administrator\n"),
+    ("echo %COMPUTERNAME% in %USERDOMAIN%", "FB-WEB01 in FB-WEB01\n"),
+    ("echo %NO_SUCH_VAR%", "%NO_SUCH_VAR%\n"),
+    ("echo 100%", "100%\n"),
+    ("whoami /all", "USER INFORMATION"),
+    ("whoami /user", "S-1-5-21-"),
+    ("whoami /priv", "PRIVILEGES INFORMATION"),
+    ("ipconfig /all", "Physical Address"),
+    ("set PATH", "Path=C:\\Windows\\system32;"),
+    ("set user", "USERDOMAIN=FB-WEB01\nUSERNAME=Administrator\nUSERPROFILE=C:\\Users\\Administrator\n"),
+    ("set NOPE", "Environment variable NOPE not defined\n"),
+    ("ver /?", "Displays the Windows version."),
+    ("dir /?", "Displays a list of files and subdirectories in a directory."),
+    ("whoami /?", "WHOAMI [/UPN | /FQDN | /LOGONID]"),
+    ("systeminfo | findstr OS", "OS Name:                   Microsoft Windows Server 2022"),
+    ('ipconfig | find "IPv4"', "IPv4 Address. . . . . . . . . . . : 10.20.0.11"),
+    ("set | findstr /i username", "USERNAME=Administrator\n"),
+])
+def test_builtins_answer_offline_without_not_recognized(host, line, expected):
+    out = winshell.reply(host, line)
+    assert "is not recognized" not in out
+    assert expected in out
+
+
+def test_findstr_filters_only_matching_lines(host):
+    out = winshell.reply(host, "systeminfo | findstr /C:\"OS Name\"")
+    assert out.strip().splitlines() == [
+        "OS Name:                   Microsoft Windows Server 2022 Standard"]
+    assert winshell.reply(host, "ver | find \"nothing\"") == "\n"
+
+
+def test_variables_come_from_the_fake_environment_only(host, monkeypatch):
+    monkeypatch.setenv("WINNIE_REAL_SECRET", "real-value")
+    monkeypatch.setenv("USERNAME", "real-user")
+    assert winshell.reply(host, "echo %WINNIE_REAL_SECRET%") == "%WINNIE_REAL_SECRET%\n\n"
+    assert winshell.reply(host, "echo %USERNAME%") == "Administrator\n\n"
+    assert "real-value" not in winshell.reply(host, "set")
+
+
+def test_builtin_output_is_bounded(host):
+    out = winshell.reply(host, "echo " + "%Path%" * 600)
+    assert len(out) <= 8300
+    out = winshell.reply(host, "set | findstr " + "a" * 3000)
+    assert len(out) <= 8300
+
+
+@pytest.mark.parametrize("folder", ["C:\\Windows", "C:\\ProgramData", "C:\\PerfLogs",
+                                    "\\Program Files"])
+def test_dir_of_a_listed_folder_is_never_file_not_found(host, folder):
+    assert "C:\\" in run(host, "dir C:\\").output
+    ans = run(host, f"dir {folder}")
+    assert ans is None or "File Not Found" not in ans.output

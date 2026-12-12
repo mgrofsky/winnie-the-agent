@@ -479,8 +479,11 @@ shipped profiles.
   `server_header` sends that header and nothing else changes.
 - **SSH and Telnet**: a cmd.exe shell (PowerShell when the profile's `ssh.shell` says so) with
   the `user@COMPUTER C:\path>` prompt OpenSSH for Windows sets, answered locally for `ver`,
-  `hostname`, `whoami`, `systeminfo`, `ipconfig`, `set`, `echo`, `cd`, `dir` and `type`,
-  and cmd.exe's "is not recognized" error for Linux commands. Users and lures appear under
+  `hostname`, `whoami` (with `/all`, `/user`, `/groups`, `/priv`), `systeminfo`,
+  `ipconfig` (with `/all`), `set` (with a name prefix), `echo`, `cd`, `dir`, `type`, `/?` on
+  each of them, `%NAME%` variables from the shell's own environment (an unknown name stays
+  as typed), and a `| find "text"` or `| findstr` filter over those answers. Linux commands
+  get cmd.exe's "is not recognized" error. Users and lures appear under
   `C:\Users` and `C:\`. The model's system prompt and persona block come from the profile
   and describe a Windows host; the configured `[llm] system_prompt` describes Linux and is
   not used. Telnet is Microsoft Telnet Server's login and the same shell.
@@ -534,9 +537,10 @@ tests/test_osprofile.py`.
   `Server` header.
 - When the model answers on the Windows profile, a reply that does not end in a cmd.exe
   prompt is passed on as it came; the Linux prompt repairs do not apply.
-- The deterministic Windows shell knows the directories the scenario names (profiles,
-  `C:\inetpub\wwwroot`, lures). `dir` of any other directory goes to the model, or offline to
-  "Access is denied.".
+- The deterministic Windows shell lists `C:\`, `C:\Users`, the profile folders,
+  `C:\inetpub\wwwroot` and the folders of the scenario's lures. `dir` of any other folder,
+  `C:\Windows` and `C:\ProgramData` among them, goes to the model, or offline to "Access is
+  denied.".
 
 ## Honeytokens
 

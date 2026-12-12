@@ -411,6 +411,247 @@ def _words(line: str) -> list[str]:
     return line.split()
 
 
+MAX_OUTPUT = 8191          # cmd.exe's own line limit; no local answer is longer
+_VAR = re.compile(r"%([A-Za-z0-9_()#$.-]{1,64})%")
+_CHAIN = re.compile(r"[&<>^]")
+BUILTINS = frozenset("echo set cd chdir dir type more cls ver whoami ipconfig hostname "
+                     "systeminfo find findstr".split())
+
+
+def _env(host: WinHost, user: str) -> dict[str, tuple[str, str]]:
+    """The shell's own environment (the ``set`` listing), by lower-case name: (name, value).
+    Never the sensor's real environment."""
+    out = {}
+    for row in _set(host, user).splitlines():
+        name, _, value = row.partition("=")
+        out[name.lower()] = (name, value)
+    return out
+
+
+def _expand(line: str, env: dict[str, tuple[str, str]]) -> str:
+    """``%NAME%`` replaced as cmd.exe does from ``env``; an unknown name stays literal."""
+    def one(m: re.Match) -> str:
+        found = env.get(m.group(1).lower())
+        return found[1] if found is not None else m.group(0)
+    return _VAR.sub(one, line)[:MAX_OUTPUT]
+
+
+HELP = {
+    "ver": "Displays the Windows version.\n\nVER\n",
+    "echo": ("Displays messages, or turns command-echoing on or off.\n\n  ECHO [ON | OFF]\n"
+             "  ECHO [message]\n\nType ECHO without parameters to display the current echo "
+             "setting.\n"),
+    "set": ("Displays, sets, or removes cmd.exe environment variables.\n\nSET [variable=["
+            "string]]\n\n  variable  Specifies the environment-variable name.\n  string    "
+            "Specifies a series of characters to assign to the variable.\n\nType SET without "
+            "parameters to display the current environment variables.\n"),
+    "cd": ("Displays the name of or changes the current directory.\n\nCHDIR [/D] [drive:]"
+           "[path]\nCHDIR [..]\nCD [/D] [drive:][path]\nCD [..]\n\n  ..   Specifies that you "
+           "want to change to the parent directory.\n"),
+    "dir": ("Displays a list of files and subdirectories in a directory.\n\nDIR [drive:][path]"
+            "[filename] [/A[[:]attributes]] [/B] [/C] [/D] [/L] [/N]\n  [/O[[:]sortorder]] [/P] "
+            "[/Q] [/R] [/S] [/T[[:]timefield]] [/W] [/X] [/4]\n"),
+    "type": "Displays the contents of a text file or files.\n\nTYPE [drive:][path]filename\n",
+    "more": ("Displays output one screen at a time.\n\nMORE [/E [/C] [/P] [/S] [/Tn] [+n]] < "
+             "[drive:][path]filename\ncommand-name | MORE [/E [/C] [/P] [/S] [/Tn] [+n]]\n"),
+    "cls": "Clears the screen.\n\nCLS\n",
+    "hostname": "Prints the name of the current host.\n\nhostname\n",
+    "whoami": ("\nWHOAMI [/UPN | /FQDN | /LOGONID]\n\nWHOAMI { [/USER] [/GROUPS] [/CLAIMS] "
+               "[/PRIV] } [/FO format] [/NH]\n\nWHOAMI /ALL [/FO format] [/NH]\n\nDescription:\n"
+               "    This utility can be used to get user name and group information\n    along "
+               "with the respective security identifiers (SID), claims,\n    privileges, logon "
+               "identifier (logon ID) for the current user\n    on the local system.\n"),
+    "ipconfig": ("\nUSAGE:\n    ipconfig [/allcompartments] [/? | /all |\n"
+                 "                                 /renew [adapter] | /release [adapter] |\n"
+                 "                                 /flushdns | /displaydns | /registerdns ]\n"),
+    "systeminfo": ("\nSYSTEMINFO [/S system [/U username [/P [password]]]] [/FO format] [/NH]"
+                   "\n\nDescription:\n    This tool displays operating system configuration "
+                   "information for\n    a local or remote machine, including service pack "
+                   "levels.\n"),
+    "find": ("Searches for a text string in a file or files.\n\nFIND [/V] [/C] [/N] [/I] "
+             "[/OFF[LINE]] \"string\" [[drive:][path]filename[ ...]]\n"),
+    "findstr": ("Searches for strings in files.\n\nFINDSTR [/B] [/E] [/L] [/R] [/S] [/I] [/X] "
+                "[/V] [/N] [/M] [/O] [/P] [/F:file]\n        [/C:string] [/G:file] [/D:dir list] "
+                "[/A:color attributes] [/OFF[LINE]]\n        strings [[drive:][path]filename[ ...]]"
+                "\n"),
+}
+HELP["chdir"] = HELP["cd"]
+
+_GROUPS = (
+    ("Everyone", "Well-known group", "S-1-1-0"),
+    ("BUILTIN\\Administrators", "Alias", "S-1-5-32-544"),
+    ("BUILTIN\\Users", "Alias", "S-1-5-32-545"),
+    ("NT AUTHORITY\\NETWORK", "Well-known group", "S-1-5-2"),
+    ("NT AUTHORITY\\Authenticated Users", "Well-known group", "S-1-5-11"),
+    ("NT AUTHORITY\\This Organization", "Well-known group", "S-1-5-15"),
+    ("NT AUTHORITY\\Local account", "Well-known group", "S-1-5-113"),
+    ("LOCAL", "Well-known group", "S-1-2-0"),
+    ("NT AUTHORITY\\NTLM Authentication", "Well-known group", "S-1-5-64-10"),
+)
+_ADMIN_PRIVS = (
+    ("SeIncreaseQuotaPrivilege", "Adjust memory quotas for a process", "Disabled"),
+    ("SeSecurityPrivilege", "Manage auditing and security log", "Disabled"),
+    ("SeTakeOwnershipPrivilege", "Take ownership of files or other objects", "Disabled"),
+    ("SeBackupPrivilege", "Back up files and directories", "Disabled"),
+    ("SeRestorePrivilege", "Restore files and directories", "Disabled"),
+    ("SeShutdownPrivilege", "Shut down the system", "Disabled"),
+    ("SeDebugPrivilege", "Debug programs", "Disabled"),
+    ("SeChangeNotifyPrivilege", "Bypass traverse checking", "Enabled"),
+    ("SeImpersonatePrivilege", "Impersonate a client after authentication", "Enabled"),
+    ("SeCreateGlobalPrivilege", "Create global objects", "Enabled"),
+)
+_USER_PRIVS = (
+    ("SeChangeNotifyPrivilege", "Bypass traverse checking", "Enabled"),
+    ("SeIncreaseWorkingSetPrivilege", "Increase a process working set", "Disabled"),
+)
+
+
+def _is_admin(user: str) -> bool:
+    return user.lower() in ("administrator", "admin")
+
+
+def _sid(host: WinHost, user: str) -> str:
+    r = host.rng("sid")
+    machine = "-".join(str(r.randrange(10 ** 9, 4 * 10 ** 9)) for _ in range(3))
+    rid = 500 if _is_admin(user) else 1000 + int(hashlib.sha256(user.lower().encode())
+                                                 .hexdigest()[:4], 16) % 100
+    return f"S-1-5-21-{machine}-{rid}"
+
+
+def _whoami(host: WinHost, user: str, part: str) -> str:
+    name = f"{host.computer.lower()}\\{user.lower()}"
+    admin = _is_admin(user)
+    sections = []
+    if part in ("/all", "/user"):
+        sid = _sid(host, user)
+        width = max(len(name), 26)
+        sections.append("\nUSER INFORMATION\n----------------\n\n"
+                        f"{'User Name':<{width}} SID\n{'=' * width} {'=' * len(sid)}\n"
+                        f"{name:<{width}} {sid}\n")
+    if part in ("/all", "/groups"):
+        rows = [g for g in _GROUPS if admin or "Administrators" not in g[0]]
+        label = ("Mandatory Label\\High Mandatory Level", "Label", "S-1-16-12288") if admin \
+            else ("Mandatory Label\\Medium Mandatory Level", "Label", "S-1-16-8192")
+        lines = ["\nGROUP INFORMATION\n-----------------\n",
+                 f"{'Group Name':<36} {'Type':<16} {'SID':<12} Attributes",
+                 f"{'=' * 36} {'=' * 16} {'=' * 12} {'=' * 50}"]
+        for g, kind, sid in rows:
+            attrs = "Mandatory group, Enabled by default, Enabled group"
+            if g.endswith("Administrators"):
+                attrs += ", Group owner"
+            lines.append(f"{g:<36} {kind:<16} {sid:<12} {attrs}")
+        lines.append(f"{label[0]:<36} {label[1]:<16} {label[2]:<12}")
+        sections.append("\n".join(lines) + "\n")
+    if part in ("/all", "/priv"):
+        lines = ["\nPRIVILEGES INFORMATION\n----------------------\n",
+                 f"{'Privilege Name':<29} {'Description':<41} State",
+                 f"{'=' * 29} {'=' * 41} {'=' * 8}"]
+        for priv, desc, state in (_ADMIN_PRIVS if admin else _USER_PRIVS):
+            lines.append(f"{priv:<29} {desc:<41} {state}")
+        sections.append("\n".join(lines) + "\n")
+    return "".join(sections)
+
+
+def _ipconfig_all(host: WinHost) -> str:
+    ip = host.internal_ips[0]
+    net = ipaddress.ip_network(f"{ip}/24", strict=False)
+    gateway = str(next(net.hosts()))
+    dns = str(net.network_address + 2)
+    r = host.rng("ipv6")
+    ll = ":".join(f"{r.getrandbits(16):x}" for _ in range(4))
+    m = host.rng("mac")
+    mac = "-".join(f"{b:02X}" for b in [0x0A] + [m.getrandbits(8) for _ in range(5)])
+    lease = datetime.datetime(2026, 12, 1, 3, 12, 44)
+    def when(t: datetime.datetime) -> str:
+        hour = t.hour % 12 or 12
+        return (f"{t.strftime('%A, %B')} {t.day}, {t.year} {hour}:{t.minute:02d}:"
+                f"{t.second:02d} {'AM' if t.hour < 12 else 'PM'}")
+    return ("\nWindows IP Configuration\n\n"
+            f"   Host Name . . . . . . . . . . . . : {host.computer}\n"
+            "   Primary Dns Suffix  . . . . . . . : \n"
+            "   Node Type . . . . . . . . . . . . : Hybrid\n"
+            "   IP Routing Enabled. . . . . . . . : No\n"
+            "   WINS Proxy Enabled. . . . . . . . : No\n"
+            f"   DNS Suffix Search List. . . . . . : {host.domain}\n\n"
+            "Ethernet adapter Ethernet:\n\n"
+            f"   Connection-specific DNS Suffix  . : {host.domain}\n"
+            "   Description . . . . . . . . . . . : Amazon Elastic Network Adapter\n"
+            f"   Physical Address. . . . . . . . . : {mac}\n"
+            "   DHCP Enabled. . . . . . . . . . . : Yes\n"
+            "   Autoconfiguration Enabled . . . . : Yes\n"
+            f"   Link-local IPv6 Address . . . . . : fe80::{ll}%6(Preferred)\n"
+            f"   IPv4 Address. . . . . . . . . . . : {ip}(Preferred)\n"
+            "   Subnet Mask . . . . . . . . . . . : 255.255.255.0\n"
+            f"   Lease Obtained. . . . . . . . . . : {when(lease)}\n"
+            f"   Lease Expires . . . . . . . . . . : {when(lease + datetime.timedelta(days=365))}\n"
+            f"   Default Gateway . . . . . . . . . : {gateway}\n"
+            f"   DHCP Server . . . . . . . . . . . : {gateway}\n"
+            f"   DNS Servers . . . . . . . . . . . : {dns}\n"
+            "   NetBIOS over Tcpip. . . . . . . . : Enabled\n")
+
+
+_FILTER_TOKEN = re.compile(r'/[A-Za-z]+:"[^"]*"|/[A-Za-z]+:[^\s"]+|/[A-Za-z]+|"[^"]*"|[^\s"]+')
+
+
+def _filter(command: str) -> Optional[tuple[list[str], bool, bool]]:
+    """``find``/``findstr`` after a pipe: (strings, ignore case, invert), or None when the
+    form is not one this shell answers. ``find`` takes one quoted string; ``findstr`` takes
+    space-separated words or ``/C:`` strings. Switches: ``/I``, ``/V``, ``/C:``."""
+    text = command.strip()
+    if text.count('"') % 2:
+        return None
+    tokens = _FILTER_TOKEN.findall(text)
+    if not tokens or _FILTER_TOKEN.sub("", text).strip():
+        return None
+    tool, args = tokens[0].lower(), tokens[1:]
+    if tool not in ("find", "findstr"):
+        return None
+    ignore = invert = False
+    literal: list[str] = []
+    words: list[str] = []
+    for tok in args:
+        if tok.startswith("/"):
+            flag, _, value = tok[1:].partition(":")
+            flag = flag.upper()
+            if flag == "I" and not value:
+                ignore = True
+            elif flag == "V" and not value:
+                invert = True
+            elif flag == "C" and value and tool == "findstr":
+                literal.append(value.strip('"'))
+            else:
+                return None
+        else:
+            words.append(tok)
+    if tool == "find":
+        if len(words) != 1 or not words[0].startswith('"'):
+            return None
+        return [words[0][1:-1]], ignore, invert
+    if literal and not words:
+        return literal, ignore, invert
+    found = [w for tok in words for w in tok.strip('"').split()]
+    return (found, ignore, invert) if found and not literal else None
+
+
+def _piped(host: WinHost, line: str, **kw) -> Optional[Answer]:
+    """``command | find "x"`` or ``command | findstr x``: the local answer to ``command``
+    with only the lines that match."""
+    left, _, right = line.partition("|")
+    want = _filter(right)
+    if want is None or not left.strip():
+        return None
+    first = answer(host, left.strip(), **kw)
+    if first is None:
+        return None
+    strings, ignore, invert = want
+    norm = (lambda t: t.lower()) if ignore else (lambda t: t)
+    keys = [norm(x) for x in strings]
+    kept = [row for row in first.output.splitlines()
+            if any(k in norm(row) for k in keys) != invert]
+    return Answer(("\n".join(kept) + "\n" if kept else "") + "\n", 0 if kept else 1,
+                  first.scope)
+
+
 def answer(host: WinHost, line: str, *, user: str = "Administrator", interactive: bool = True,
            cwd: Optional[str] = None, now: Optional[float] = None,
            src_ip: Optional[str] = None, session: Optional[Session] = None) -> Optional[Answer]:
@@ -420,6 +661,13 @@ def answer(host: WinHost, line: str, *, user: str = "Administrator", interactive
     if not line or len(line) > MAX_LINE or not line.isprintable():
         return None
     user = _user(user)
+    if host.kind != "powershell":
+        if "%" in line:
+            line = _expand(line, _env(host, user))
+        if line.count("|") == 1 and not _CHAIN.search(line):
+            got = _piped(host, line, user=user, interactive=interactive, cwd=cwd,
+                         session=session)
+            return _bounded(got)
     words = _words(line)
     word = words[0].lower()
     if word.endswith(".exe"):
@@ -433,6 +681,10 @@ def answer(host: WinHost, line: str, *, user: str = "Administrator", interactive
         text = PS_NOT_RECOGNIZED.format(word=shown, caret="~" * max(1, len(shown))) if ps \
             else NOT_RECOGNIZED.format(word=shown) + "\n"
         return Answer(text, 1, FIXED)
+    if not ps and word in BUILTINS:
+        got = _builtin(host, word, rest, user)
+        if got is not None:
+            return _bounded(got)
     if _META.search(line):
         return None
     tail = "" if ps else "\n"
@@ -452,10 +704,8 @@ def answer(host: WinHost, line: str, *, user: str = "Administrator", interactive
         return Answer(_set(host, user) + "\n", 0, FIXED)
     if word == "cls" and not rest:
         return Answer("", 0, FIXED)
-    if word == "echo":
-        if not rest:
-            return Answer("ECHO is on.\n\n", 0, FIXED)
-        return Answer(f"{rest}\n\n", 0, FIXED)
+    if word == "echo" and not rest:
+        return Answer("ECHO is on.\n\n", 0, FIXED)
     tree = _Tree(host, user)
     if word in ("cd", "chdir"):
         if not rest:
@@ -482,6 +732,8 @@ def answer(host: WinHost, line: str, *, user: str = "Administrator", interactive
             return None
         if tree.key(path) in tree.complete:
             return Answer(_dir(host, tree, path) + "\n", 0, SESSION)
+        if tree.is_dir(path):
+            return None                  # a folder this shell lists but cannot open
         if tree.file_size(path) is None and tree.parent_complete(path):
             parent = path.rpartition("\\")[0]
             shown = tree.names.get(tree.key(parent if len(parent) > 2 else parent + "\\"), here)
@@ -496,6 +748,40 @@ def answer(host: WinHost, line: str, *, user: str = "Administrator", interactive
         if tree.file_size(path) is None and tree.parent_complete(path):
             return Answer(NO_FILE + "\n", 1, SESSION)
         return None                      # a lure or an unknown file: the model's
+    return None
+
+
+def _bounded(ans: Optional[Answer]) -> Optional[Answer]:
+    if ans is None or len(ans.output) <= MAX_OUTPUT:
+        return ans
+    return Answer(ans.output[:MAX_OUTPUT].rstrip("\n") + "\n\n", ans.status, ans.scope)
+
+
+def _builtin(host: WinHost, word: str, rest: str, user: str) -> Optional[Answer]:
+    """cmd.exe builtins and this shell's own commands in the forms that need no model:
+    ``/?``, ``echo`` of literal text (quotes kept, as cmd.exe prints them), ``whoami``
+    switches, ``ipconfig /all`` and ``set <prefix>``. None for any other form."""
+    arg = rest.strip()
+    if arg == "/?" and word in HELP:
+        return Answer(HELP[word] + "\n", 0, FIXED)
+    if word == "echo" and arg and not _CHAIN.search(arg):
+        return Answer(f"{arg}\n\n", 0, FIXED)
+    if word == "whoami" and arg:
+        part = arg.lower()
+        if part in ("/all", "/user", "/groups", "/priv"):
+            return Answer(_whoami(host, user, part) + "\n", 0, FIXED)
+        if " " not in arg and arg.startswith("/"):
+            return Answer(f"ERROR: Invalid argument/option - '{arg[:40]}'.\n"
+                          'Type "WHOAMI /?" for usage.\n\n', 1, FIXED)
+        return None
+    if word == "ipconfig" and arg.lower() == "/all":
+        return Answer(_ipconfig_all(host) + "\n", 0, FIXED)
+    if word == "set" and arg and "=" not in arg and " " not in arg and not _CHAIN.search(arg):
+        rows = [r for r in _set(host, user).splitlines()
+                if r.split("=", 1)[0].lower().startswith(arg.lower())]
+        if not rows:
+            return Answer(f"Environment variable {arg[:64]} not defined\n\n", 1, FIXED)
+        return Answer("\n".join(rows) + "\n\n", 0, FIXED)
     return None
 
 
@@ -523,6 +809,10 @@ def reply(host: WinHost, text: str, *, user: str = "Administrator", interactive:
     ps = host.kind == "powershell"
     if low in ("type", "more", "dir", "cd", "chdir"):
         return DENIED + ("" if ps else "\n")
+    if not ps and low == "set" and "=" in text:
+        return "\n"                       # setting a variable prints nothing
+    if not ps and low in BUILTINS:
+        return "The syntax of the command is incorrect.\n\n"
     if low in KNOWN or (ps and (low in PS_ALIASES or "-" in low)):
         return DENIED + ("" if ps else "\n")
     if ps:
