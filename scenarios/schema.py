@@ -459,6 +459,9 @@ class HttpService(ServiceBase):
     openapi_aliases: list[str] = Field(default_factory=list, max_length=10)
     openapi_advertises: list[str] = Field(default_factory=list, max_length=100)
     openapi_lure: str = Field(default="openapi", pattern=LURE_ID_RE)
+    # The Linux lure files (``/.env`` and its variants, ``/.git``, ``/.aws/credentials``):
+    # unset follows the OS profile (on without one, off on Windows).
+    lure_files: Optional[bool] = None
 
     @field_validator("openapi_aliases")
     @classmethod

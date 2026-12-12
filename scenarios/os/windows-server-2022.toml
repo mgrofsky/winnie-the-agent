@@ -53,8 +53,8 @@ Assume the username is {username}.
 persona = """
 - Shell: cmd.exe (Microsoft Windows [Version 10.0.20348.2849]); the prompt is the current
   directory followed by ">", starting in the user's profile folder under C:\\Users
-- IIS 10.0 serves the site from C:\\inetpub\\wwwroot (ASP.NET 4.8, application pool
-  DefaultAppPool); logs are in C:\\inetpub\\logs\\LogFiles\\W3SVC1
+- IIS 10.0 serves the site from C:\\inetpub\\wwwroot (ASP.NET 4.8); its logs are in
+  C:\\inetpub\\logs\\LogFiles\\W3SVC1
 - System drive C: (NTFS), Windows directory C:\\Windows, line endings CRLF
 - Services include W3SVC, WAS, sshd, MSSQLSERVER when a database runs, WinRM, EventLog"""
 

@@ -1,0 +1,262 @@
+# An invented mid-size manufacturer's intranet on Windows Server 2022: IIS 10 with an
+# ASP.NET 4.8 web forms portal, SQL Server, the IIS FTP service and an Exchange relay. The
+# [identity] os profile makes every trap present as that system. People, hosts, networks
+# and credentials are {{...}} templates expanded from each sensor's seed (see
+# docs/scenarios.md), so no two sensors show the same ones.
+
+name = "iis_intranet"
+title = "{{org.name}} intranet web server (Windows Server 2022, IIS 10)"
+description = """
+An invented manufacturer's intranet host on Windows Server 2022 Standard. IIS 10 serves an
+ASP.NET 4.8 employee portal (sign-in, order lookups and inventory reports) and a small JSON
+API, backed by SQL Server 2022. The IIS FTP service holds site backups and report exports;
+an Exchange relay accepts notification mail. Honeytokens sit in a web.config backup on the
+FTP share, the SQL Server application settings table and an API example.
+"""
+
+[bait]
+org_suffixes = ["Manufacturing", "Industries", "Components", "Fabrication", "Tooling"]
+domain_words = ["corp", "intra", "mfg", "works"]
+
+[identity]
+org_name = "{{org.name}}"
+hostname = "{{host:intranet}}"
+domain = "{{org.domain}}"
+internal_ips = ["{{net:corp}}.20"]
+os = "windows-server-2022"
+timezone = "America/Chicago"
+# Written as POSIX paths; the profile shows them as Windows paths (C:\inetpub\..., and
+# /home/<name> as C:\Users\<name>).
+lures = [
+    "/inetpub/wwwroot/web.config",
+    "/inetpub/wwwroot/App_Data/connections.config",
+    "/inetpub/scripts/nightly-backup.ps1",
+    "/home/svc_backup/Documents/sql-restore-notes.txt",
+    "/ProgramData/{{org.abbr}}/portal/appsettings.json",
+]
+
+[[identity.users]]
+name = "svc_backup"
+uid = 1001
+gecos = "Backup service account"
+home = "/home/svc_backup"
+
+[[identity.users]]
+name = "{{person:1.username}}"
+uid = 1002
+gecos = "{{person:1.full_name}} IT"
+home = "/home/{{person:1.username}}"
+
+[ssh]
+persona_prompt = """
+This is {{host:intranet}}, the intranet web server of {{org.name}}, an invented manufacturer. IIS 10
+hosts the employee portal (ASP.NET 4.8 web forms) in C:\\inetpub\\wwwroot with its
+connection strings in web.config, application pool {{org.abbr}}Portal running as
+IIS APPPOOL\\{{org.abbr}}Portal. SQL Server 2022 Standard (default instance MSSQLSERVER) holds the
+PortalDb database. The IIS FTP site serves C:\\inetpub\\ftproot (backups, exports). A scheduled
+task runs C:\\inetpub\\scripts\\nightly-backup.ps1 at 01:30 as svc_backup. Domain-joined to
+{{org.domain}}; the local Administrator account is used for maintenance. Keep every answer
+consistent with this host.
+"""
+
+[[ssh.accounts]]
+username = "Administrator"
+password = "{{password:administrator:weak}}"
+
+[[ssh.accounts]]
+username = "svc_backup"
+password = "{{password:svc_backup}}"
+
+# ---- SQL Server ----------------------------------------------------------------------------
+
+[services.mssql]
+enabled = true
+port = 1433
+
+[services.mssql.policy]
+accept = "after_n"
+after_n_min = 3
+after_n_max = 6
+
+[[services.mssql.accounts]]
+username = "sa"
+password = "{{password:sa:weak}}"
+
+[[services.mssql.accounts]]
+username = "portal_app"
+password = "{{ht:portal_db_password}}"
+
+[[services.mssql.databases]]
+name = "PortalDb"
+schema_name = "dbo"
+
+[[services.mssql.databases.tables]]
+name = "Orders"
+columns = [
+    { name = "OrderId", type = "int" },
+    { name = "Customer", type = "varchar" },
+    { name = "PartNumber", type = "varchar" },
+    { name = "Quantity", type = "int" },
+    { name = "Amount", type = "numeric" },
+    { name = "OrderDate", type = "date" },
+]
+
+[services.mssql.databases.tables.generator]
+count = 40
+
+[services.mssql.databases.tables.generator.fields]
+OrderId = { kind = "seq", min = 50100 }
+Customer = { kind = "choice", choices = ["Example Fleet Services", "Sample Agri Co-op", "Demo Marine Supply", "Test Rail Works"] }
+PartNumber = { kind = "word", prefix = "PN-" }
+Quantity = { kind = "int", min = 1, max = 500 }
+Amount = { kind = "amount", min = 40, max = 25000 }
+OrderDate = { kind = "date" }
+
+[[services.mssql.databases.tables]]
+name = "AppSettings"
+columns = [
+    { name = "SettingKey", type = "varchar" },
+    { name = "SettingValue", type = "varchar", secret = true },
+]
+seed_rows = [
+    ["SmtpRelayUser", "portal-notify"],
+    ["SmtpRelayPassword", "{{ht:smtp_relay_password}}"],
+    ["ReportsApiKey", "{{ht:reports_api_key}}"],
+]
+
+# ---- IIS FTP --------------------------------------------------------------------------------
+
+[services.ftp]
+enabled = true
+port = 2121
+
+[services.ftp.policy]
+accept = "after_n"
+after_n_min = 2
+after_n_max = 5
+
+[[services.ftp.accounts]]
+username = "svc_backup"
+password = "{{password:svc_backup}}"
+
+[[services.ftp.files]]
+path = "/backups/wwwroot/web.config.bak"
+mtime = "2026-11-28 01:31"
+content = '''
+<?xml version="1.0" encoding="utf-8"?>
+<configuration>
+  <connectionStrings>
+    <add name="PortalDb" connectionString="Server={{net:corp}}.20;Database=PortalDb;User Id=portal_app;Password={{ht:portal_db_password}};" providerName="System.Data.SqlClient" />
+  </connectionStrings>
+  <system.web>
+    <compilation targetFramework="4.8" />
+    <httpRuntime targetFramework="4.8" />
+    <customErrors mode="RemoteOnly" />
+  </system.web>
+</configuration>
+'''
+
+[[services.ftp.files]]
+path = "/exports/inventory-2026-11.csv"
+mtime = "2026-12-01 06:00"
+size = 184322
+
+[[services.ftp.files]]
+path = "/exports/README.txt"
+mtime = "2026-09-14 10:12"
+content = "Monthly inventory exports for the planning team. Contact IT before deleting.\r\n"
+
+# ---- Exchange relay ------------------------------------------------------------------------
+
+[services.smtp]
+enabled = true
+port = 2525
+
+[[services.smtp.accounts]]
+username = "portal-notify"
+password = "{{ht:smtp_relay_password}}"
+
+# ---- IIS / ASP.NET portal ------------------------------------------------------------------
+
+[services.http]
+enabled = true
+port = 8080
+login_path = "/Account/Login.aspx"
+login_title = "{{org.short}} Employee Portal - Sign in"
+branding = "{{org.name}} intranet. Authorized employees only."
+api_prefix = "/api"
+api_key_header = "X-Api-Key"
+
+[services.http.policy]
+accept = "after_n"
+after_n_min = 3
+after_n_max = 6
+
+[[services.http.accounts]]
+username = "{{person:1.username}}"
+password = "{{password:portal_user1}}"
+
+[[services.http.pages]]
+path = "/Portal/Home.aspx"
+title = "{{org.short}} Employee Portal"
+body_html = '''
+<h1>Employee Portal</h1>
+<ul>
+<li><a href="/Orders/Lookup.aspx">Order lookup</a></li>
+<li><a href="/Reports/Inventory.aspx">Inventory report</a></li>
+<li>IT notice: the portal moves to the new SQL cluster on 2026-12-19.</li>
+</ul>
+'''
+
+[[services.http.pages]]
+path = "/Reports/Inventory.aspx"
+title = "Inventory report"
+body_html = '''
+<h1>Inventory report</h1>
+<p>Generated nightly at 06:00. The latest export is on the FTP share under /exports.</p>
+'''
+
+[[services.http.routes]]
+method = "GET"
+path = "/api/orders"
+auth = "api_key"
+list_from = "PortalDb.Orders"
+list_limit = 25
+
+[[services.http.routes]]
+method = "GET"
+path = "/api/orders/{id}"
+auth = "api_key"
+item_from = "PortalDb.Orders"
+item_key = "OrderId"
+
+[[services.http.routes]]
+method = "GET"
+path = "/api/health"
+auth = "none"
+json_body = { status = "Healthy", version = "4.8.2", machine = "{{host:intranet}}" }
+
+[[services.http.routes]]
+method = "GET"
+path = "/api/docs/example"
+auth = "session"
+json_body = { example = "curl -H 'X-Api-Key: {{ht:reports_api_key}}' https://{{host:intranet}}.{{org.domain}}/api/orders" }
+
+# ---- honeytokens ---------------------------------------------------------------------------
+
+[[honeytokens]]
+name = "portal_db_password"
+kind = "db_password"
+planted_in = ["FTP /backups/wwwroot/web.config.bak (PortalDb connection string)",
+              "SQL Server login portal_app"]
+
+[[honeytokens]]
+name = "smtp_relay_password"
+kind = "generic_password"
+planted_in = ["SQL Server PortalDb.AppSettings SmtpRelayPassword", "SMTP AUTH portal-notify"]
+
+[[honeytokens]]
+name = "reports_api_key"
+kind = "api_key"
+planted_in = ["SQL Server PortalDb.AppSettings ReportsApiKey",
+              "HTTP GET /api/docs/example (session only)"]

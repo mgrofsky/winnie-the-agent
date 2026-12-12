@@ -824,3 +824,51 @@ async def test_mcp_held_open_streams_are_bounded(tmp_path, monkeypatch):
             w.close()
         for s in servers:
             s.close()
+
+
+# ---- HTTP on the Windows Server (IIS) profile: request filtering and path case -------------
+
+async def test_http_iis_profile_survives_pathological_paths(tmp_path):
+    from listeners import http
+    from scenarios.loader import load_scenario
+
+    scen = load_scenario("iis_intranet", seed="fuzz")
+    ctx = ListenerContext(EventWriter(None), bind_host="127.0.0.1", scenario=scen, seed="fuzz",
+                          honeytokens=scen.recognised_tokens(),
+                          limits=Limits(rate_per_ip_per_minute=10_000, max_connections_per_ip=64,
+                                        max_connections_per_ip_per_service=64,
+                                        pre_login_timeout=2, read_timeout=2))
+    settings = ServiceSettings("http", True, 0, policy=LoginPolicy(accept="all"),
+                               accounts=scen.accounts_for("http"))
+    ctx.settings["http"] = settings
+    servers = await http.start(ctx, settings)
+    port = servers[0].sockets[0].getsockname()[1]
+    payloads = [
+        _line(b"GET /", b"../" * 2600 + b"Windows/WinSxS/x.q7x HTTP/1.1"),
+        _line(b"GET ", b"/" * 7900 + b" HTTP/1.1"),
+        _line(b"GET /", b"." * 7900 + b" HTTP/1.1"),
+        _line(b"GET /", b"bin/" * 1900 + b" HTTP/1.1"),
+        _line(b"GET /", b"a.aspx/" * 1100 + b" HTTP/1.1"),
+        _line(b"GET /", b"Web.Config." * 700 + b"config HTTP/1.1"),
+        _line(b"GET /ACCOUNT/", b"LOGIN.ASPX" * 780 + b" HTTP/1.1"),
+    ]
+    try:
+        result = await hammer(port, payloads,
+                              probe_request=b"GET /Account/Login.aspx HTTP/1.1\r\nHost: x\r\n\r\n")
+    finally:
+        for s in servers:
+            s.close()
+    assert result.worst_payload_seconds < PAYLOAD_BOUND, result
+    assert result.worst_probe_seconds < PROBE_BOUND, result
+    assert not [e for e in ctx.writer.events if e["message"] == "Handler error"]
+
+
+def test_iis_request_filtering_is_linear():
+    from listeners.http import aspnet_path, iis_filtered
+
+    started = time.monotonic()
+    assert iis_filtered("/" + "a/" * 4000 + "web.config") == "404.8"
+    assert iis_filtered("/" + "x." * 4000 + "cs") == "404.7"
+    assert iis_filtered("/" + "." * 8000) is None
+    assert aspnet_path("/" + "a." * 4000 + "aspx")
+    assert time.monotonic() - started < 0.5

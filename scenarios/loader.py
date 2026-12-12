@@ -174,6 +174,12 @@ def _hardware_line(hw) -> str:
             f"disk, GPU: {gpu}")
 
 
+def _windows_hardware_line(hw) -> str:
+    gpu = f"{hw.gpu_count} x {GPU_SPECS[hw.gpu].product}" if hw.gpu else "none"
+    return (f"{hw.cpus} vCPU {hw.cpu_model}, {hw.memory_mb} MB RAM, {hw.disk_gb} GB C: "
+            f"drive (NTFS), GPU: {gpu}")
+
+
 @dataclass
 class LoadedScenario:
     scenario: Scenario
@@ -334,7 +340,7 @@ class LoadedScenario:
             f"- OS: {ident.os_pretty_name} (OS version {prof.version} Build {prof.build})",
             f"- ver: {ident.kernel}",
             f"- Time zone: {ident.timezone}",
-            f"- Hardware: {_hardware_line(self.hardware).replace(' root disk', ' C: drive')}",
+            f"- Hardware: {_windows_hardware_line(self.hardware)}",
             f"- Local administrator: {prof.admin_user}, profile {prof.admin_home}",
         ]
         if ident.users:

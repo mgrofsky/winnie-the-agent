@@ -241,7 +241,16 @@ async def _snapshot(name):
     return _mask(snap, scen.recognised_tokens() if scen else {})
 
 
-NAMES = [None] + list_scenarios()
+def _no_os(name: str) -> bool:
+    import tomllib
+
+    raw = tomllib.loads((Path(load_scenario.__globals__["SCENARIOS_DIR"]) / name
+                         / "scenario.toml").read_text(encoding="utf-8"))
+    return "os" not in (raw.get("identity") or {})
+
+
+# The packs that name no OS profile; a pack with one is not part of the baseline.
+NAMES = [None] + [n for n in list_scenarios() if _no_os(n)]
 
 
 @pytest.fixture(scope="module")

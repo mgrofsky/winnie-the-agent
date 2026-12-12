@@ -229,7 +229,9 @@ def http_request(ts: datetime.datetime, conn: str, client, data: dict,
     """The request an HTTP ``command`` event describes, each field type-checked and capped.
     ``dst_port`` is the event's top-level destination port."""
     return HttpRequest(
-        ts=ts, conn=conn, method=_text(data.get("method"), 16), path=_text(data.get("path"), 500),
+        ts=ts, conn=conn, method=_text(data.get("method"), 16),
+        # ``path_tail`` (IIS profile) is the end of a path longer than the event's 500.
+        path=_text(data.get("path"), 500) + _text(data.get("path_tail"), 500),
         query=_text(data.get("query"), 500), status=_count(data.get("status")),
         host=_text(data.get("host"), 200), route=_text(data.get("route"), 64),
         client=_text(client, 200), seq=_count(data.get("seq")), req=_count(data.get("req")),
