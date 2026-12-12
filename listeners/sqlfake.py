@@ -940,9 +940,9 @@ class FakeSql:
     def full_version(self) -> str:
         v = self.version
         prof = self.profile
-        if prof is not None and self.dialect == "postgres":
+        if prof is not None and self.dialect == "postgres" and prof.postgres.full_version:
             return prof.postgres.full_version.replace("{version}", v)
-        if prof is not None and self.dialect == "mssql":
+        if prof is not None and self.dialect == "mssql" and prof.mssql.full_version.strip():
             return prof.mssql.full_version.replace("{version}", v).replace("{os}", self.os_name)
         if self.dialect == "postgres":
             gcc = _GCC.get((self.os_family, self.os_major), _GCC_DEFAULT[self.os_family])
@@ -960,7 +960,7 @@ class FakeSql:
                 f"\tStandard Edition (64-bit) on Linux ({self.os_name}) <X64>")
 
     def _mysql_comment(self) -> str:
-        if self.profile is not None:
+        if self.profile is not None and self.profile.mysql.comment:
             return self.profile.mysql.comment
         mariadb = "mariadb" in self.version.lower()
         if self.os_family == "rhel":
@@ -991,7 +991,8 @@ class FakeSql:
         prof = self.profile
         if prof is None:
             return {}
-        return {"data_directory": prof.postgres.data_directory,
+        return {**({"data_directory": prof.postgres.data_directory}
+                   if prof.postgres.data_directory else {}),
                 "lc_collate": prof.postgres.lc_collate, "lc_ctype": prof.postgres.lc_collate,
                 **({"timezone": "UTC"} if prof.windows else {})}
 

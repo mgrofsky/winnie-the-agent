@@ -167,6 +167,14 @@ class OsProfile(_Strict):
             raise ValueError("a windows profile uses the cmd or powershell shell")
         if self.family == "linux" and self.ssh.shell != "bash":
             raise ValueError("a linux profile uses the bash shell")
+        # Empty values fall back to Linux strings, so these have no fallback on Windows.
+        required = {"mssql.full_version": self.mssql.full_version}
+        if self.family == "windows":
+            required.update({"version": self.version, "build": self.build,
+                             "postgres.full_version": self.postgres.full_version})
+        for what, value in required.items():
+            if not value.strip():
+                raise ValueError(f"{what} must be set on a {self.family} profile")
         return self
 
     @property

@@ -159,3 +159,21 @@ def test_contradicting_values_are_reported():
         services={"http": {"enabled": True, "port": 0, "server_header": "Microsoft-IIS/10.0"}}))
     found = "\n".join(conflicts(linux, load_profile("debian-12")))
     assert "not a Linux uname line" in found and "Microsoft-IIS" in found
+
+
+@pytest.mark.parametrize("path", [("version",), ("build",), ("postgres", "full_version"),
+                                  ("mssql", "full_version")])
+def test_a_windows_profile_must_set_the_strings_with_no_windows_fallback(path):
+    data = _profile_data()
+    if len(path) == 1:
+        data[path[0]] = ""
+    else:
+        data[path[0]] = dict(data[path[0]], **{path[1]: " " if path[0] == "mssql" else ""})
+    with pytest.raises(ValidationError, match="must be set"):
+        OsProfile.model_validate(data)
+
+
+def test_a_linux_profile_may_leave_postgres_full_version_empty():
+    data = load_profile("ubuntu-24.04").model_dump()
+    assert data["postgres"]["full_version"] == ""
+    OsProfile.model_validate(data)

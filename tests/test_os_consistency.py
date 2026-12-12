@@ -245,3 +245,29 @@ async def test_every_trap_agrees_with_the_profile(name, tmp_path):
         assert profile.http.server in said["http"]
         assert "UNIX Type: L8" in said["ftp"]
         assert "Postfix" in said["smtp"]
+
+
+SQL_VERSION_QUERIES = {"postgres": ("SELECT version()", "SHOW server_version",
+                                    "SHOW data_directory"),
+                       "mysql": ("SELECT version()", "SELECT @@version",
+                                 "SELECT @@version_comment", "SELECT @@datadir"),
+                       "mssql": ("SELECT @@VERSION", "SELECT SERVERPROPERTY('ProductVersion')",
+                                 "SELECT SERVERPROPERTY('Edition')")}
+
+
+@pytest.mark.parametrize("name", list_profiles())
+@pytest.mark.parametrize("dialect", sorted(SQL_VERSION_QUERIES))
+async def test_sql_version_answers_are_never_empty(name, dialect):
+    from tests.os_helpers import _ctx as ctx_for
+
+    scen = _scenario(name)
+    settings = resolve_settings(ConfigParser(), scen)
+    conn = SimpleNamespace(ctx=ctx_for(scen), task_name="v", src_ip="192.0.2.10",
+                           src_port=50000, emit=lambda *a, **k: None,
+                           capture=lambda *a, **k: None)
+    eng = FakeSql(conn, dialect, "admin", "", version=settings[dialect].version)
+    assert eng.full_version().strip()
+    for sql in SQL_VERSION_QUERIES[dialect]:
+        answers = await eng.run(sql)
+        rows = getattr(answers[0], "rows", None)
+        assert rows and rows[0] and str(rows[0][0]).strip(), (name, dialect, sql, answers)

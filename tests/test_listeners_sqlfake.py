@@ -912,13 +912,17 @@ def test_sql_engines_follow_the_os_profile(profile):
     settings = resolve_settings(ConfigParser(), scen)
     conn = SimpleNamespace(ctx=_ctx(scen), task_name="t")
     pg = FakeSql(conn, "postgres", "admin", "", version=settings["postgres"].version)
-    assert pg.full_version() == prof.postgres.full_version.replace("{version}", prof.postgres.version)
+    if prof.postgres.full_version:
+        assert pg.full_version() == prof.postgres.full_version.replace("{version}",
+                                                                       prof.postgres.version)
+    else:                                       # the built-in line of the profile's distribution
+        assert pg.full_version().startswith(f"PostgreSQL {prof.postgres.version} on x86_64")
     assert pg.pg_params()["data_directory"] == prof.postgres.data_directory
     my = FakeSql(conn, "mysql", "admin", "", version=settings["mysql"].version)
     v = my.mysql_vars()
     assert v["version"] == prof.mysql.version and v["datadir"] == prof.mysql.datadir
     assert v["version_compile_os"] == prof.mysql.compile_os
-    assert v["version_comment"] == prof.mysql.comment
+    assert v["version_comment"] == (prof.mysql.comment or "(Ubuntu)")   # Ubuntu: the built-in
     ms = FakeSql(conn, "mssql", "sa", "", version=settings["mssql"].version)
     assert ms.full_version().startswith("Microsoft SQL Server 2022")
     assert ms.server_property("Edition") == prof.mssql.edition
