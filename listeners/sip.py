@@ -263,6 +263,13 @@ class SipCore:
         svc = ctx.scenario.scenario.services.sip if ctx.scenario is not None else None
         self.realm = svc.realm if svc is not None else DEFAULT_REALM
         self.server = settings.banner or (svc.server_header if svc is not None else DEFAULT_SERVER)
+        # An OS profile's PBX, unless the scenario names its own server or realm.
+        prof = getattr(ctx.scenario, "os_profile", None) if ctx.scenario is not None else None
+        if prof is not None and svc is not None:
+            if prof.sip.server and not settings.banner and "server_header" not in svc.model_fields_set:
+                self.server = prof.sip.server
+            if prof.sip.realm and "realm" not in svc.model_fields_set:
+                self.realm = prof.sip.realm
         self.max_expires = svc.register_expires if svc is not None else DEFAULT_EXPIRES
         self.sites = SiteIndex(ctx.scenario.scenario.sites if ctx.scenario is not None else ())
         self.registrations: OrderedDict[str, dict[str, float]] = OrderedDict()

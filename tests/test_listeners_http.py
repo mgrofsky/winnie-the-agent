@@ -1428,3 +1428,274 @@ async def test_head_is_logged_as_head_and_answered_as_get():
         (get,) = cmd(ctx, path, "GET")
         (head,) = cmd(ctx, path, "HEAD")
         assert head["status"] == get["status"] and head["resp_bytes"] == 0
+
+
+# ---- OS profile: Windows Server 2022 with IIS ------------------------------------------------
+
+async def start_iis(json_llm=None, tokens=(), **http_overrides):
+    """The test portal on the windows-server-2022 profile, with no Server header of its own."""
+    base = make_scenario(None, tokens, **http_overrides)
+    data = base.scenario.model_dump(exclude_unset=True)
+    data["identity"] = {k: v for k, v in data["identity"].items()
+                        if k not in ("os_pretty_name", "kernel")} | {"os": "windows-server-2022"}
+    if "server_header" not in http_overrides:
+        data["services"]["http"].pop("server_header", None)
+    scen = LoadedScenario(scenario=Scenario.model_validate(data), seed="t",
+                          honeytokens=base.honeytokens)
+    ctx = ListenerContext(EventWriter(None), scenario=scen, bind_host="127.0.0.1",
+                          budget=Budget() if json_llm else None, json_llm=json_llm,
+                          honeytokens=scen.recognised_tokens())
+    settings = ServiceSettings(name="http", enabled=True, port=0, policy=POLICY,
+                               accounts=scen.accounts_for("http"))
+    ctx.settings["http"] = settings
+    servers = await http.start(ctx, settings)
+    return ctx, servers, servers[0].sockets[0].getsockname()[1]
+
+
+def header_names(resp: bytes) -> list[str]:
+    head = resp.partition(b"\r\n\r\n")[0].decode("latin-1").split("\r\n")[1:]
+    return [line.partition(": ")[0] for line in head]
+
+
+async def test_iis_profile_sends_iis_headers_in_iis_order():
+    ctx, servers, port = await start_iis()
+    try:
+        resp = await raw(port, b"GET /no-such-page HTTP/1.1\r\nHost: web01\r\n"
+                               b"Connection: close\r\n\r\n")
+        status, headers, body = parse(resp)
+        assert status == 404
+        assert headers["server"] == "Microsoft-IIS/10.0"
+        assert headers["x-powered-by"] == "ASP.NET"
+        assert "x-aspnet-version" not in headers        # IIS's own static 404
+        assert header_names(resp) == ["Content-Type", "Server", "X-Powered-By", "Date",
+                                      "Connection", "Content-Length"]
+        assert b"<title>404 - File or directory not found.</title>" in body
+        assert b"nginx" not in resp and b"Connection: keep-alive" not in resp
+        status, headers, body = await req(port, "GET", "/portal/login")
+        assert status == 200 and headers["x-aspnet-version"] == "4.0.30319"
+        assert "session_id" not in headers.get("set-cookie", "")
+    finally:
+        await stop(servers)
+
+
+async def test_iis_paths_are_case_insensitive_and_default_documents_answer_as_root():
+    ctx, servers, port = await start_iis()
+    try:
+        status, headers, _ = await req(port, "GET", "/PORTAL/Login")
+        assert status == 200
+        for doc in ("/Default.aspx", "/iisstart.htm", "/index.html"):
+            status, headers, _ = await req(port, "GET", doc)
+            assert status == 302 and headers["location"] == "/portal/login"
+    finally:
+        await stop(servers)
+
+
+async def test_iis_request_filtering_refuses_web_config_as_iis_does():
+    ctx, servers, port = await start_iis()
+    try:
+        for path, sub in (("/web.config", "404.8"), ("/Web.Config", "404.8"),
+                          ("/bin/App.dll", "404.8"), ("/App_Data/users.mdf", "404.8"),
+                          ("/Global.asax", "404.7"), ("/site.csproj", "404.7")):
+            status, headers, body = await req(port, "GET", path)
+            assert status == 404 and b"404 - File or directory not found." in body
+            assert "x-aspnet-version" not in headers
+            await settle()
+            assert events(ctx, "command")[-1]["data"]["iis_substatus"] == sub
+    finally:
+        await stop(servers)
+
+
+async def test_aspnet_paths_get_the_remote_runtime_error_page():
+    ctx, servers, port = await start_iis(json_llm=FixedLLM({"status": 200, "body": "x"}))
+    try:
+        for path in ("/x/test.aspx", "/handler.ashx", "/trace.axd", "/svc/api.asmx"):
+            status, headers, body = await req(port, "GET", path)
+            assert status == 404
+            assert headers["content-type"] == "text/html; charset=utf-8"
+            assert headers["cache-control"] == "private"
+            assert headers["x-aspnet-version"] == "4.0.30319"
+            assert b"Server Error in '/' Application." in body and b"Runtime Error" in body
+            assert b" at " not in body.split(b"<pre>")[0]      # no stack text
+        await settle()
+        assert not any(e["data"].get("llm") for e in events(ctx, "command"))
+    finally:
+        await stop(servers)
+
+
+async def test_iis_profile_has_no_linux_lures_unless_the_scenario_asks():
+    tokens = (("db", "db_password"),)
+    ctx, servers, port = await start_iis(tokens=tokens)
+    try:
+        for path in ("/.env", "/api/.env.production", "/.git/config", "/.aws/credentials"):
+            status, _, body = await req(port, "GET", path)
+            assert status == 404 and b"File or directory not found" in body
+    finally:
+        await stop(servers)
+    ctx, servers, port = await start_iis(tokens=tokens, lure_files=True)
+    try:
+        status, _, body = await req(port, "GET", "/.env")
+        assert status == 200 and b"DB=" in body
+    finally:
+        await stop(servers)
+
+
+async def test_iis_error_pages_for_405_and_400():
+    ctx, servers, port = await start_iis()
+    try:
+        resp = await raw(port, b"DELETE /portal/login HTTP/1.1\r\nHost: web01\r\n"
+                               b"Connection: close\r\n\r\n")
+        assert resp.startswith(b"HTTP/1.1 405 Method Not Allowed\r\n")
+        assert b"405 - HTTP verb used to access this page is not allowed." in resp
+        resp = await raw(port, b"GET http://[x/ HTTP/1.1\r\nHost: web01\r\nConnection: close\r\n\r\n")
+        assert resp.startswith(b"HTTP/1.1 400") and b"HTTP Error 400" in resp
+    finally:
+        await stop(servers)
+
+
+async def test_nemesiis_style_traversal_gets_patched_iis_answer_and_full_logging():
+    ctx, servers, port = await start_iis()
+    path = "/" + "../" * 400 + "Windows/WinSxS/amd64_x/shell.q7x"
+    try:
+        resp = await raw(port, f"GET {path} HTTP/1.1\r\nHost: web01\r\n"
+                               "User-Agent: nemesiis-cve-2026-142748-poc\r\n"
+                               "Connection: close\r\n\r\n".encode())
+        status, headers, body = parse(resp)
+        assert status in (400, 404) and headers["server"] == "Microsoft-IIS/10.0"
+        await settle()
+        ev = [e for e in ctx.writer.events if e["event"] in ("command", "error")][-1]
+        assert ev["event"] == "command"
+        data = ev["data"]
+        assert data["path_truncated"] is True and data["path_len"] == len(path)
+        assert path.startswith(data["path"]) and path.endswith(data["path_tail"])
+        assert len(data["path"]) + len(data["path_tail"]) < len(path)   # the middle is gone
+        assert "/WinSxS/" in data["path_tail"] and ev["client"].startswith("nemesiis-")
+        from agents.sessions import http_request
+        import datetime
+        r = http_request(datetime.datetime.now(), "c", ev["client"], data)
+        assert r.path == data["path"] and r.path_tail.endswith(".q7x") and r.path_truncated
+        from collections import Counter
+
+        from agents.indicators import load_indicators
+        hits = load_indicators().match(Counter(), [r], protocol="http")
+        assert {"nemesiis-path-q7x", "nemesiis-path-winsxs"} <= {h.id for h in hits}
+    finally:
+        await stop(servers)
+
+
+async def test_iis_asset_etag_and_header_order():
+    asset = {"path": "/static/app.js", "kind": "static", "lure": "bundle",
+             "body": "console.log(1)"}
+    ctx, servers, port = await start_iis(assets=[asset])
+    try:
+        resp = await raw(port, b"GET /static/app.js HTTP/1.1\r\nHost: web01\r\n"
+                               b"Connection: close\r\n\r\n")
+        names = header_names(resp)
+        assert names.index("Last-Modified") < names.index("Accept-Ranges") < \
+            names.index("ETag") < names.index("Server") < names.index("Date")
+        etag = parse(resp)[1]["etag"]
+        assert re.fullmatch(r'"[0-9a-f]{15,16}:0"', etag)
+    finally:
+        await stop(servers)
+
+
+async def test_scenario_server_header_still_wins_over_the_profile():
+    ctx, servers, port = await start_iis(server_header="Microsoft-IIS/8.5")
+    try:
+        status, headers, _ = await req(port, "GET", "/nothing")
+        assert headers["server"] == "Microsoft-IIS/8.5"
+    finally:
+        await stop(servers)
+
+
+async def test_iis_logs_the_path_the_client_sent_not_the_rewritten_one():
+    ctx, servers, port = await start_iis()
+    try:
+        sent = ["/Default.aspx", "/DEFAULT.ASPX", "/iisstart.htm", "/PORTAL/Login", "/Status"]
+        for path in sent:
+            await req(port, "GET", path)
+        await settle()
+        logged = [e["data"]["path"] for e in events(ctx, "command")]
+        assert logged[-len(sent):] == sent
+    finally:
+        await stop(servers)
+
+
+async def test_iis_server_header_without_os_keeps_the_plain_behavior():
+    """A scenario without ``os`` that names IIS in its Server header gets the header only:
+    no IIS error pages, request filtering, ASP.NET pages or IIS log keys."""
+    ctx, servers, port = await start_server(server_header="Microsoft-IIS/10.0")
+    try:
+        for path in ("/x/test.aspx", "/web.config", "/Default.aspx", "/" + "a/" * 400 + "x"):
+            status, headers, body = await req(port, "GET", path)
+            assert headers["server"] == "Microsoft-IIS/10.0"
+            assert b"Runtime Error" not in body and b"File or directory not found" not in body
+            assert "x-powered-by" not in headers
+        await settle()
+        for e in events(ctx, "command"):
+            for key in ("iis_substatus", "aspnet_error", "path_tail", "path_len",
+                        "path_truncated"):
+                assert key not in e["data"], key
+        assert events(ctx, "command")[2]["data"]["path"] == "/Default.aspx"
+    finally:
+        await stop(servers)
+
+
+def test_path_record_cuts_between_escapes_and_marks_truncation():
+    from listeners.events import clean
+
+    assert http.path_record("/short") == {"path": "/short"}
+    path = "/" + "\x1b[31m" * 200 + "/end.q7x"
+    rec = http.path_record(path)
+    assert rec["path_truncated"] is True and rec["path_len"] == len(path)
+    for part in (rec["path"], rec["path_tail"]):
+        logged = clean(part)
+        assert len(logged) <= 500 and not logged.endswith(("\\", "\\x", "\\x1"))
+        assert logged == clean(part, cap=10_000)              # nothing cut by the writer
+    assert path.startswith(rec["path"]) and path.endswith(rec["path_tail"])
+
+
+def test_truncated_paths_match_indicators_part_by_part():
+    import datetime
+
+    from agents.indicators import Indicator, _path_hit
+    from agents.sessions import HttpRequest
+
+    r = HttpRequest(ts=datetime.datetime.now(), conn="c", path="/a/../../..",
+                    path_tail="../Windows/WinSxS/x.q7x", path_len=1216, path_truncated=True)
+    def ind(value, match):
+        return Indicator(id="test-path", type="path", match=match, value=value, label="t",
+                         confidence="low", reported="2026-12-11",
+                         sources=["https://example.com/x"])
+    assert _path_hit(ind("/WinSxS/", "contains"), r)
+    assert _path_hit(ind("/a/", "prefix"), r) and not _path_hit(ind("../Windows", "prefix"), r)
+    assert not _path_hit(ind("/a/../../..", "exact"), r)
+
+
+async def test_iis_matches_api_routes_case_insensitively_and_keeps_parameter_case():
+    ctx, servers, port = await start_iis()
+    try:
+        status, headers, body = await req(port, "GET", "/API/V1/ECHO/MixedCase")
+        assert status == 200 and json.loads(body)["hello"] == "MixedCase"
+        status, _, _ = await req(port, "GET", "/Api/V1/Patients")
+        assert status == 401                       # the route's own auth, not a miss
+        status, headers, _ = await req(port, "GET", "/API/V1/nothing-here")
+        assert status == 401 and headers["content-type"] == "application/json"
+        await settle()
+        cmds = events(ctx, "command")[-3:]
+        assert [e["data"]["path"] for e in cmds] == [
+            "/API/V1/ECHO/MixedCase", "/Api/V1/Patients", "/API/V1/nothing-here"]
+        assert [e["data"].get("route") for e in cmds] == [
+            "/api/v1/echo/{name}", "/api/v1/patients", "api_unknown"]
+    finally:
+        await stop(servers)
+
+
+async def test_without_the_iis_profile_api_routes_stay_case_sensitive():
+    ctx, servers, port = await start_server()
+    try:
+        status, _, body = await req(port, "GET", "/API/V1/ECHO/x")
+        assert status == 404 and b"hello" not in body
+        status, _, body = await req(port, "GET", "/api/v1/echo/x")
+        assert status == 200
+    finally:
+        await stop(servers)

@@ -21,7 +21,9 @@ Rules (see ``check_text``):
   (a literal one in a scenario could be someone's real key);
 - no well-known real bank / hospital / carrier / vendor customer names;
 - IPv4 addresses must be private, loopback, link-local, reserved, unspecified or in the
-  documentation ranges (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24).
+  documentation ranges (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24);
+- with ``[identity] os``, no value the scenario sets may contradict the profile
+  (``scenarios.osprofile.conflicts``); an unknown profile name fails to load.
 IPv6 literals are not checked. Generated HTTP decoy asset content is scanned like the rest.
 """
 
@@ -234,6 +236,12 @@ def check_scenario(loaded) -> list[str]:
             if not domain_is_reserved(host.removeprefix("*.")):
                 problems.append(f"{sc.name}: site {site.name}: host {host!r} is not under a "
                                 "reserved TLD (.example/.test/.invalid) or example.com/org/net")
+
+    profile = getattr(loaded, "os_profile", None)
+    if profile is not None:
+        from .osprofile import conflicts
+
+        problems.extend(f"{sc.name}: {p}" for p in conflicts(sc, profile))
 
     # The scenario's own domain is only an acceptable email domain if it is itself reserved.
     own = domain if domain_is_reserved(domain) else ""

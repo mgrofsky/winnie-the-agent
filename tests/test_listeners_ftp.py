@@ -7,6 +7,7 @@ import datetime
 import ftplib
 import hashlib
 import io
+import re
 import json
 import os
 import stat
@@ -667,3 +668,36 @@ async def test_dele_logs_the_resolved_path_and_whether_it_existed(ftp_server):
     assert len(deletes[2]["path"]) <= 512
     upload = next(e["data"] for e in events(writer, "command") if e["message"] == "FTP upload")
     assert upload["path"] == deletes[0]["path"]
+
+
+# ---- Windows Server profile: Microsoft FTP Service -------------------------------------------
+
+async def test_ftp_on_windows_profile_is_microsoft_ftp_service():
+    from tests.os_helpers import _ftp, _scenario, _ctx, _start
+
+    scen = _scenario("windows-server-2022")
+    servers, port = await _start(_ctx(scen), "ftp", scen)
+    try:
+        text = await _ftp(port)
+    finally:
+        for s in servers:
+            s.close()
+    assert text.startswith("220 Microsoft FTP Service\r\n")
+    for line in ("331 Password required", "230 User logged in.", "215 Windows_NT",
+                 '257 "/" is current directory.', "211-Extended features supported:",
+                 "214 HELP command successful.", "500 Invalid SITE command.",
+                 "550 The system cannot find the file specified. ", "200 Type set to I.",
+                 "125 Data connection already open; Transfer starting."):
+        assert line in text, line
+    assert re.search(r"\n03-02-26  09:14AM       <DIR>          Users\r\n", text)
+    for word in ("vsFTPd", "UNIX", "drwx", "/home"):
+        assert word not in text
+
+
+def test_dos_listing_lines():
+    from listeners.ftp import dos_line
+
+    assert dos_line("web.config.bak", False, 4386, "2026-11-20 17:31") == \
+        "11-20-26  05:31PM                 4386 web.config.bak"
+    assert dos_line("exports", True, 0, "2026-03-02") == \
+        "03-02-26  12:00AM       <DIR>          exports"

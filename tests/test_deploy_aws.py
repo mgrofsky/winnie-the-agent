@@ -856,7 +856,8 @@ def test_names_and_account_ids_are_parameters_only(sensor, bucket):
 # ---- consistency with the rest of the repository ------------------------------------------
 
 # Packs the sensor template does not offer, with the reason.
-NOT_IN_TEMPLATE = {"dev_portal": "the template body is at CloudFormation's 51,200-byte limit"}
+NOT_IN_TEMPLATE = {"dev_portal": "the template body is at CloudFormation's 51,200-byte limit",
+                   "iis_intranet": "the template body is at CloudFormation's 51,200-byte limit"}
 # Listener services the sensor template does not publish, with the reason.
 SERVICES_NOT_IN_TEMPLATE = {"llm": "the template body is at CloudFormation's 51,200-byte limit",
                             "mcp": "the template body is at CloudFormation's 51,200-byte limit"}

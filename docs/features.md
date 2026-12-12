@@ -25,7 +25,7 @@ project adds traps, scenarios, triage, source intelligence, response, and detect
 
 - **Scenarios**: one TOML file describes the whole fake target (organisation, host, users,
   services, banners, accounts, fake data, HTTP pages and APIs, honeytokens), so every
-  protocol on a sensor tells the same story. Seven scenarios ship with the project.
+  protocol on a sensor tells the same story. Eight scenarios ship with the project.
 - **Web deception**: decoy JavaScript bundles, source maps, runtime config and OpenAPI
   documents that show a scenario's API, per-source values that show when something served
   comes back, and safe account flows. Triage keeps each HTTP campaign's request sequence

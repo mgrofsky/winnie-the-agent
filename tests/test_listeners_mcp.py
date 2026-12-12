@@ -701,3 +701,37 @@ async def test_sse_queue_is_bounded():
     finally:
         await stop(servers)
     assert last(ctx)["reason"] == "queue_full"
+
+
+# ---- Windows Server profile: built-in bait and canned output ---------------------------------
+
+def test_mcp_builtin_bait_on_windows_profile():
+    from listeners.mcp import McpState
+    from tests.os_helpers import _ctx, _scenario
+
+    st = McpState(_ctx(_scenario("windows-server-2022")))
+    assert st.windows and st.os_name == "Microsoft Windows Server 2022 Standard"
+    uris = [r.uri for r in st.resources]
+    assert "file:///C:/mcp-tools/.env" in uris and not any("/srv/" in u for u in uris)
+    text = " ".join(t.description for t in st.tools) + " ".join(r.text or "" for r in st.resources)
+    for word in ("/srv/", "/var/", "systemd"):
+        assert word not in text
+    assert "C:\\mcp-tools" in text
+    linux = McpState(_ctx(_scenario("ubuntu-24.04")))
+    assert not linux.windows and any("/srv/mcp-tools" in r.uri for r in linux.resources)
+
+
+async def test_mcp_windows_canned_commands():
+    from tests.os_helpers import _ctx, _scenario, _start
+    from tests.test_os_consistency import _mcp
+
+    scen = _scenario("windows-server-2022")
+    servers, port = await _start(_ctx(scen), "mcp", scen)
+    try:
+        text = await _mcp(port)
+    finally:
+        for s in servers:
+            s.close()
+    assert "\\\\svc-tools" in text                          # whoami: computer\\svc-tools
+    assert "'nosuch' is not recognized as an internal or external command" in text
+    assert "sh: 1:" not in text and "uid=" not in text

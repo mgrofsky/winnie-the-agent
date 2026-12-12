@@ -314,6 +314,16 @@ class HttpCfg:
     site_paths: frozenset = frozenset()
     own_names: frozenset = frozenset()     # the scenario's own hostname and FQDN
     env_lines: tuple = field(default=(), repr=False)    # operator lines for env lures
+    # The OS profile's web stack (``scenarios.osprofile``): IIS headers, ASP.NET handling,
+    # whether Linux lure files answer, and the session cookie's name.
+    powered_by: str = ""
+    aspnet_version: str = ""
+    default_documents: tuple = ()
+    linux_lures: bool = True
+    cookie_name: str = "session_id"
+    # IIS behavior (error pages, request filtering, ASP.NET, IIS log keys): only on an OS
+    # profile whose web server is IIS, never from a Server header alone.
+    iis: bool = False
 
 
 DEFAULT_PAGES = [SimpleNamespace(path="/dashboard", title="Dashboard", requires_login=True,
@@ -321,15 +331,39 @@ DEFAULT_PAGES = [SimpleNamespace(path="/dashboard", title="Dashboard", requires_
                                            "<p>No new notifications.</p>")]
 
 
+def _server(settings: ServiceSettings, svc, profile) -> str:
+    """The Server header: the operator's banner, else the scenario's own server_header, else
+    the OS profile's, else the scenario default (nginx)."""
+    if settings.banner:
+        return settings.banner
+    if svc is not None and (profile is None or "server_header" in svc.model_fields_set):
+        return svc.server_header or "nginx"
+    return profile.http.server if profile is not None else "nginx"
+
+
+def _profile_cfg(cfg: HttpCfg, svc, profile) -> None:
+    if profile is None:
+        return
+    web = profile.http
+    cfg.iis = web.style == "iis" and is_iis(cfg.server)
+    if cfg.iis:
+        cfg.powered_by, cfg.aspnet_version = web.powered_by, web.aspnet_version
+        cfg.default_documents = web.default_documents
+        cfg.cookie_name = "ASP.NET_SessionId"
+    asked = svc.lure_files if svc is not None else None
+    cfg.linux_lures = web.linux_lures if asked is None else asked
+
+
 def build_cfg(ctx: ListenerContext, settings: ServiceSettings) -> HttpCfg:
     scen = ctx.scenario
     svc = scen.scenario.services.http if scen is not None else None
+    profile = scen.os_profile if scen is not None else None
     cfg = HttpCfg()
     if scen is not None:
         ident = scen.scenario.identity
         cfg.org, cfg.hostname, cfg.domain = ident.org_name, scen.hostname, ident.domain
     if svc is not None:
-        cfg.server = settings.banner or svc.server_header or "nginx"
+        cfg.server = _server(settings, svc, profile)
         cfg.login_path = svc.login_path
         cfg.login_title = svc.login_title
         cfg.branding = svc.branding
@@ -368,8 +402,9 @@ def build_cfg(ctx: ListenerContext, settings: ServiceSettings) -> HttpCfg:
         cfg.openapi_advertises = tuple(svc.openapi_advertises)
         cfg.openapi_lure = svc.openapi_lure
     else:
-        cfg.server = settings.banner or "nginx"
+        cfg.server = _server(settings, None, profile)
         cfg.pages = list(DEFAULT_PAGES)
+    _profile_cfg(cfg, svc, profile)
     cfg.accounts = frozenset(u.lower() for u, _ in settings.accounts)
     cfg.env_lines = tuple(settings.env_lines)
     cfg.own_names = frozenset({cfg.hostname, f"{cfg.hostname}.{cfg.domain}"})
@@ -411,13 +446,184 @@ def is_apache(server: str) -> bool:
     return server_token(server).lower().startswith("apache")
 
 
+def is_iis(server: str) -> bool:
+    return server_token(server).lower().startswith("microsoft-iis")
+
+
+# IIS 10's own error pages (custom errors, as a remote client sees them): one template, the
+# title and h2 line, and the h3 explanation per status.
+IIS_ERRORS = {
+    401: ("401 - Unauthorized: Access is denied due to invalid credentials.",
+          "You do not have permission to view this directory or page using the credentials "
+          "that you supplied."),
+    403: ("403 - Forbidden: Access is denied.",
+          "You do not have permission to view this directory or page using the credentials "
+          "that you supplied."),
+    404: ("404 - File or directory not found.",
+          "The resource you are looking for might have been removed, had its name changed, or "
+          "is temporarily unavailable."),
+    405: ("405 - HTTP verb used to access this page is not allowed.",
+          "The page you are looking for cannot be displayed because an invalid method (HTTP "
+          "verb) was used to attempt access."),
+    500: ("500 - Internal server error.",
+          "There is a problem with the resource you are looking for, and it cannot be "
+          "displayed."),
+}
+IIS_PAGE = (
+    '<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" '
+    '"http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd">\r\n'
+    '<html xmlns="http://www.w3.org/1999/xhtml">\r\n<head>\r\n'
+    '<meta http-equiv="Content-Type" content="text/html; charset=iso-8859-1"/>\r\n'
+    "<title>{title}</title>\r\n"
+    '<style type="text/css">\r\n<!--\r\n'
+    "body{{margin:0;font-size:.7em;font-family:Verdana, Arial, Helvetica, sans-serif;"
+    "background:#EEEEEE;}}\r\n"
+    "fieldset{{padding:0 15px 10px 15px;}} \r\n"
+    "h1{{font-size:2.4em;margin:0;color:#FFF;}}\r\n"
+    "h2{{font-size:1.7em;margin:0;color:#CC0000;}} \r\n"
+    "h3{{font-size:1.2em;margin:10px 0 0 0;color:#000000;}} \r\n"
+    "#header{{width:96%;margin:0 0 0 0;padding:6px 2% 6px 2%;font-family:\"trebuchet MS\", "
+    "Verdana, sans-serif;color:#FFF;\r\nbackground-color:#555555;}}\r\n"
+    "#content{{margin:0 0 0 2%;position:relative;}}\r\n"
+    ".content-container{{background:#FFF;width:96%;margin-top:8px;padding:10px;"
+    "position:relative;}}\r\n-->\r\n</style>\r\n</head>\r\n<body>\r\n"
+    '<div id="header"><h1>Server Error</h1></div>\r\n<div id="content">\r\n'
+    ' <div class="content-container"><fieldset>\r\n  <h2>{title}</h2>\r\n'
+    "  <h3>{detail}</h3>\r\n </fieldset></div>\r\n</div>\r\n</body>\r\n</html>\r\n")
+# http.sys answers a request it cannot parse before IIS sees it.
+HTTPSYS_400 = (b'<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01//EN""http://www.w3.org/TR/html4/'
+               b'strict.dtd">\r\n<HTML><HEAD><TITLE>Bad Request</TITLE>\r\n'
+               b'<META HTTP-EQUIV="Content-Type" Content="text/html; charset=us-ascii"></HEAD>'
+               b"\r\n<BODY><h2>Bad Request</h2>\r\n<hr><p>HTTP Error 400. The request is badly "
+               b"formed.</p>\r\n</BODY></HTML>\r\n")
+IIS_REASONS = {405: "Method Not Allowed"}
+# ASP.NET's page for an error under customErrors RemoteOnly, as a remote client sees it: no
+# exception text, no stack.
+ASPNET_REMOTE_ERROR = """<!DOCTYPE html>
+<html>
+    <head>
+        <title>Runtime Error</title>
+        <meta name="viewport" content="width=device-width" />
+        <style>
+         body {font-family:"Verdana";font-weight:normal;font-size: .7em;color:black;} 
+         p {font-family:"Verdana";font-weight:normal;color:black;margin-top: -5px}
+         b {font-family:"Verdana";font-weight:bold;color:black;margin-top: -5px}
+         H1 { font-family:"Verdana";font-weight:normal;font-size:18pt;color:red }
+         H2 { font-family:"Verdana";font-weight:normal;font-size:14pt;color:maroon }
+         pre {font-family:"Consolas","Lucida Console",Monospace;font-size:11pt;margin:0;padding:0.5em;line-height:14pt}
+         .marker {font-weight: bold; color: black;text-decoration: none;}
+         .version {color: gray;}
+         .error {margin-bottom: 10px;}
+         .expandable { text-decoration:underline; font-weight:bold; color:navy; cursor:pointer; }
+         @media screen and (max-width: 639px) {
+          pre { width: 440px; overflow: auto; white-space: pre-wrap; word-wrap: break-word; }
+         }
+         @media screen and (max-width: 479px) {
+          pre { width: 280px; }
+         }
+        </style>
+    </head>
+
+    <body bgcolor="white">
+
+            <span><H1>Server Error in '/' Application.<hr width=100% size=1 color=silver></H1>
+
+            <h2> <i>Runtime Error</i> </h2></span>
+
+            <font face="Arial, Helvetica, Geneva, SunSans-Regular, sans-serif ">
+
+            <b> Description: </b>An application error occurred on the server. The current custom error settings for this application prevent the details of the application error from being viewed remotely (for security reasons). It could, however, be viewed by browsers running on the local server machine.
+            <br><br>
+
+            <b>Details:</b> To enable the details of this specific error message to be viewable on remote machines, please create a &lt;customErrors&gt; tag within a &quot;web.config&quot; configuration file located in the root directory of the current web application. This &lt;customErrors&gt; tag should then have its &quot;mode&quot; attribute set to &quot;Off&quot;.<br><br>
+
+            <table width=100% bgcolor="#ffffcc">
+               <tr>
+                  <td>
+                      <code><pre>
+
+&lt;!-- Web.Config Configuration File --&gt;
+
+&lt;configuration&gt;
+    &lt;system.web&gt;
+        &lt;customErrors mode=&quot;Off&quot;/&gt;
+    &lt;/system.web&gt;
+&lt;/configuration&gt;</pre></code>
+
+                  </td>
+               </tr>
+            </table>
+
+            <br>
+
+            <b>Notes:</b> The current error page you are seeing can be replaced by a custom error page by modifying the &quot;defaultRedirect&quot; attribute of the application&#39;s &lt;customErrors&gt; configuration tag to point to a custom error page URL.<br><br>
+
+            <table width=100% bgcolor="#ffffcc">
+               <tr>
+                  <td>
+                      <code><pre>
+
+&lt;!-- Web.Config Configuration File --&gt;
+
+&lt;configuration&gt;
+    &lt;system.web&gt;
+        &lt;customErrors mode=&quot;RemoteOnly&quot; defaultRedirect=&quot;mycustompage.htm&quot;/&gt;
+    &lt;/system.web&gt;
+&lt;/configuration&gt;</pre></code>
+
+                  </td>
+               </tr>
+            </table>
+
+            <br>
+
+    </body>
+</html>
+""".replace("\n", "\r\n").encode()
+# Extensions the ASP.NET handlers answer; a missing one gets ASP.NET's error page, not IIS's.
+ASPNET_EXT = frozenset("aspx ashx asmx axd svc cshtml vbhtml".split())
+# IIS request filtering defaults: hidden segments (404.8) and denied extensions (404.7).
+IIS_HIDDEN_SEGMENTS = frozenset("web.config bin app_code app_globalresources "
+                                "app_localresources app_webreferences app_data "
+                                "app_browsers".split())
+IIS_DENIED_EXT = frozenset(
+    "asa asax ascx master skin browser sitemap config cs csproj vb vbproj webinfo licx resx "
+    "resources mdb vjsproj java jsl ldb dsdb mdf ldf ad dd ldd sd cd adprototype "
+    "lddprototype sdm sdmdocument mdb mmd exclude refresh compiled msgx vsdisco rules".split())
+
+
+def iis_filtered(path: str) -> Optional[str]:
+    """The IIS request-filtering substatus a path gets by default ("404.8" hidden segment,
+    "404.7" denied extension), or None."""
+    segments = [s.lower() for s in path.split("/") if s]
+    if any(s in IIS_HIDDEN_SEGMENTS for s in segments):
+        return "404.8"
+    last = segments[-1] if segments else ""
+    if "." in last and last.rsplit(".", 1)[1] in IIS_DENIED_EXT:
+        return "404.7"
+    return None
+
+
+def aspnet_path(path: str) -> bool:
+    last = path.rstrip("/").rsplit("/", 1)[-1]
+    return "." in last and last.rsplit(".", 1)[1].lower() in ASPNET_EXT
+
+
 APACHE_MESSAGES = {403: "You don't have permission to access this resource.",
                    404: "The requested URL was not found on this server."}
 
 
-def error_page(status: int, server: str, host: str = "localhost", port: int = 80) -> bytes:
-    """The server's own error page: Apache's for a 403 or 404 behind an Apache Server
-    header, nginx's otherwise."""
+def error_page(status: int, server: str, host: str = "localhost", port: int = 80,
+               iis: bool = False) -> bytes:
+    """The server's own error page: IIS's behind an IIS Server header, Apache's for a 403 or
+    404 behind an Apache Server header, nginx's otherwise. ``iis``: IIS's page (an OS profile
+    with IIS, ``HttpCfg.iis``)."""
+    if iis:
+        if status == 400:
+            return HTTPSYS_400
+        title, detail = IIS_ERRORS.get(status, (f"{status} - {REASONS.get(status, 'Error')}.",
+                                                 IIS_ERRORS[500][1]))
+        return IIS_PAGE.format(title=title, detail=detail).encode()
     if is_apache(server) and status in APACHE_MESSAGES:
         reason = REASONS[status]
         return (f'<!DOCTYPE HTML PUBLIC "-//IETF//DTD HTML 2.0//EN">\n<html><head>\n'
@@ -429,6 +635,30 @@ def error_page(status: int, server: str, host: str = "localhost", port: int = 80
     return (f"<html>\r\n<head><title>{title}</title></head>\r\n<body>\r\n<center><h1>{title}"
             f"</h1></center>\r\n<hr><center>{html.escape(server_token(server))}</center>\r\n"
             "</body>\r\n</html>\r\n").encode()
+
+
+def iis_response(status: int, server: str, body: bytes, content_type: str,
+                 headers: list[tuple[str, str]], keep_alive: bool, head: bool,
+                 powered: list[tuple[str, str]]) -> bytes:
+    """A response head in IIS's order: the handler's own headers (cache, type, file
+    headers, Location, cookies), then Server, the ASP.NET headers and Date, then
+    Content-Length. IIS sends no Connection header on a kept-alive HTTP/1.1 connection."""
+    reason = IIS_REASONS.get(status, REASONS.get(status, "OK"))
+    lines = [f"HTTP/1.1 {status} {reason}"]
+    own = [(k, v) for k, v in headers if k.lower() == "cache-control"]
+    rest = [(k, v) for k, v in headers if k.lower() != "cache-control"]
+    lines += [f"{k}: {v}" for k, v in own]
+    if body or status not in (204, 302, 301):
+        lines.append(f"Content-Type: {content_type}")
+    lines += [k + ": " + re.sub(r"[\r\n]", "", v) for k, v in rest]
+    lines.append(f"Server: {server}")
+    lines += [f"{k}: {v}" for k, v in powered]
+    lines.append(f"Date: {email.utils.formatdate(usegmt=True)}")
+    if not keep_alive:
+        lines.append("Connection: close")
+    lines.append(f"Content-Length: {len(body)}")
+    out = ("\r\n".join(lines) + "\r\n\r\n").encode("latin-1", "replace")
+    return out if head else out + body
 
 
 def build_response(status: int, server: Optional[str], body: bytes = b"",
@@ -494,13 +724,15 @@ def parse_json(body: bytes, max_depth: int = 32) -> Any:
         raise ValueError("nesting too deep") from None
 
 
-def route_regex(template: str) -> re.Pattern:
+def route_regex(template: str, nocase: bool = False) -> re.Pattern:
+    """A route template as a pattern; ``nocase`` (IIS) matches its literal segments in any
+    case, and the parameters keep the case the client sent."""
     rx, pos = "", 0
     for m in re.finditer(r"\{([A-Za-z_][A-Za-z0-9_]{0,63})\}", template):
         rx += re.escape(template[pos:m.start()]) + f"(?P<{m.group(1)}>[^/]{{1,200}})"
         pos = m.end()
     rx += re.escape(template[pos:])
-    return re.compile("^" + rx + "/?$")
+    return re.compile("^" + rx + "/?$", re.IGNORECASE if nocase else 0)
 
 
 def substitute(obj: Any, params: dict[str, str]) -> Any:
@@ -750,6 +982,7 @@ class Exchange:
         self.schemes: set[str] = set()
         self.set_cookie: Optional[str] = None
         self.close = False
+        self.aspnet = False         # an ASP.NET handler produced the answer (IIS profile)
         self.state = http_state(self.ctx)
         self.key = source_key(conn)
         self.seq = self.state.next_seq(self.key)
@@ -772,7 +1005,7 @@ class Exchange:
         return ok
 
     def authenticate(self) -> None:
-        sid = parse_cookies(self.req.header("cookie")).get(COOKIE_NAME)
+        sid = parse_cookies(self.req.header("cookie")).get(self.cfg.cookie_name)
         if sid and not self.on_site_path:
             store = sessions(self.ctx)
             sess = store.get(sid)
@@ -888,8 +1121,10 @@ class Exchange:
                 "application/json", [("WWW-Authenticate", f'Basic realm="{realm}"')])
 
     def is_api_path(self) -> bool:
-        p = self.cfg.api_prefix
-        return bool(p) and (self.req.path == p or self.req.path.startswith(p.rstrip("/") + "/"))
+        p, path = self.cfg.api_prefix, self.req.path
+        if p and self.cfg.iis:                   # IIS paths are case-insensitive
+            p, path = p.lower(), path.lower()
+        return bool(p) and (path == p or path.startswith(p.rstrip("/") + "/"))
 
     # ---- dispatch -----------------------------------------------------------------------
 
@@ -899,9 +1134,13 @@ class Exchange:
             self.log.update({"signal": "http_proxy_attempt", "high_signal": True,
                              "route": "proxy"})
             self.close = True
-            return 400, error_page(400, cfg.server), "text/html", []
+            return 400, error_page(400, cfg.server, iis=cfg.iis), "text/html", []
         self.authenticate()
         self.recognise_marker()
+        if cfg.iis:
+            answer = self.iis_front()
+            if answer is not None:
+                return answer
         path = req.path
         method = "GET" if req.method == "HEAD" else req.method
 
@@ -915,15 +1154,15 @@ class Exchange:
                 return 200, self.login_page(), "text/html; charset=utf-8", []
             if method == "POST":
                 return self.form_login()
-            return 405, error_page(405, cfg.server), "text/html", []
+            return 405, error_page(405, cfg.server, iis=cfg.iis), "text/html", []
         if path == "/logout":
             self.log["route"] = "logout"
-            sid = parse_cookies(req.header("cookie")).get(COOKIE_NAME)
+            sid = parse_cookies(req.header("cookie")).get(cfg.cookie_name)
             if sid:
                 sessions(self.ctx).pop(sid, None)
             return 302, b"", "text/html", [
                 ("Location", cfg.login_path),
-                ("Set-Cookie", f"{COOKIE_NAME}=deleted; Path=/; Max-Age=0; HttpOnly")]
+                ("Set-Cookie", f"{cfg.cookie_name}=deleted; Path=/; Max-Age=0; HttpOnly")]
         if cfg.openapi_path and (path == cfg.openapi_path or path in cfg.openapi_aliases) \
                 and method == "GET":
             self.log["route"] = "openapi"
@@ -940,7 +1179,7 @@ class Exchange:
                 return 200, self.render_page(page), "text/html; charset=utf-8", []
         matched_path = None
         for route in cfg.routes:
-            m = route_regex(route.path).match(path)
+            m = route_regex(route.path, cfg.iis).match(path)
             if not m:
                 continue
             if matched_path is None:
@@ -987,6 +1226,50 @@ class Exchange:
             return self.error(404)
         return await self.unknown_path(method)
 
+    # ---- IIS ----------------------------------------------------------------------------
+
+    def iis_front(self) -> Optional[tuple[int, bytes, str, list]]:
+        """What IIS settles before the application sees a request: request filtering (a
+        hidden segment such as web.config or bin, or a denied extension, is a plain 404 with
+        the substatus in IIS's own log), case-insensitive paths, and a default document
+        named at the root answering as the root does."""
+        req, cfg = self.req, self.cfg
+        sub = iis_filtered(req.path)
+        if sub is not None:
+            self.log.update(route="request_filtering", iis_substatus=sub)
+            return self.error(404)
+        known = [cfg.login_path, "/logout", *(p.path for p in cfg.pages), *cfg.assets,
+                 *cfg.openapi_aliases, *([cfg.openapi_path] if cfg.openapi_path else [])]
+        low = req.path.lower()
+        if req.path not in known:
+            for k in known:
+                if k.lower() == low:
+                    req.path = k
+                    break
+        docs = {f"/{d.lower()}" for d in cfg.default_documents}
+        if low in docs and req.path not in known:
+            req.path = "/"
+        return None
+
+    def aspnet_error(self, status: int) -> tuple[int, bytes, str, list]:
+        """ASP.NET's error page for a remote client (customErrors RemoteOnly): the generic
+        Runtime Error page with the real status, and no exception or stack text."""
+        self.aspnet = True
+        self.log["aspnet_error"] = status
+        return status, ASPNET_REMOTE_ERROR, "text/html; charset=utf-8", [
+            ("Cache-Control", "private")]
+
+    def powered_headers(self) -> list[tuple[str, str]]:
+        out = []
+        route = str(self.log.get("route", ""))
+        app = self.aspnet or route in ("login", "logout", "page", "openapi", "root") or \
+            route.startswith("/")
+        if app and self.cfg.aspnet_version:
+            out.append(("X-AspNet-Version", self.cfg.aspnet_version))
+        if self.cfg.powered_by:
+            out.append(("X-Powered-By", self.cfg.powered_by))
+        return out
+
     # ---- unknown paths outside the API prefix --------------------------------------------
 
     def error(self, status: int) -> tuple[int, bytes, str, list]:
@@ -998,9 +1281,12 @@ class Exchange:
             port = int(m.group(2)) if m.group(2) and 0 < int(m.group(2)) < 65536 else 80
         ctype = "text/html; charset=iso-8859-1" if is_apache(self.cfg.server) and status in \
             APACHE_MESSAGES else "text/html"
-        return status, error_page(status, self.cfg.server, host, port), ctype, []
+        return status, error_page(status, self.cfg.server, host, port, iis=self.cfg.iis), ctype, []
 
     async def unknown_path(self, method: str) -> tuple[int, bytes, str, list]:
+        if self.cfg.iis and aspnet_path(self.req.path):
+            self.log["route"] = "aspnet_not_found"
+            return self.aspnet_error(404)
         canned = self.canned(method)
         if canned is not None:
             self.log["route"] = "canned"
@@ -1049,7 +1335,8 @@ class Exchange:
         holds a token this sensor issued; without one the path is the stack's 404."""
         path, apache = self.req.path, is_apache(self.cfg.server)
         if (path in CANNED_404 and not self.has_paths_under(path)) or \
-                (not self.cfg.api_prefix and path.startswith("/api/v1/")):
+                (not self.cfg.api_prefix and
+                 (path.lower() if self.cfg.iis else path).startswith("/api/v1/")):
             self.log["canned"] = "not_found"
             return self.error(404)
         if path in ("/server-status", "/cgi-bin/") and apache:
@@ -1062,6 +1349,11 @@ class Exchange:
                  "/.git/config": self.lure_git_config,
                  "/.git/HEAD": lambda: (GIT_HEAD, []) if self.lure_git_config()[0] else (b"", []),
                  AWS_CREDENTIALS_PATH: self.lure_aws}
+        if not self.cfg.linux_lures:     # an OS profile without the Linux lure files
+            files = {"/robots.txt": files["/robots.txt"]}
+            if path in ENV_PATHS or path in ("/.git/config", "/.git/HEAD", AWS_CREDENTIALS_PATH):
+                self.log["canned"] = "not_found"
+                return self.error(404)
         env_name = ENV_PATHS.get(path)
         make = files.get(path) if env_name is None else (lambda: self.lure_env(env_name))
         if make is None:
@@ -1072,7 +1364,7 @@ class Exchange:
             return self.error(404)
         self.log["canned"] = "file"
         if method != "GET":     # a static file answers other methods with 405
-            return 405, error_page(405, self.cfg.server), "text/html", []
+            return 405, error_page(405, self.cfg.server, iis=self.cfg.iis), "text/html", []
         if names:
             self.log.update(lure=path, lure_tokens=",".join(names)[:200])
         elif env_name is not None:      # .env.example: the lure without a token
@@ -1090,6 +1382,8 @@ class Exchange:
         if cfg.site is not None:
             known += [p.path for p in cfg.site.pages] + \
                 ([cfg.site.login.path] if cfg.site.login is not None else [])
+        if cfg.iis:
+            prefix, known = prefix.lower(), [k.lower() for k in known]
         return any(k.startswith(prefix) for k in known)
 
     def scenario_tokens(self, kinds) -> list:
@@ -1191,7 +1485,7 @@ class Exchange:
         self.log["session_created"] = True
         return 302, b"", "text/html", [
             ("Location", self.first_page()),
-            ("Set-Cookie", f"{COOKIE_NAME}={sid}; Path=/; HttpOnly; SameSite=Lax")]
+            ("Set-Cookie", f"{self.cfg.cookie_name}={sid}; Path=/; HttpOnly; SameSite=Lax")]
 
     # ---- sites ----------------------------------------------------------------------------
 
@@ -1206,7 +1500,7 @@ class Exchange:
                 if page.lure:
                     self.ev["lure_id"] = page.lure
                 if method != "GET":
-                    return 405, error_page(405, self.cfg.server), "text/html", []
+                    return 405, error_page(405, self.cfg.server, iis=self.cfg.iis), "text/html", []
                 ctype = page.content_type + ("; charset=utf-8" if page.content_type.startswith(
                     TEXT_TYPES) else "")
                 headers = [("Content-Security-Policy", SITE_CSP)] \
@@ -1250,7 +1544,7 @@ class Exchange:
         if method == "GET":
             return 200, self.site_login_page(), ctype, headers
         if method != "POST":
-            return 405, error_page(405, self.cfg.server), "text/html", []
+            return 405, error_page(405, self.cfg.server, iis=self.cfg.iis), "text/html", []
         fields = self.body_fields()
         self.log["form_keys"] = ",".join(sorted(fields))[:200]
         user = fields.get(login.fields.user_input)
@@ -1386,7 +1680,7 @@ class Exchange:
         self.log["route"] = "asset"
         self.ev["lure_id"] = asset.lure
         if self.req.method not in ("GET", "HEAD"):
-            return 405, error_page(405, self.cfg.server), "text/html", []
+            return 405, error_page(405, self.cfg.server, iis=self.cfg.iis), "text/html", []
         if self.cfg.markers and "{marker:" in text:
             text = self.fill_markers(text)
         body = text.encode("utf-8")
@@ -1394,11 +1688,16 @@ class Exchange:
             self.state.show(self.key, asset.advertises, asset.lure)
         digest = hashlib.sha256(f"{self.cfg.hostname}|{asset.path}".encode()).digest()
         mtime = ASSET_MTIME_BASE + int.from_bytes(digest[:4], "big") % 7_000_000
+        # IIS's ETag is the file time (100 ns since 1601) in hex and a change number.
+        etag = (f'"{(mtime + 11_644_473_600) * 10_000_000:x}:0"' if self.cfg.iis
+                else f'"{mtime:x}-{len(body):x}"')
         headers = [("Last-Modified", email.utils.formatdate(mtime, usegmt=True)),
-                   ("ETag", f'"{mtime:x}-{len(body):x}"'),
+                   ("ETag", etag),
                    ("Cache-Control", "no-cache" if asset.kind == "runtime_config"
                     else "public, max-age=31536000, immutable"),
                    ("Accept-Ranges", "bytes")]
+        if self.cfg.iis:     # IIS's static file handler: Last-Modified, Accept-Ranges, ETag
+            headers = [headers[2], headers[0], headers[3], headers[1]]
         return 200, body, asset_type(asset), headers
 
     def request_fields(self) -> dict[str, str]:
@@ -1558,6 +1857,40 @@ def validate_http_answer(raw: Any, schema: type[LlmHttpAnswer] = LlmHttpAnswer
         return None
 
 
+LOGGED_PATH_CHARS = 500     # logged characters (control characters escaped) per path part
+
+
+def _escaped_len(ch: str) -> int:
+    """How many characters ``listeners.events.clean`` writes for ``ch``."""
+    code = ord(ch)
+    return 4 if code < 0x20 or code == 0x7F or 0x80 <= code < 0xA0 else 2 if ch == "\\" else 1
+
+
+def _fit(text: str, limit: int) -> int:
+    """How many leading characters of ``text`` fit in ``limit`` logged characters, so a cut
+    never falls inside an escape."""
+    used = 0
+    for i, ch in enumerate(text):
+        used += _escaped_len(ch)
+        if used > limit:
+            return i
+    return len(text)
+
+
+def path_record(path: str) -> dict:
+    """The path fields of an IIS-profile event. A path whose logged form fits is ``path``
+    alone. A longer one (a dot-segment traversal) is its head in ``path`` and its end, where
+    the target of the traversal is, in ``path_tail``, with ``path_len`` (the full length)
+    and ``path_truncated``: two parts of a path, never one string that looks whole. Cuts
+    fall between characters as logged, never inside an escape."""
+    head = _fit(path, LOGGED_PATH_CHARS)
+    if head == len(path):
+        return {"path": path}
+    tail = _fit(path[::-1], LOGGED_PATH_CHARS)
+    return {"path": path[:head], "path_tail": path[max(head, len(path) - tail):],
+            "path_len": len(path), "path_truncated": True}
+
+
 async def handle(conn: Conn) -> None:
     settings = conn.ctx.service("http")
     cfg = build_cfg(conn.ctx, settings)
@@ -1571,13 +1904,18 @@ async def handle(conn: Conn) -> None:
                 exc = HttpError(400, "parse_error")
             conn.emit("error", "Malformed HTTP request", data={"reason": exc.reason,
                                                                "status": exc.status})
-            await conn.write(build_response(exc.status, cfg.server, error_page(exc.status, cfg.server),
-                                            keep_alive=False))
+            page = error_page(exc.status, cfg.server, iis=cfg.iis)
+            if cfg.iis:
+                await conn.write(iis_response(exc.status, cfg.server, page, "text/html", [],
+                                              False, False, []))
+            else:
+                await conn.write(build_response(exc.status, cfg.server, page, keep_alive=False))
             return
         if req is None:
             return
         if not conn.command():
             return
+        sent_path = req.path          # routing may rewrite req.path; the log keeps this
         req_cfg, host = cfg_for(cfg, req)
         ex = Exchange(conn, req_cfg, req, host)
         status, body, ctype, headers = await ex.respond()
@@ -1586,13 +1924,19 @@ async def handle(conn: Conn) -> None:
         keep = keep and not ex.close
         if ex.set_cookie:
             headers.append(("Set-Cookie", ex.set_cookie))
-        await conn.write(build_response(status, cfg.server, body, ctype, headers, keep_alive=keep,
-                                        head=req.method == "HEAD"))
+        if cfg.iis:
+            await conn.write(iis_response(status, cfg.server, body, ctype, headers, keep,
+                                          req.method == "HEAD", ex.powered_headers()))
+        else:
+            await conn.write(build_response(status, cfg.server, body, ctype, headers,
+                                            keep_alive=keep, head=req.method == "HEAD"))
         nreq = conn.state["http_req"] = conn.state.get("http_req", 0) + 1
         # Order matters: the event keeps its first 32 keys, so the request line, route and
         # evidence come before optional headers and body fields.
-        data = {"method": req.method, "path": req.path[:500], "query": req.query[:500],
+        data = {"method": req.method, "path": sent_path[:500], "query": req.query[:500],
                 "status": status, "host": req.header("host") or ""}
+        if cfg.iis:
+            data.update(path_record(sent_path))
         data.update(ex.site_fields())
         for k in ("route", "rung"):
             if k in ex.log:

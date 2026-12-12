@@ -104,6 +104,9 @@ class HttpRequest:
     conn_close: bool = False            # the client asked to close the connection
     site: str = ""                      # the scenario site the host name chose
     body: str = ""                      # the logged body, as sent (at most MAX_BODY_KEPT)
+    path_tail: str = ""                 # the end of a truncated path (IIS profile), apart
+    path_len: Optional[int] = None      # the full length of a truncated path
+    path_truncated: bool = False        # ``path`` is only the head of a longer path
 
     @property
     def target(self) -> str:
@@ -229,7 +232,11 @@ def http_request(ts: datetime.datetime, conn: str, client, data: dict,
     """The request an HTTP ``command`` event describes, each field type-checked and capped.
     ``dst_port`` is the event's top-level destination port."""
     return HttpRequest(
-        ts=ts, conn=conn, method=_text(data.get("method"), 16), path=_text(data.get("path"), 500),
+        ts=ts, conn=conn, method=_text(data.get("method"), 16),
+        path=_text(data.get("path"), 500),
+        # IIS profile: the end of a path longer than the logged 500, kept apart from its head
+        path_tail=_text(data.get("path_tail"), 500), path_len=_count(data.get("path_len")),
+        path_truncated=data.get("path_truncated") is True,
         query=_text(data.get("query"), 500), status=_count(data.get("status")),
         host=_text(data.get("host"), 200), route=_text(data.get("route"), 64),
         client=_text(client, 200), seq=_count(data.get("seq")), req=_count(data.get("req")),

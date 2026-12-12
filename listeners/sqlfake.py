@@ -714,6 +714,8 @@ class FakeSql:
         self.hostname = ident.hostname if ident else "db01"
         self.os_name = ident.os_pretty_name if ident else DEFAULT_OS
         self.os_family, self.os_major = host_os(self.os_name)
+        # An OS profile (``[identity] os``) supplies the version strings and paths below.
+        self.profile = getattr(scen, "os_profile", None) if scen is not None else None
         self.org = ident.org_name if ident else ""
         self.internal_ip = ident.internal_ips[0] if ident else "10.0.0.12"
         self.pid = 1000 + int(hashlib.sha256(conn.task_name.encode()).hexdigest()[:6], 16) % 60000
@@ -937,6 +939,11 @@ class FakeSql:
 
     def full_version(self) -> str:
         v = self.version
+        prof = self.profile
+        if prof is not None and self.dialect == "postgres" and prof.postgres.full_version:
+            return prof.postgres.full_version.replace("{version}", v)
+        if prof is not None and self.dialect == "mssql" and prof.mssql.full_version.strip():
+            return prof.mssql.full_version.replace("{version}", v).replace("{os}", self.os_name)
         if self.dialect == "postgres":
             gcc = _GCC.get((self.os_family, self.os_major), _GCC_DEFAULT[self.os_family])
             if self.os_family == "rhel":
@@ -953,6 +960,8 @@ class FakeSql:
                 f"\tStandard Edition (64-bit) on Linux ({self.os_name}) <X64>")
 
     def _mysql_comment(self) -> str:
+        if self.profile is not None and self.profile.mysql.comment:
+            return self.profile.mysql.comment
         mariadb = "mariadb" in self.version.lower()
         if self.os_family == "rhel":
             return "MariaDB Server" if mariadb else "Source distribution"
@@ -975,7 +984,17 @@ class FakeSql:
             "ssl": "off", "shared_buffers": "128MB", "work_mem": "4MB",
             "extra_float_digits": "1", "application_name": "", "statement_timeout": "0",
             "password_encryption": self.password_encryption, "log_statement": "none",
+            **self._pg_profile(),
         }
+
+    def _pg_profile(self) -> dict[str, str]:
+        prof = self.profile
+        if prof is None:
+            return {}
+        return {**({"data_directory": prof.postgres.data_directory}
+                   if prof.postgres.data_directory else {}),
+                "lc_collate": prof.postgres.lc_collate, "lc_ctype": prof.postgres.lc_collate,
+                **({"timezone": "UTC"} if prof.windows else {})}
 
     def _pg_major(self) -> str:
         m = re.match(r"(\d+)", self.version)
@@ -1012,7 +1031,17 @@ class FakeSql:
             "max_connections": 151, "local_infile": 0, "log_bin": 1, "server_id": 1,
             "default_authentication_plugin": "mysql_native_password", "general_log": 0,
             "sql_select_limit": 18446744073709551615, "default_storage_engine": "InnoDB",
+            **self._mysql_profile(),
         }
+
+    def _mysql_profile(self) -> dict[str, Any]:
+        m = self.profile.mysql if self.profile is not None else None
+        if m is None:
+            return {}
+        return {"datadir": m.datadir, "basedir": m.basedir, "plugin_dir": m.plugin_dir,
+                "secure_file_priv": m.secure_file_priv, "version_compile_os": m.compile_os,
+                "lower_case_table_names": m.lower_case_table_names,
+                **({"version_compile_machine": "x86_64"} if self.profile.windows else {})}
 
     def mysql_status(self) -> dict[str, Any]:
         return {"Uptime": 2764812, "Threads_connected": 3, "Threads_running": 1,
@@ -1025,13 +1054,23 @@ class FakeSql:
         return {"version": self.full_version(), "servername": self.hostname.upper(),
                 "servicename": "MSSQLSERVER", "spid": 50 + self.pid % 70, "language": "us_english",
                 "trancount": 0, "rowcount": 0, "error": 0, "identity": None,
-                "max_connections": 32767, "microsoftversion": 251662530, "langid": 0,
+                "max_connections": 32767, "microsoftversion": self._ms_version_int(), "langid": 0,
                 "lock_timeout": -1, "textsize": 2147483647, "datefirst": 7, "options": 5496}
+
+    def _ms_version_int(self) -> int:
+        """@@MICROSOFTVERSION: major << 24 | minor << 16 | build, from the OS profile's
+        version; the fixed SQL Server 2019 value otherwise."""
+        m = re.match(r"(\d+)\.(\d+)\.(\d+)", self.version) if self.profile is not None else None
+        if m is None:
+            return 251662530
+        return int(m[1]) << 24 | int(m[2]) << 16 | int(m[3])
 
     def server_property(self, prop: str) -> Any:
         p = prop.strip().strip("'").lower()
+        ms = self.profile.mssql if self.profile is not None else None
         table = {"productversion": self.version, "productlevel": "RTM",
-                 "productupdatelevel": "CU22", "edition": "Standard Edition (64-bit)",
+                 "productupdatelevel": ms.update_level if ms else "CU22",
+                 "edition": ms.edition if ms else "Standard Edition (64-bit)",
                  "engineedition": 2, "machinename": self.hostname.upper(),
                  "servername": self.hostname.upper(), "instancename": None,
                  "isclustered": 0, "isintegratedsecurityonly": 0, "ishadrenabled": 0,

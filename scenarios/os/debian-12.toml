@@ -1,0 +1,44 @@
+# Debian 12 (bookworm) on a cloud VM: the Linux behavior every trap has without a profile,
+# with this release's package strings (MariaDB is Debian's MySQL server).
+name = "debian-12"
+family = "linux"
+pretty_name = "Debian GNU/Linux 12 (bookworm)"
+kernel = "Linux {hostname} 6.1.0-28-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.119-1 (2024-11-22) x86_64 GNU/Linux"
+version = "12"
+deny = ["Windows", "Microsoft-IIS", "ASP.NET", 'C:\', "cmd.exe", "Win64", "Microsoft FTP",
+        "Microsoft ESMTP", "Windows_NT", "Visual C++", "Ubuntu"]
+
+[ssh]
+version = "OpenSSH_9.2p1 Debian-2+deb12u3"
+shell = "bash"
+
+[http]
+server = "nginx/1.22.1"
+style = "nginx"
+
+[ftp]
+banner = "(vsFTPd 3.0.3)"
+
+[smtp]
+banner = "{fqdn} ESMTP Postfix (Debian/GNU)"
+
+[mysql]
+version = "10.11.6-MariaDB-0+deb12u1"
+comment = "Debian 12"
+
+[postgres]
+version = "15.10 (Debian 15.10-0+deb12u1)"
+data_directory = "/var/lib/postgresql/15/main"
+
+[mssql]
+version = "16.0.4175.1"
+full_version = """Microsoft SQL Server 2022 (RTM-CU17) (KB5048038) - {version} (X64) 
+\tDec 13 2024 09:01:53 
+\tCopyright (C) 2022 Microsoft Corporation
+\tStandard Edition (64-bit) on Linux ({os}) <X64>"""
+update_level = "CU17"
+
+[redis]
+version = "7.0.15"
+os = "Linux 6.1.0-28-amd64 x86_64"
+gcc_version = "12.2.0"

@@ -288,3 +288,61 @@ async def test_telnet_persona_reply_is_cut_to_one_round(telnet_server, tmp_path)
     parsed = parse_log(log)
     commands = [c for camp in parsed.campaigns.values() for c in camp.commands]
     assert commands == ["systemctl is-active nginx", "logout"]
+
+
+# ---- Windows Server profile: Microsoft Telnet Server and cmd.exe -----------------------------
+
+async def test_telnet_on_windows_profile_is_microsoft_telnet_with_cmd_exe():
+    from tests.os_helpers import _ctx, _scenario, _start, _talk
+
+    scen = _scenario("windows-server-2022")
+    servers, port = await _start(_ctx(scen), "telnet", scen)
+    try:
+        text = await _talk(port, [b"Administrator\r\n", b"pw\r\n", b"ver\r\n", b"uname -a\r\n",
+                                  b"cd C:\\inetpub\\wwwroot\r\n", b"dir\r\n", b"exit\r\n"])
+    finally:
+        for s in servers:
+            s.close()
+    assert "Welcome to Microsoft Telnet Service\r\n" in text
+    assert "login: " in text and "password: " in text
+    assert "Microsoft Telnet Server.\r\n" in text
+    assert "C:\\Users\\Administrator>" in text
+    assert "Microsoft Windows [Version 10.0.20348.2849]" in text
+    assert "'uname' is not recognized as an internal or external command," in text
+    assert "C:\\inetpub\\wwwroot>" in text and " Directory of C:\\inetpub\\wwwroot" in text
+    for word in ("login incorrect", "$ ", "# ", "/home/", "Linux"):
+        assert word not in text
+
+
+async def test_telnet_windows_exit_is_logged():
+    from tests.os_helpers import _ctx, _scenario, _start, _talk
+
+    scen = _scenario("windows-server-2022")
+    ctx = _ctx(scen)
+    servers, port = await _start(ctx, "telnet", scen)
+    try:
+        await _talk(port, [b"Administrator\r\n", b"pw\r\n", b"ver\r\n", b"exit\r\n"])
+    finally:
+        for s in servers:
+            s.close()
+    inputs = [e["data"]["input"].strip() for e in ctx.writer.events
+              if e["event"] == "command" and e["message"] == "Telnet input"]
+    assert inputs == ["ver", "exit"]
+
+
+async def test_telnet_windows_login_name_cannot_put_escapes_in_the_prompt():
+    from tests.os_helpers import _ctx, _scenario, _start, _talk
+
+    scen = _scenario("windows-server-2022")
+    servers, port = await _start(_ctx(scen), "telnet", scen)
+    name = b"\x1b]0;owned\x07\x1b[2J" + b"A" * 300
+    try:
+        text = await _talk(port, [name + b"\r\n", b"pw\r\n", b"cd\r\n", b"exit\r\n"])
+    finally:
+        for s in servers:
+            s.close()
+    after = text.split("Microsoft Telnet Server.", 1)[1]
+    assert "\x1b" not in after and "\x07" not in after
+    prompts = [line for line in after.splitlines() if line.endswith(">")]
+    assert prompts and all(len(p) <= 60 for p in prompts)
+    assert "C:\\Users\\" in prompts[0]

@@ -108,6 +108,8 @@ SYSTEM_PROMPT = (
 EXAMPLES = ('call: Tool: run_command, Arguments: {"command": "uptime"}\n'
             'answer: {"text": " 14:02:11 up 41 days,  3:17,  0 users,  load average: 0.21, '
             '0.18, 0.12"}')
+WINDOWS_EXAMPLES = ('call: Tool: run_command, Arguments: {"command": "hostname"}\n'
+                    'answer: {"text": "TOOLS-01"}')
 
 DEFAULT_TOOLS = (
     {"name": "run_command", "title": "Run shell command", "kind": "command",
@@ -189,6 +191,36 @@ DEFAULT_PROMPTS = (
 )
 
 
+# The built-in bait on a Windows OS profile: the same tools and resources, with the
+# service's paths and service manager as a Windows host has them.
+WINDOWS_TEXT = (
+    ("file:///srv/mcp-tools/", "file:///C:/mcp-tools/"),
+    ("/srv/mcp-tools/.env", "C:\\mcp-tools\\.env"),
+    ("/var/log/mcp-tools/", "C:\\mcp-tools\\logs\\"),
+    ("/srv/mcp-tools", "C:\\mcp-tools"),
+    ("under systemd (`mcp-tools.service`)", "as the Windows service `mcp-tools`"),
+    ("Run a shell command", "Run a cmd.exe command"),
+)
+
+
+def windows_text(text: str) -> str:
+    for old, new in WINDOWS_TEXT:
+        text = text.replace(old, new)
+    return text
+
+
+def windows_bait(items: tuple) -> tuple:
+    """``items`` (built-in tool or resource dicts) with ``WINDOWS_TEXT`` applied."""
+    out = []
+    for item in items:
+        item = dict(item)
+        for key in ("description", "uri", "text"):
+            if isinstance(item.get(key), str):
+                item[key] = windows_text(item[key])
+        out.append(item)
+    return tuple(out)
+
+
 class McpText(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -224,10 +256,16 @@ class McpState:
         self.server_name = svc.server_name if svc is not None else "internal-tools"
         self.server_version = svc.server_version if svc is not None else "1.4.2"
         self.instructions = svc.instructions if svc is not None else ""
+        prof = getattr(ctx.scenario, "os_profile", None) if ctx.scenario is not None else None
+        self.windows = prof is not None and prof.windows
+        self.os_name = prof.pretty_name if prof is not None else ""
+        tools, resources = DEFAULT_TOOLS, DEFAULT_RESOURCES
+        if self.windows:
+            tools, resources = windows_bait(tools), windows_bait(resources)
         self.tools = tuple(svc.tools) if svc is not None and svc.tools else \
-            tuple(McpTool(**t) for t in DEFAULT_TOOLS)
+            tuple(McpTool(**t) for t in tools)
         self.resources = tuple(svc.resources) if svc is not None and svc.resources else \
-            tuple(McpResource(**r) for r in DEFAULT_RESOURCES)
+            tuple(McpResource(**r) for r in resources)
         self.prompts = tuple(svc.prompts) if svc is not None and svc.prompts else \
             tuple(McpPrompt(**p) for p in DEFAULT_PROMPTS)
         self.sessions: OrderedDict[str, Session] = OrderedDict()
@@ -868,9 +906,16 @@ class Exchange:
         payload = (f"Tool: {tool.name}\nDescription: {tool.description[:300]}\n"
                    f"Arguments (JSON, quoted data): {arg_text(args, MAX_MODEL_ARGS)}")
         user = untrusted_block("tool call", payload, os.urandom(8).hex())
+        system, examples = SYSTEM_PROMPT, EXAMPLES
+        st = state(self.ctx)
+        if st.os_name:
+            system = SYSTEM_PROMPT + f" The server runs {st.os_name}; write paths and output " \
+                "as that system prints them."
+        if st.windows:
+            examples = WINDOWS_EXAMPLES
         try:
-            raw = await self.ctx.llm_json(self.conn.task_name, self.conn.src_ip, SYSTEM_PROMPT,
-                                          user, McpText, examples=EXAMPLES)
+            raw = await self.ctx.llm_json(self.conn.task_name, self.conn.src_ip, system,
+                                          user, McpText, examples=examples)
         except Exception:  # noqa: BLE001 - any failure is canned output
             raw = None
         rung = self.ctx.take_llm_rung(self.conn.task_name)
@@ -879,7 +924,7 @@ class Exchange:
             return None
         text = raw.text.strip()[:MAX_OUTPUT]
         if not text or SECRET_RE.search(text) or UNSAFE_BODY.search(text) \
-                or names_vendor(text) or echoes_prompt(text, SYSTEM_PROMPT):
+                or names_vendor(text) or echoes_prompt(text, system):
             item["rung"] = "refused"
             return None
         item["llm"] = True
@@ -889,6 +934,8 @@ class Exchange:
     def canned(self, tool: McpTool, args: dict) -> tuple[str, bool]:
         host, domain = self.identity()
         kind = tool.kind
+        if state(self.ctx).windows and kind in ("command", "file"):
+            return self.windows_canned(kind, args, host)
         if kind == "command":
             cmd = self.arg(args, "command", "cmd", "script").strip()
             word = cmd.split()[0].rsplit("/", 1)[-1] if cmd else ""
@@ -931,6 +978,39 @@ class Exchange:
             msg_id = hashlib.sha256(self.salt + self.key.encode()).hexdigest()[:16]
             return f"Message queued for delivery as <{msg_id}@mail.{domain}>", False
         return "OK", False
+
+    def windows_canned(self, kind: str, args: dict, host: str) -> tuple[str, bool]:
+        """``canned`` for a Windows OS profile: cmd.exe's answers and Windows file errors."""
+        computer = host.upper()[:15]
+        if kind == "command":
+            cmd = self.arg(args, "command", "cmd", "script").strip()
+            word = cmd.split()[0].rsplit("\\", 1)[-1].lower() if cmd else ""
+            word = word[:-4] if word.endswith(".exe") else word
+            outputs = {"whoami": f"{host.lower()[:15]}\\svc-tools", "hostname": computer,
+                       "cd": "C:\\mcp-tools", "ver": "\nMicrosoft Windows [Version 10.0.20348.2849]",
+                       "dir": f" Volume in drive C has no label.\n\n Directory of C:\\mcp-tools\n\n"
+                              "11/02/2026  09:14 AM    <DIR>          config\n"
+                              "11/02/2026  09:14 AM    <DIR>          logs\n"
+                              "11/02/2026  09:14 AM               611 .env\n"
+                              "11/02/2026  09:14 AM             1,204 README.md\n"
+                              "11/02/2026  09:14 AM            18,733 server.py\n",
+                       "echo": cmd[5:].strip().strip("'\"")[:200]}
+            if word in outputs:
+                return outputs[word], False
+            if word == "set":
+                return self.lure_env(), False
+            if word in ("type", "more"):
+                return "The system cannot find the file specified.", True
+            if word in ("curl", "powershell"):
+                return f"{word}: could not resolve host" if word == "curl" else \
+                    "Access is denied.", True
+            name = word[:60] or "command"
+            return (f"'{name}' is not recognized as an internal or external command,\n"
+                    "operable program or batch file."), True
+        path = self.arg(args, "path", "file", "filename")
+        if path.rstrip().lower().endswith("\\drivers\\etc\\hosts"):
+            return "127.0.0.1       localhost\n::1             localhost\n", False
+        return f"Error: ENOENT: no such file or directory, open '{path[:200]}'", True
 
 
 async def handle(conn: Conn) -> None:

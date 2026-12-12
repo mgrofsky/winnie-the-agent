@@ -16,10 +16,52 @@ import base64
 import binascii
 import hashlib
 import os
+import datetime
+import email.utils
 import re
 from typing import Optional
 
 from listeners.base import ConnClosed, Conn, ListenerContext, ServiceSettings, start_tcp
+
+# Postfix replies and what Exchange says in their place (an OS profile with smtp style
+# "exchange"). A reply not listed is sent as it is.
+EXCHANGE_REPLIES = {
+    "221 2.0.0 Bye": "221 2.0.0 Service closing transmission channel",
+    "250 2.0.0 Ok": "250 2.0.0 Resetting",
+    "250 2.1.0 Ok": "250 2.1.0 Sender OK",
+    "250 2.1.5 Ok": "250 2.1.5 Recipient OK",
+    "354 End data with <CR><LF>.<CR><LF>": "354 Start mail input; end with <CRLF>.<CRLF>",
+    "502 5.5.2 Error: command not recognized": "500 5.3.3 Unrecognized command",
+    "502 5.5.1 Error: command not implemented": "500 5.3.3 Unrecognized command",
+    "503 5.5.1 Error: send HELO/EHLO first": "503 5.5.2 Send hello first",
+    "503 Error: send HELO/EHLO first": "503 5.5.2 Send hello first",
+    "503 5.5.1 Error: nested MAIL command": "503 5.5.2 Sender already specified",
+    "503 5.5.1 Error: need MAIL command": "503 5.5.2 Need mail command",
+    "503 5.5.1 Error: need RCPT command": "503 5.5.2 Need rcpt command",
+    "235 2.7.0 Authentication successful": "235 2.7.0 Authentication successful",
+    "421 4.7.0 Error: too many commands": "421 4.4.2 Connection dropped due to SocketError",
+    "252 2.0.0 Send some mail, I'll try my best": "252 2.1.5 Cannot VRFY user",
+}
+EXCHANGE_PREFIXES = (
+    ("535 5.7.8 Error: authentication failed", "535 5.7.3 Authentication unsuccessful"),
+    ("554 5.7.1 <", "550 5.7.54 SMTP; Unable to relay recipient in non-accepted domain"),
+    ("250 2.0.0 Ok: queued as ", "250 2.6.0 Queued mail for delivery"),
+    ("552 5.3.4 ", "552 5.3.4 Message size exceeds fixed maximum message size"),
+    ("452 4.5.3 ", "452 4.5.3 Too many recipients"),
+    ("501 5.5.4 Syntax:", "501 5.5.4 Invalid arguments"),
+    ("501 Syntax:", "501 5.5.4 Invalid domain name"),
+)
+
+
+def exchange_reply(text: str) -> str:
+    """``text`` as Exchange words it (``EXCHANGE_REPLIES``, ``EXCHANGE_PREFIXES``)."""
+    if text in EXCHANGE_REPLIES:
+        return EXCHANGE_REPLIES[text]
+    for prefix, said in EXCHANGE_PREFIXES:
+        if text.startswith(prefix):
+            return said
+    return text.replace("Error: ", "")
+
 
 MAX_MESSAGE_BYTES = 10_240_000
 SIZE_HEADROOM = 65_536            # connection bytes left for commands around one message
@@ -85,6 +127,8 @@ class SmtpSession:
         self.rcpts: list[str] = []
 
     async def reply(self, text: str) -> None:
+        if self.exchange:
+            text = exchange_reply(text)
         await self.conn.write(text + "\r\n")
 
     def is_local(self, addr: str) -> bool:
@@ -94,7 +138,7 @@ class SmtpSession:
         return domain == self.domain or domain.endswith("." + self.domain) or domain == self.fqdn
 
     async def run(self) -> None:
-        banner = self.settings.banner or f"{self.fqdn} ESMTP Postfix"
+        banner = self.settings.banner or self.os_banner() or f"{self.fqdn} ESMTP Postfix"
         await self.reply(banner if banner.startswith("220") else f"220 {banner}")
         while True:
             raw = await self.conn.readline()
@@ -120,6 +164,24 @@ class SmtpSession:
             if not await self.dispatch(verb, arg.strip()):
                 return
 
+    def os_banner(self) -> Optional[str]:
+        """The OS profile's greeting (``{fqdn}`` and ``{date}`` filled), or None."""
+        prof = self.profile
+        if prof is None:
+            return None
+        date = email.utils.format_datetime(datetime.datetime.now(datetime.timezone.utc))
+        return prof.smtp.banner.replace("{fqdn}", self.fqdn).replace("{date}", date)
+
+    @property
+    def profile(self):
+        scen = self.conn.ctx.scenario
+        return getattr(scen, "os_profile", None) if scen is not None else None
+
+    @property
+    def exchange(self) -> bool:
+        prof = self.profile
+        return prof is not None and prof.smtp.style == "exchange"
+
     async def dispatch(self, verb: str, arg: str) -> bool:
         if verb == "QUIT":
             await self.reply("221 2.0.0 Bye")
@@ -132,7 +194,13 @@ class SmtpSession:
             self.reset()
             caps = ["PIPELINING", f"SIZE {self.size_limit}", "VRFY", "ETRN", "AUTH PLAIN LOGIN",
                     "ENHANCEDSTATUSCODES", "8BITMIME", "DSN", "SMTPUTF8"]
-            await self.conn.write(f"250-{self.fqdn}\r\n" + "".join(f"250-{c}\r\n" for c in caps[:-1])
+            first = self.fqdn
+            if self.exchange:
+                ip = self.conn.src_ip
+                first = f"{self.fqdn} Hello [{ip}]"
+                caps = [f"SIZE {self.size_limit}", "PIPELINING", "DSN", "ENHANCEDSTATUSCODES",
+                        "AUTH LOGIN", "8BITMIME", "SMTPUTF8"]
+            await self.conn.write(f"250-{first}\r\n" + "".join(f"250-{c}\r\n" for c in caps[:-1])
                                   + f"250 {caps[-1]}\r\n")
             return True
         if verb == "HELO":

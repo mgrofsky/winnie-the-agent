@@ -75,7 +75,7 @@ Every page under `docs/` is listed in [docs/README.md](docs/README.md).
 
 - Login traps for SIP, FTP, Telnet, PostgreSQL, MySQL, MSSQL, Redis, SMTP, HTTP, HL7 v2 over MLLP, and S3.
 - Model server (Ollama, vLLM, LiteLLM) and MCP server traps that record what a client asks for.
-- Scenarios: one TOML file describes the whole fake target, with seven shipped.
+- Scenarios: one TOML file describes the whole fake target, with eight shipped, on Linux or Windows Server OS profiles.
 - Web deception with decoy JavaScript bundles, source maps, runtime config, and OpenAPI documents.
 - Token budgets in code for every model call, and learned replies that answer repeats without one.
 - One validated triage record per SSH session or trap campaign, and a daily digest.
@@ -139,8 +139,11 @@ The section table, how secrets are passed, and the SSH persona prompt are in
 
 ## Scenarios
 
-Seven scenarios ship with the project: `sip_provider` (hosted PBX), `contact_center`,
-`bank`, `healthcare`, `saas`, `api_platform`, and `dev_portal` (project-workspace web app).
+Eight scenarios ship with the project: `sip_provider` (hosted PBX), `contact_center`,
+`bank`, `healthcare`, `saas`, `api_platform`, `dev_portal` (project-workspace web app), and
+`iis_intranet` (Windows Server 2022 with IIS). A scenario can name an OS profile in
+`[identity] os` (`windows-server-2022`, `ubuntu-24.04`, `debian-12`), and every trap then
+presents that system.
 Every organisation, person, phone number, card number and domain in them is invented, and a
 checker enforces that (`uv run python -m scenarios.check`). The SSH honeypot is available
 in every scenario. The fake targets, the schema, per-sensor bait, and how to add a scenario

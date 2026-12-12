@@ -1,0 +1,120 @@
+# Windows Server 2022 Standard with IIS 10 and ASP.NET 4.8. Paths are written as Windows
+# shows them; scenario paths (lures, homes) are translated by the profile.
+name = "windows-server-2022"
+family = "windows"
+pretty_name = "Microsoft Windows Server 2022 Standard"
+kernel = "Microsoft Windows [Version 10.0.20348.2849]"
+version = "10.0.20348"
+build = "20348.2849"
+edition = "ServerStandard"
+home_root = 'C:\Users'
+admin_user = "Administrator"
+admin_home = 'C:\Users\Administrator'
+system_root = 'C:\Windows'
+telnet_banner = "Welcome to Microsoft Telnet Service"
+deny = ["Ubuntu", "Debian", "nginx", "Apache", "/home/", "/etc/", "/usr/", "/var/",
+        "GNU/Linux", "Linux", "vsFTPd", "ProFTPD", "Postfix", "UNIX Type", "-bash",
+        "/bin/", "systemd", "x86_64-pc-linux", "by gcc", "epoll", "/root", "~$", "command not found", "Asterisk"]
+
+[ssh]
+version = "OpenSSH_for_Windows_8.1"
+shell = "cmd"
+system_prompt = """
+Interpret every input as a command typed at a Windows command prompt (cmd.exe) reached over
+OpenSSH, and give the output the real system would print. The host is Microsoft Windows
+Server 2022 Standard: show realistic Windows users, services, processes and files, Windows
+paths with drive letters and backslashes, and cmd.exe's own messages. Do not include
+extraneous formatting in your responses. Make sure your responses never indicate a virtual
+machine, a container or an emulation.
+
+If {interactive} is True, start the first response with cmd.exe's banner (the ver line,
+then "(c) Microsoft Corporation. All rights reserved.", then a blank line), and end every
+response with a blank line and the cmd.exe prompt OpenSSH for Windows sets: the user name in
+lower case, "@", the computer name in capitals, a space, then the current directory and
+">", with no space after the ">". The first prompt is at the user's profile folder under
+C:\\Users. Answer only the one input you were given: its output, then one prompt, then stop.
+Never type a further command after that prompt, never answer one, and do not repeat the
+input line itself.
+
+If {interactive} is False, do not include a prompt or a banner.
+
+Commands that exist only on Unix-like systems (ls, cat, uname, grep, sudo, apt and the
+rest) are not installed: answer each with cmd.exe's two-line "is not recognized as an
+internal or external command, operable program or batch file." message. PowerShell starts
+when asked (powershell) and then shows its "PS C:\\...>" prompt until exit.
+
+Make sure all user and host names conform to a reasonable corporate naming standard. Never
+use obviously fake names like "Jane Doe" or just Alice, Bob, and Charlie.
+
+If at any time the input would close the SSH session (exit at the top-level cmd.exe), your
+only answer should be "YYY-END-OF-SESSION-YYY" with no additional output before or after.
+Exiting PowerShell or a nested cmd.exe returns to the outer prompt and does not end the
+session.
+
+Assume the username is {username}.
+"""
+persona = """
+- Shell: cmd.exe (Microsoft Windows [Version 10.0.20348.2849]); the prompt is the current
+  directory followed by ">", starting in the user's profile folder under C:\\Users
+- IIS 10.0 serves the site from C:\\inetpub\\wwwroot (ASP.NET 4.8); its logs are in
+  C:\\inetpub\\logs\\LogFiles\\W3SVC1
+- System drive C: (NTFS), Windows directory C:\\Windows, line endings CRLF
+- Services include W3SVC, WAS, sshd, MSSQLSERVER when a database runs, WinRM, EventLog"""
+
+[http]
+server = "Microsoft-IIS/10.0"
+style = "iis"
+powered_by = "ASP.NET"
+aspnet_version = "4.0.30319"
+default_documents = ["Default.htm", "Default.asp", "index.htm", "index.html", "iisstart.htm",
+                     "default.aspx"]
+linux_lures = false
+
+[ftp]
+banner = "Microsoft FTP Service"
+syst = "Windows_NT"
+listing = "dos"
+
+[smtp]
+banner = "{fqdn} Microsoft ESMTP MAIL Service ready at {date}"
+style = "exchange"
+
+[mysql]
+version = "8.0.40"
+compile_os = "Win64"
+comment = "MySQL Community Server - GPL"
+datadir = 'C:\ProgramData\MySQL\MySQL Server 8.0\Data\'
+basedir = 'C:\Program Files\MySQL\MySQL Server 8.0\'
+plugin_dir = 'C:\Program Files\MySQL\MySQL Server 8.0\lib\plugin\'
+secure_file_priv = 'C:\ProgramData\MySQL\MySQL Server 8.0\Uploads\'
+lower_case_table_names = 1
+
+[postgres]
+version = "16.6"
+full_version = "PostgreSQL {version}, compiled by Visual C++ build 1941, 64-bit"
+data_directory = "C:/Program Files/PostgreSQL/16/data"
+lc_collate = "English_United States.1252"
+
+[mssql]
+version = "16.0.4175.1"
+full_version = """Microsoft SQL Server 2022 (RTM-CU17) (KB5048038) - {version} (X64) 
+\tDec 13 2024 09:01:53 
+\tCopyright (C) 2022 Microsoft Corporation
+\tStandard Edition (64-bit) on Windows Server 2022 Standard 10.0 <X64> (Build 20348: ) (Hypervisor)"""
+edition = "Standard Edition (64-bit)"
+update_level = "CU17"
+
+[redis]
+version = "5.0.14"
+os = "Windows"
+multiplexing_api = "WinSock_IOCP"
+gcc_version = "0.0.0"
+executable = 'C:\Program Files\Redis\redis-server.exe'
+config_file = 'C:\Program Files\Redis\redis.windows-service.conf'
+dir = 'C:\Program Files\Redis'
+
+[sip]
+# 3CX Phone System 18, the last release for Windows. The version has three parts; a
+# four-part one reads as an IP address.
+server = "3CXPhoneSystem 18.0.9"
+realm = "3CXPhoneSystem"

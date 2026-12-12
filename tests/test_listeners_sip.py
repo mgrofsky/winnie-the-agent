@@ -739,3 +739,16 @@ async def test_provisionals_never_take_the_final_responses_allowance(sip_server)
     transport.sendto(invite.replace(b"lim-1", b"lim-2"))
     final = await client.recv()                                # 1 left: the final alone
     assert code_of(final) in (486, 480) and await client.drain() == []
+
+
+# ---- OS profiles: the PBX a Windows host runs ------------------------------------------------
+
+def test_sip_server_and_realm_follow_the_windows_profile():
+    from listeners.base import ServiceSettings
+    from listeners.sip import SipCore
+    from tests.os_helpers import _ctx, _scenario
+
+    win = SipCore(_ctx(_scenario("windows-server-2022")), ServiceSettings(name="sip", enabled=True, port=0))
+    assert win.server == "3CXPhoneSystem 18.0.9" and win.realm == "3CXPhoneSystem"
+    linux = SipCore(_ctx(_scenario("ubuntu-24.04")), ServiceSettings(name="sip", enabled=True, port=0))
+    assert linux.server.startswith("Asterisk") and linux.realm == "asterisk"

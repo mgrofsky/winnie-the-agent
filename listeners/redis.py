@@ -305,6 +305,11 @@ class RedisSession:
         self.dbs: dict[int, dict[str, tuple[str, object]]] = {0: self._seed()}
         self.expiry: dict[tuple[int, str], float] = {}
         self.config = dict(DEFAULT_CONFIG)
+        scen = self.ctx.scenario
+        # An OS profile (``[identity] os``) supplies INFO server's build lines and CONFIG dir.
+        self.profile = getattr(scen, "os_profile", None) if scen is not None else None
+        if self.profile is not None:
+            self.config["dir"] = self.profile.redis.dir
         self.client_name: Optional[str] = None
         self.started = time.time()
         # Persistence as INFO persistence and LASTSAVE report it: the last save happened
@@ -313,6 +318,20 @@ class RedisSession:
         self.last_save = int(self.started) - offset
         self.dirty = 12
         self.scripts: dict[str, str] = {}
+
+    def _server_info(self, uptime: int) -> list[str]:
+        """INFO server: the OS profile's build lines, else a Linux package's."""
+        r = self.profile.redis if self.profile is not None else None
+        os_line, api, gcc, exe, conf = (
+            (r.os, r.multiplexing_api, r.gcc_version, r.executable, r.config_file) if r else
+            ("Linux 5.15.0-105-generic x86_64", "epoll", "11.4.0", "/usr/bin/redis-server",
+             "/etc/redis/redis.conf"))  # noqa: S108 - text of a reply
+        return [f"redis_version:{self.version}", "redis_git_sha1:00000000",
+                "redis_mode:standalone", f"os:{os_line}", "arch_bits:64",
+                f"multiplexing_api:{api}", f"gcc_version:{gcc}", "process_id:812",
+                "tcp_port:6379", f"uptime_in_seconds:{uptime}",
+                f"uptime_in_days:{uptime // 86400}", f"executable:{exe}",
+                f"config_file:{conf}"]
 
     def _seed(self) -> dict[str, tuple[str, object]]:
         sc = self.ctx.scenario
@@ -1012,12 +1031,7 @@ class RedisSession:
                               if d == db and k in space and when > now)
                 keyspace.append(f"db{db}:keys={len(space)},expires={expires},avg_ttl=0")
         sections = {
-            "server": [f"redis_version:{self.version}", "redis_git_sha1:00000000",
-                       "redis_mode:standalone", "os:Linux 5.15.0-105-generic x86_64",
-                       "arch_bits:64", "multiplexing_api:epoll", "gcc_version:11.4.0",
-                       "process_id:812", "tcp_port:6379", f"uptime_in_seconds:{uptime}",
-                       f"uptime_in_days:{uptime // 86400}", "executable:/usr/bin/redis-server",
-                       "config_file:/etc/redis/redis.conf"],
+            "server": self._server_info(uptime),
             "clients": ["connected_clients:3", "blocked_clients:0", "maxclients:10000"],
             "memory": ["used_memory:1184216", "used_memory_human:1.13M",
                        "maxmemory:0", "maxmemory_policy:noeviction", "mem_allocator:jemalloc-5.2.1"],

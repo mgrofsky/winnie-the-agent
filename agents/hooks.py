@@ -28,7 +28,7 @@ from agents.budget import (
     Budget,
     BudgetConfig,
 )
-from agents import knownsources, learned, onereply, runtime, shell
+from agents import knownsources, learned, onereply, runtime, shell, winshell
 from agents.budget import ip_key
 from agents.learned import LearnedStore
 from agents.replycache import ReplyCache, conversation_key, session_root, volatile
@@ -319,8 +319,53 @@ def reply_cache() -> Optional[ReplyCache]:
 
 def shell_host(scenario=None) -> shell.Host:
     """The host profile the deterministic shell answers from: the given scenario (the
-    listeners pass their own), else the active one, else the neutral default host."""
-    return shell.host_for(scenario if scenario is not None else get_scenario(), _seed)
+    listeners pass their own), else the active one, else the neutral default host. A
+    scenario on a Windows OS profile gives a ``winshell.WinHost``."""
+    scenario = scenario if scenario is not None else get_scenario()
+    prof = getattr(scenario, "os_profile", None) if scenario is not None else None
+    if prof is not None and prof.windows:
+        return winshell.host_for(scenario, _seed)
+    return shell.host_for(scenario, _seed)
+
+
+def os_profile(scenario=None):
+    """The OS profile of the given scenario, else of the active one, or None."""
+    scenario = scenario if scenario is not None else get_scenario()
+    return getattr(scenario, "os_profile", None) if scenario is not None else None
+
+
+def server_version(configured: str) -> str:
+    """The SSH identification after ``SSH-2.0-``: the scenario's ``[ssh] version``, else the
+    OS profile's (OpenSSH for Windows on a Windows profile), else ``[ssh]
+    server_version_string``."""
+    scenario = get_scenario()
+    own = scenario.scenario.ssh.version if scenario is not None else None
+    if own:
+        return own
+    prof = os_profile()
+    return prof.ssh.version if prof is not None else configured
+
+
+def os_system_prompt(configured: str, scenario=None) -> str:
+    """The model's system prompt: the OS profile's own when it has one (the configured
+    ``[llm] system_prompt`` describes a Linux host), else the configured one."""
+    prof = os_profile(scenario)
+    if prof is not None and prof.ssh.system_prompt.strip():
+        return prof.ssh.system_prompt.strip()
+    return configured
+
+
+def _sh(host):
+    """The deterministic shell module for ``host``: ``agents.winshell`` for a Windows host,
+    ``agents.shell`` otherwise. Both take the same arguments."""
+    return winshell if winshell.is_windows(host) else shell
+
+
+def host_prompt(username: Optional[str], host) -> str:
+    """The shell prompt of ``host`` in its home directory."""
+    if winshell.is_windows(host):
+        return winshell.prompt(username, host)
+    return shell_prompt(username, hostname=host.hostname)
 
 
 def offline_reason() -> Optional[str]:
@@ -378,7 +423,7 @@ def fallback_reply(text: str, interactive: bool, username: Optional[str],
         # then on the session says where it is, and the prompt follows it.
         cwd, prompt = session.cwd or None, None
     elif interactive and prompt:
-        cwd = prompt_directory(prompt, username)
+        cwd = prompt_directory(prompt, username, windows=winshell.is_windows(host))
         if session is not None and cwd is not None:
             session.cwd = cwd                # the model's prompt says where the session is
     elif interactive:
@@ -386,12 +431,19 @@ def fallback_reply(text: str, interactive: bool, username: Optional[str],
     else:
         prompt = ""
     word = shell.clean_word(text)
+    if winshell.is_windows(host):
+        if not word and interactive and prompt is None and not entered:
+            # The session opener: cmd.exe's banner, then the first prompt.
+            return (winshell.opener(username, host).replace("\n", "\r\n")
+                    + _prompt_at(username, host, session))
+        if word.lower() in ("exit", "logout") and interactive:
+            return "YYY-END-OF-SESSION-YYY"
     if not word and not text.lstrip().startswith(">"):     # ``>f`` is a command too
         return prompt if prompt is not None else _prompt_at(username, host, session)
     if word in ("exit", "logout") and interactive:
         return "YYY-END-OF-SESSION-YYY"   # same marker the model uses to end the session
-    out = shell.reply(host, text, user=username or "user",
-                      interactive=interactive, cwd=cwd, src_ip=src_ip, session=session)
+    out = _sh(host).reply(host, text, user=username or "user",
+                          interactive=interactive, cwd=cwd, src_ip=src_ip, session=session)
     if prompt is None:
         prompt = _prompt_at(username, host, session)
     return (out.replace("\n", "\r\n") if interactive else out) + prompt
@@ -400,6 +452,8 @@ def fallback_reply(text: str, interactive: bool, username: Optional[str],
 def _prompt_at(username: Optional[str], host: shell.Host,
                session: Optional[shell.Session]) -> str:
     """The prompt for the directory the canned shell's session is in."""
+    if winshell.is_windows(host):
+        return winshell.prompt(username, host, session.cwd if session is not None else None)
     user = (username or "user")[:32]
     if session is None or not session.cwd:
         return shell_prompt(user, host.hostname)
@@ -416,11 +470,14 @@ def _track_shell(session_id: str, session: shell.Session) -> None:
         _shell_sessions.pop(next(iter(_shell_sessions)))
 
 
-def prompt_directory(prompt: str, username: Optional[str]) -> Optional[str]:
+def prompt_directory(prompt: str, username: Optional[str],
+                     windows: bool = False) -> Optional[str]:
     """The working directory a prompt shows, or None when its shape does not give one:
     ``user@host:DIR# `` (Debian, Ubuntu), or ``[user@host DIR]# `` (RHEL) when DIR is ``~``
     or ``/`` (otherwise it is only the last path component). One pass, at most 300
-    characters."""
+    characters. ``windows``: a cmd.exe or PowerShell prompt (``winshell.prompt_directory``)."""
+    if windows:
+        return winshell.prompt_directory(prompt)
     line = prompt.strip()
     if not line or len(line) > 300 or line[-1] not in "#$" or any(c.isspace() for c in line
                                                                  if c != " "):
@@ -442,7 +499,7 @@ def prompt_directory(prompt: str, username: Optional[str]) -> Optional[str]:
 
 
 def in_character_reply(text: str, interactive: bool, username: Optional[str],
-                       prompt: Optional[str] = None) -> str:
+                       prompt: Optional[str] = None, host=None) -> str:
     """Replacement for a model reply that stepped out of the role: the real output for
     ``echo``/``printf`` of literal arguments, otherwise empty output, then the prompt (the
     one the model showed last, when known)."""
@@ -451,7 +508,7 @@ def in_character_reply(text: str, interactive: bool, username: Optional[str],
         return "YYY-END-OF-SESSION-YYY"
     output = _literal_output(text) or ""
     if interactive:
-        return output.replace("\n", "\r\n") + (prompt or shell_prompt(username))
+        return output.replace("\n", "\r\n") + (prompt or host_prompt(username, host or shell_host()))
     return output
 
 
@@ -645,7 +702,10 @@ def persona_fragment(session_id: str, src_ip: Optional[str] = None) -> str:
     entry = source_entry(src_ip) if src_ip else None
     if entry is not None and entry.plant_token and _seed:
         access, secret = source_token(_seed, ip_key(src_ip))  # generated by us, never attacker text
-        fragment += ("\n- /root/.aws/credentials exists and contains a [default] profile with "
+        prof = getattr(scenario, "os_profile", None) if scenario is not None else None
+        where = f"{prof.admin_home}\\.aws\\credentials" if prof is not None and prof.windows \
+            else "/root/.aws/credentials"
+        fragment += (f"\n- {where} exists and contains a [default] profile with "
                      f"aws_access_key_id = {access} and aws_secret_access_key = {secret}")
     _track(_session_fragments, session_id, fragment)
     return fragment
@@ -750,10 +810,18 @@ _PROMPT_LINE = re.compile(r"\S+@\S+:\S*[$#]\s*$")
 CONTENT_VIEWERS = frozenset({"cat", "less", "more", "head", "tail", "man", "grep", "strings"})
 
 
-def _is_content_viewer(text: str) -> bool:
+# What a Windows session shows when its budget is spent (in place of bash's fork error).
+WINDOWS_CANNED = "The paging file is too small for this operation to complete."
+# The same for cmd.exe and PowerShell (Windows OS profile).
+WINDOWS_VIEWERS = frozenset({"type", "more", "findstr", "gc", "get-content", "cat", "help"})
+
+
+def _is_content_viewer(text: str, windows: bool = False) -> bool:
     words = text.split()
     if not words:
         return False
+    if windows:
+        return words[0].lower() in WINDOWS_VIEWERS
     if words[0] == "sudo" and len(words) > 1:
         words = words[1:]
     return words[0] in CONTENT_VIEWERS or words[:2] == ["git", "log"]
@@ -779,7 +847,7 @@ def _may_show_text(text: str) -> bool:
     return False
 
 
-def breaks_character(reply: str, text: str) -> bool:
+def breaks_character(reply: str, text: str, windows: bool = False) -> bool:
     """True when a model reply reads as the model talking, not as shell output.
 
     A phrase counts only in the first two non-empty lines of the reply, or anywhere when
@@ -788,8 +856,9 @@ def breaks_character(reply: str, text: str) -> bool:
     """
     lowered_input = text.lower().translate(_APOSTROPHES)
     lines = [line for line in reply.translate(_APOSTROPHES).splitlines() if line.strip()]
-    has_prompt = any(_PROMPT_LINE.search(line) for line in lines)
-    viewer = _is_content_viewer(text)
+    has_prompt = any(_PROMPT_LINE.search(line) or (windows and winshell.is_prompt(line))
+                     for line in lines)
+    viewer = _is_content_viewer(text, windows)
     for index, line in enumerate(lines):
         for pattern in _BREAK_PATTERNS:
             match = pattern.search(line)
@@ -842,7 +911,8 @@ def _clip_local(output: str) -> str:
     return head[:cut + 1] if cut > 0 else head + "\n"
 
 
-def _note_prompt(session_id: str, content: str, username: Optional[str]) -> None:
+def _note_prompt(session_id: str, content: str, username: Optional[str],
+                 windows: bool = False) -> None:
     """Remember the prompt a model reply ends with (its last line, whatever its shape), for
     replies made without the model. When the shape does not give the working directory,
     the session gets no more local answers (``persona_invoke``), even if a later prompt
@@ -851,10 +921,13 @@ def _note_prompt(session_id: str, content: str, username: Optional[str]) -> None
     if not last or len(last) > 300:
         last = ""
     before = _session_prompts.get(session_id)
-    cwd = prompt_directory(last, username) if last else None
+    cwd = prompt_directory(last, username, windows) if last else None
     if before is not None and before[1] is None:
         cwd = None
-    prompt = last + " " if last else (before[0] if before else "")
+    if windows and last and not last.startswith("PS "):
+        prompt = last                    # cmd.exe puts no space after its prompt
+    else:
+        prompt = last + " " if last else (before[0] if before else "")
     _track(_session_prompts, session_id, (prompt, cwd))
     if session_id in _shell_sessions:
         _shell_stale.add(session_id)
@@ -863,11 +936,20 @@ def _note_prompt(session_id: str, content: str, username: Optional[str]) -> None
 _FINAL_PROMPT = re.compile(r"^(?:\S*@\S*|\[\S+@\S+ \S+\])[$#]$")
 
 
-def _tidy_prompt(content: str) -> str:
+def _tidy_prompt(content: str, windows: bool = False) -> str:
     """Make a reply that ends in a shell prompt end the way a shell does: no blank lines
-    between the output and the prompt, and one space after it."""
+    between the output and the prompt, and one space after it. cmd.exe leaves one blank line
+    before its prompt and no space after it."""
     stripped = content.rstrip(" \r\n")
     head, sep, last = stripped.rpartition("\n")
+    if windows:
+        if not winshell.is_prompt(last):
+            return content
+        end = " " if last.strip().startswith("PS ") else ""
+        if not sep:
+            return last.strip() + end
+        eol = "\r\n" if head.endswith("\r") or "\r\n" in head else "\n"
+        return head.rstrip(" \r\n") + eol + eol + last.strip() + end
     if not _FINAL_PROMPT.match(last.strip()):
         return content
     if not sep:
@@ -886,8 +968,8 @@ async def _tarpit(src_ip: str) -> None:
 
 def _not_found_hint(host: shell.Host, interactive: bool) -> str:
     """Persona line: a program the host does not have gets the shell's own error, in the
-    form bash prints it for this kind of session, instead of invented output."""
-    line = shell.not_found(host, interactive, "NAME")
+    form bash (or cmd.exe) prints it for this kind of session, instead of invented output."""
+    line = _sh(host).not_found(host, interactive, "NAME")
     after = " followed by the prompt" if interactive else ""
     return (f"\n- A command that is not installed on a host like this prints only `{line}` "
             f"(NAME as typed){after}; do not invent output for it.")
@@ -921,7 +1003,7 @@ def _turn_key(session_id: str, src_ip: str, username: Optional[str], interactive
             return None
         previous = session_root(host.hostname, host.kernel, _seed or "", username or "",
                                 "interactive" if interactive else "exec",
-                                persona_fragment(session_id, src_ip), shell.persona_facts(host))
+                                persona_fragment(session_id, src_ip), _sh(host).persona_facts(host))
     if not _cacheable_source(src_ip):
         _leave(session_id)
         return None
@@ -1002,7 +1084,7 @@ def _learn_turn(session_id: str, src_ip: str, username: Optional[str], interacti
     if _learned is None:
         return None
     fingerprint = learned.digest("host", _learn_model, host.hostname, host.kernel, _seed or "",
-                                 persona_fragment(session_id, src_ip), shell.persona_facts(host))
+                                 persona_fragment(session_id, src_ip), _sh(host).persona_facts(host))
     state = _learn_sessions.get(session_id)
     if state is None:
         fresh = _budget is None or not _budget.session_started(session_id)
@@ -1108,7 +1190,7 @@ def _learn(learn: Optional[_LearnTurn], *, session_id: str, src_ip: str,
     body = None
     if observed and shareable:
         if interactive:
-            prompt = shown_prompt or shell_prompt(username, host.hostname)
+            prompt = shown_prompt or host_prompt(username, host)
             body = sent[:-len(prompt)] if sent.endswith(prompt) else None
         else:
             body = sent
@@ -1151,7 +1233,7 @@ def _cut_reply(history, response, *, session_id: str, text: str, interactive: bo
     returned dict carries the kept text and the event fields."""
     global _cuts_total
     reply = _content(response)
-    current = shown_prompt or shell_prompt(username, host.hostname)
+    current = shown_prompt or host_prompt(username, host)
     noted = onereply.prompt_host(shown_prompt) if shown_prompt else None
     cut = onereply.one_reply(
         reply, text, interactive=interactive, hosts=(host.hostname, noted),
@@ -1279,7 +1361,7 @@ async def _persona_invoke(history, *, session_id: str, src_ip: str, username: Op
             # the fallback session that the model path (cap, error) itself runs.
             fallback = _shell_sessions.get(session_id) if not answered else None
             scratch = fallback.copy() if fallback is not None else None
-            answer = shell.answer(host, text, user=username or "user",
+            answer = _sh(host).answer(host, text, user=username or "user",
                                   interactive=interactive, cwd=cwd, src_ip=src_ip,
                                   session=scratch)
             if answer is not None and (answer.scope == shell.FIXED or (
@@ -1308,6 +1390,8 @@ async def _persona_invoke(history, *, session_id: str, src_ip: str, username: Op
     if reason is not None:
         _log(logger, "Budget exceeded", log_extra, reason=reason)
         canned = CANNED_INTERACTIVE if interactive else CANNED_NON_INTERACTIVE
+        if winshell.is_windows(host):
+            canned = WINDOWS_CANNED + ("\r\n" if interactive else "\n")
         return SimpleNamespace(content=canned, budget_exceeded=True, reply_step="budget")
     if _offline_reason or known:
         await _tarpit(src_ip)
@@ -1318,7 +1402,7 @@ async def _persona_invoke(history, *, session_id: str, src_ip: str, username: Op
         await _tarpit(src_ip)
         await _pause()
         prompt = "" if not interactive else _prompt_at(username, host, owned) \
-            if owned is not None else (shown_prompt or shell_prompt(username, host.hostname))
+            if owned is not None else (shown_prompt or host_prompt(username, host))
 
         def shown(output: str) -> str:
             return (output.replace("\n", "\r\n") if interactive else output) + prompt
@@ -1339,18 +1423,18 @@ async def _persona_invoke(history, *, session_id: str, src_ip: str, username: Op
         if _remember(history, session_id, text, cached) is not None:
             budget.add_history(session_id, src_ip, text, cached)
         if interactive:
-            _note_prompt(session_id, cached, username)
+            _note_prompt(session_id, cached, username, winshell.is_windows(host))
         _advance(session_id, key, cached)
         return SimpleNamespace(content=cached, cached_reply=True, reply_step="cached")
     if found is not None:
         await _tarpit(src_ip)
         await _pause()
         sent = found.reply if found.whole or not interactive else \
-            found.reply + (shown_prompt or shell_prompt(username, host.hostname))
+            found.reply + (shown_prompt or host_prompt(username, host))
         if _remember(history, session_id, text, sent) is not None:
             budget.add_history(session_id, src_ip, text, sent)
         if interactive:
-            _note_prompt(session_id, sent, username)
+            _note_prompt(session_id, sent, username, winshell.is_windows(host))
         _advance(session_id, key, sent)
         with contextlib.suppress(Exception):
             _learned.served(found.entry)   # type: ignore[union-attr]
@@ -1380,7 +1464,7 @@ async def _persona_invoke(history, *, session_id: str, src_ip: str, username: Op
                 "username": username,
                 "interactive": interactive,
                 "decoy_profile": persona_fragment(session_id, src_ip)
-                + shell.persona_facts(host) + _not_found_hint(host, interactive),
+                + _sh(host).persona_facts(host) + _not_found_hint(host, interactive),
             },
             config=llm_config,
         )
@@ -1403,7 +1487,8 @@ async def _persona_invoke(history, *, session_id: str, src_ip: str, username: Op
         response = SimpleNamespace(content=cut["kept"],
                                    usage_metadata=getattr(response, "usage_metadata", None))
     retries: list[str] = []
-    reason = _retry_reason(response, text, interactive) if _persona_retries else None
+    windows = winshell.is_windows(host)
+    reason = _retry_reason(response, text, interactive, windows) if _persona_retries else None
     while reason is not None and len(retries) < _persona_retries:
         retried = await _persona_retry(
             history, response, reason, len(retries) + 1, budget=budget,
@@ -1415,26 +1500,26 @@ async def _persona_invoke(history, *, session_id: str, src_ip: str, username: Op
         retries.append(reason)
         response, retry_cut = retried
         cut = retry_cut or cut
-        reason = _retry_reason(response, text, interactive)
+        reason = _retry_reason(response, text, interactive, windows)
     reply_key = key
     if retries and not _content(response).strip():
         # A replacement, not a model reply: never stored in the reply cache.
         _leave(session_id)
         reply_key = None
         response = SimpleNamespace(content=in_character_reply(text, interactive, username,
-                                                              shown_prompt),
+                                                              shown_prompt, host),
                                    usage_metadata=getattr(response, "usage_metadata", None))
         _replace_in_history(history, session_id, response.content)
     fresh = _content(response)
     result = _model_reply(history, response, session_id=session_id, key=reply_key, text=text,
                           interactive=interactive, username=username,
                           shown_prompt=shown_prompt, src_ip=src_ip, logger=logger,
-                          log_extra=log_extra)
+                          log_extra=log_extra, windows=windows, host=host)
     if not isinstance(result, SimpleNamespace):
         result = SimpleNamespace(content=result.content,
                                  usage_metadata=getattr(result, "usage_metadata", None))
     unchanged = cut is None and not retries and not getattr(result, "persona_break", False) \
-        and result.content == (_tidy_prompt(fresh) if interactive else fresh)
+        and result.content == (_tidy_prompt(fresh, windows) if interactive else fresh)
     _learn(learn, session_id=session_id, src_ip=src_ip, username=username,
            interactive=interactive, host=host, text=text,
            sent=result.content if unchanged else None, shown_prompt=shown_prompt)
@@ -1453,12 +1538,13 @@ _RETRY_PROBLEMS = {
 }
 
 
-def _retry_reason(response, text: str, interactive: bool) -> Optional[str]:
+def _retry_reason(response, text: str, interactive: bool,
+                  windows: bool = False) -> Optional[str]:
     """Why a fresh model reply would be replaced (``_model_reply``), or None when it is
     sent: ``persona_break``, ``empty`` (interactive, or empty once fences are stripped),
     ``literal_mismatch`` (interactive ``echo``/``printf`` of literal text)."""
     content = _content(response)
-    if breaks_character(content, text):
+    if breaks_character(content, text, windows):
         return "persona_break"
     unfenced = _strip_fences(content, text)
     if not unfenced.strip() and (interactive or unfenced != content):
@@ -1470,11 +1556,19 @@ def _retry_reason(response, text: str, interactive: bool) -> Optional[str]:
     return None
 
 
-def _retry_note(reason: str, interactive: bool, prompt: str) -> str:
+def _retry_note(reason: str, interactive: bool, prompt: str, host=None) -> str:
     """The note added to the persona block for a retry: what was wrong and two examples
-    of a correct terminal reply."""
+    of a correct terminal reply (cmd.exe's on a Windows host)."""
     end = prompt if interactive else ""
     nl = "\r\n" if interactive else "\n"
+    if winshell.is_windows(host):
+        missing = winshell.reply(host, "nosuchtool --help").rstrip("\n")
+        return ("\n\nNote: your previous reply to this input was rejected because "
+                f"{_RETRY_PROBLEMS[reason]}. Reply with exactly what the terminal prints for "
+                f"it{', ending with the prompt' if interactive else ''}, and nothing else. "
+                f"Examples of correct replies:\ninput: echo ok\nreply: "
+                f"{json.dumps('ok' + nl + nl + end)}\ninput: nosuchtool --help\nreply: "
+                f"{json.dumps(missing.replace(chr(10), nl) + nl + nl + end)}")
     return ("\n\nNote: your previous reply to this input was rejected because "
             f"{_RETRY_PROBLEMS[reason]}. Reply with exactly what the terminal prints for it"
             f"{', ending with the prompt' if interactive else ''}, and nothing else. Examples "
@@ -1513,7 +1607,7 @@ async def _persona_retry(history, response, reason: str, attempt: int, *, budget
     _log(logger, "Persona retry", log_extra, reason=reason, attempt=attempt)
     rejected = _content(response)
     dropped = _drop_last_turn(history, session_id, text)
-    prompt = shown_prompt or shell_prompt(username, host.hostname)
+    prompt = shown_prompt or host_prompt(username, host)
     try:
         response = await history.ainvoke(
             {
@@ -1521,8 +1615,8 @@ async def _persona_retry(history, response, reason: str, attempt: int, *, budget
                 "username": username,
                 "interactive": interactive,
                 "decoy_profile": persona_fragment(session_id, src_ip)
-                + shell.persona_facts(host) + _not_found_hint(host, interactive)
-                + _retry_note(reason, interactive, prompt),
+                + _sh(host).persona_facts(host) + _not_found_hint(host, interactive)
+                + _retry_note(reason, interactive, prompt, host),
             },
             config=llm_config,
         )
@@ -1544,11 +1638,12 @@ async def _persona_retry(history, response, reason: str, attempt: int, *, budget
 
 def _model_reply(history, response, *, session_id: str, key: Optional[str], text: str,
                  interactive: bool, username: Optional[str], shown_prompt: Optional[str],
-                 src_ip: str, logger, log_extra: Optional[dict]):
+                 src_ip: str, logger, log_extra: Optional[dict], windows: bool = False,
+                 host=None):
     """A fresh model reply (already cut to one round) checked, tidied, kept and returned."""
-    if breaks_character(_content(response), text):
+    if breaks_character(_content(response), text, windows):
         _leave(session_id)
-        sent = in_character_reply(text, interactive, username, shown_prompt)
+        sent = in_character_reply(text, interactive, username, shown_prompt, host)
         _replace_in_history(history, session_id, sent)
         original = _content(response)[:MAX_BREAK_LOGGED]
         _log(logger, "Persona break", log_extra,
@@ -1558,7 +1653,7 @@ def _model_reply(history, response, *, session_id: str, key: Optional[str], text
     unfenced = _strip_fences(reply.content, text)
     if unfenced != reply.content:
         if not unfenced.strip():
-            unfenced = in_character_reply(text, interactive, username, shown_prompt)
+            unfenced = in_character_reply(text, interactive, username, shown_prompt, host)
         _replace_in_history(history, session_id, unfenced)
         reply = SimpleNamespace(content=unfenced,
                                 usage_metadata=getattr(reply, "usage_metadata", None))
@@ -1567,12 +1662,12 @@ def _model_reply(history, response, *, session_id: str, key: Optional[str], text
         if expected and expected not in reply.content:
             # echo/printf of literal text has one right answer; use it when the model's differs
             _leave(session_id)
-            sent = in_character_reply(text, interactive, username, shown_prompt)
+            sent = in_character_reply(text, interactive, username, shown_prompt, host)
             _replace_in_history(history, session_id, sent)
             return SimpleNamespace(content=sent,
                                    usage_metadata=getattr(reply, "usage_metadata", None))
-        tidy = _tidy_prompt(reply.content)
-        _note_prompt(session_id, tidy, username)
+        tidy = _tidy_prompt(reply.content, windows)
+        _note_prompt(session_id, tidy, username, windows)
         if tidy != reply.content:
             _replace_in_history(history, session_id, tidy, was=reply.content)
         _keep(session_id, key, text, tidy, src_ip)

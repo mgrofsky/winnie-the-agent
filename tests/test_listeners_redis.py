@@ -458,3 +458,27 @@ def test_redis_model_schema_bounds():
     for b in bad:
         with pytest.raises(ValidationError):
             redis_trap.LlmRedisReply.model_validate(b)
+
+
+# ---- OS profiles: INFO server and CONFIG dir ----------------------------------------------
+
+@pytest.mark.parametrize("profile", ["windows-server-2022", "ubuntu-24.04", "debian-12"])
+def test_redis_info_follows_the_os_profile(profile):
+    from configparser import ConfigParser
+    from types import SimpleNamespace
+
+    from listeners.base import resolve_settings
+    from listeners.redis import RedisSession
+    from scenarios.osprofile import load_profile
+    from tests.os_helpers import _ctx, _scenario
+
+    prof = load_profile(profile)
+    scen = _scenario(profile)
+    session = RedisSession(SimpleNamespace(ctx=_ctx(scen), src_ip="192.0.2.10", task_name="t"),
+                           resolve_settings(ConfigParser(), scen)["redis"])
+    info = session.info("server")
+    assert f"redis_version:{prof.redis.version}\r\n" in info
+    assert f"os:{prof.redis.os}\r\n" in info
+    assert f"multiplexing_api:{prof.redis.multiplexing_api}\r\n" in info
+    assert f"executable:{prof.redis.executable}\r\n" in info
+    assert session.config["dir"] == prof.redis.dir
