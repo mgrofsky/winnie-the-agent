@@ -107,7 +107,8 @@ def test_family_names_that_count_today():
     allowed = FAMILIES.allowed(["framework", "tool"])
     assert sorted(allowed.values(), key=str.casefold) == [
         "ARTEX", "AsyncSSH", "CyberStrikeAI", "ffuf", "Go net/http", "Go SSH library",
-        "Headless Chrome", "HexStrike", "httpx", "JSch", "LeakIX l9explore", "LeakIX l9tcpid", "libssh", "libssh2", "Nmap",
+        "Headless Chrome", "HexStrike", "httpx", "JSch", "LeakIX l9explore", "LeakIX l9tcpid", "libssh", "libssh2",
+        "NemesIIS PoC", "Nemesiis-Auditor", "Nmap",
         "nuclei", "Paramiko", "python-requests", "sippts", "sipsak", "SIPVicious", "sqlmap",
         "THC Hydra", "zgrab2"]
     research = set(FAMILIES.allowed(["research"]).values())

@@ -230,6 +230,34 @@ def test_a_plain_browser_user_agent_matches_no_shipped_entry(ua):
     assert load_indicators().match(Counter({ua: 1}), []) == []
 
 
+@pytest.mark.parametrize("ua,expected,tool", [
+    ("nemesiis-cve-2026-142748-poc", "nemesiis-ua-poc", "NemesIIS PoC"),
+    ("python-httpx/0.28 nemesiis-cve-2026-142748-poc", "nemesiis-ua-poc", "NemesIIS PoC"),
+    ("Nemesiis-Auditor/1.0", "nemesiis-ua-auditor", "Nemesiis-Auditor"),
+])
+def test_each_nemesiis_user_agent_matches_its_entry(ua, expected, tool):
+    got = [m for m in load_indicators().match(Counter({ua: 3}), []) if m.id == expected]
+    assert [(m.framework, m.tool, m.confidence, m.count) for m in got] == [("", tool, "low", 3)]
+
+
+@pytest.mark.parametrize("path,expected", [
+    ("/(X(A))/.../.../.../.../.../.../.../Windows/WinSxS/x/default.aspx", "nemesiis-path-winsxs"),
+    ("/aspnet_client/g0a1b2c3d4e.q7x", "nemesiis-path-q7x"),
+])
+def test_each_nemesiis_path_matches_its_entry_and_names_no_tool(path, expected):
+    got = load_indicators().match(Counter(), [req(path)])
+    assert [(m.id, m.framework, m.tool) for m in got] == [(expected, "", "")]
+
+
+def test_exploit_tooling_entries_are_low_confidence_with_no_framework():
+    raw = tomllib.loads((DEFAULT_DIR / "exploit-tooling.toml").read_text())
+    assert len(raw["indicators"]) == 4
+    for e in raw["indicators"]:
+        assert e["confidence"] == "low" and not e.get("framework")
+        assert e["sources"] and e["notes"] and e["reported"] >= "2026-12-11"
+    assert load_indicators().match(Counter(), [req("/windows/index.aspx"), req("/q7x")]) == []
+
+
 # ---- client types, classes and host names ---------------------------------------------------
 
 def test_each_client_type_matches_only_its_own_service():

@@ -117,6 +117,11 @@ file that does not validate is left out whole and logged. Shipped files:
   `l9tcpid`, and the defaults of headless Chromium (`HeadlessChrome/`), Go's `net/http`
   (`Go-http-client/`) and Python `requests` (`python-requests/`), class `tool`. The last
   three are used by ordinary software too: a match names the client.
+- `exploit-tooling.toml`: request strings reported from exploitation of NemesIIS
+  (CVE-2026-142748, Microsoft IIS with older ASP.NET): the public proof of concept's user
+  agent `nemesiis-cve-2026-142748-poc` and the `Nemesiis-Auditor/` user agent, class `tool`,
+  and two paths that name no tool, the `/WinSxS/` folder the exploit request reaches and
+  the `.q7x` page extension of the web shells written afterwards. All low confidence.
 - `sip-tooling.toml`: the SIP user agents of SIPVicious (`friendly-scanner`), sippts
   (`pplsip`) and sipsak, class `tool`.
 - `ssh-clients.toml`: the SSH identification strings of Go `x/crypto/ssh` (also zgrab2's
