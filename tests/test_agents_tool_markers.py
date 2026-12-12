@@ -126,7 +126,7 @@ def test_file_names_are_counted_with_the_distinct_cap(tmp_path):
 
 def test_the_shipped_entries_load():
     s = load_indicators()
-    assert s.errors == [] and NEW_IDS <= set(s.by_id) and len(s.entries) == 63
+    assert s.errors == [] and NEW_IDS <= set(s.by_id) and len(s.entries) == 67
     for i in NEW_IDS:
         e = s.by_id[i]
         assert e.sources and e.notes and all("/blob/main/" not in u for u in e.sources)
