@@ -104,10 +104,15 @@ jobs:
       # is in its cache directory, so it needs an attacker who can write there; no fixed
       # release exists. pysigma imports it only for its MITRE data downloads, which the
       # sensor's matcher never loads (tests/test_sigmamatch.py checks the imports).
+      # PYSEC-2026-4403, -4405, -4406: orjson (through langsmith) can read or write past a
+      # buffer on crafted input; no fixed release exists. Only langsmith imports it, to send
+      # traces, and tracing is off unless an operator sets LANGSMITH_TRACING; nothing shipped
+      # here sets it (tests/test_orjson_exposure.py). Remove these once orjson ships a fix.
       - name: Audit locked dependencies
         run: |
           uv export --frozen --format requirements-txt --all-extras --all-groups \
             --no-emit-project -o "$RUNNER_TEMP/requirements.txt"
           uv run --frozen --no-sync pip-audit -r "$RUNNER_TEMP/requirements.txt" \
             --require-hashes --disable-pip --strict --progress-spinner off \
-            --ignore-vuln PYSEC-2026-2447
+            --ignore-vuln PYSEC-2026-2447 --ignore-vuln PYSEC-2026-4403 \
+            --ignore-vuln PYSEC-2026-4405 --ignore-vuln PYSEC-2026-4406
