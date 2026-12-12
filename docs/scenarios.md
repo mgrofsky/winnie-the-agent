@@ -42,6 +42,7 @@ leaves out FTP file contents and HTTP bodies, which may embed honeytokens.
 | `healthcare` | HL7 MLLP, PostgreSQL, FTP, HTTP | Regional health system integration host: patient portal and EHR admin console, FHIR R4-style API (Patient, Observation, Encounter), inbound ADT/ORU feeds over MLLP, clinical database, lab and imaging FTP share. |
 | `saas` | PostgreSQL, Redis, SMTP, S3, HTTP | Multi-tenant work-tracking SaaS: customer web app, admin console, bearer-token API, tenants and tokens in PostgreSQL, sessions and job queues in Redis, a notification mail relay, S3 uploads and database exports plus a public assets bucket that also holds a deploy `.env`. |
 | `api_platform` | PostgreSQL, Redis, HTTP | B2B data API gateway: versioned REST endpoints with API-key auth, an OpenAPI document, consumer and key records in PostgreSQL, rate-limit counters in Redis. Unknown API routes may be answered by the budgeted model. |
+| `iis_intranet` | MSSQL, FTP, SMTP, HTTP | Corporate intranet on Windows Server 2022 (`os = "windows-server-2022"`): IIS 10 with ASP.NET pages and a login form, the portal database on SQL Server, a backup and export share on Microsoft FTP Service, an Exchange mail relay, and SSH into a cmd.exe shell. |
 | `dev_portal` | PostgreSQL, HTTP | Project-workspace web app: a single-page frontend with a JavaScript bundle, its source map and a runtime `/env.js`, a JSON API with an OpenAPI document that lists internal admin and export routes, item routes over generated projects and users, username checks, password recovery and activation flows. |
 
 The SSH honeypot runs alongside any scenario and takes the scenario's host profile.
@@ -157,7 +158,8 @@ description = """..."""          # max 2000 characters
 | `hostname` | `[a-z][a-z0-9-]{0,62}`. |
 | `domain` | Must be a reserved domain (see [synthetic data rules](#synthetic-data-rules)). |
 | `internal_ips` | 1 to 8 addresses, each must be private. |
-| `os_pretty_name`, `kernel`, `timezone` | Shown by the persona (`uname`, `/etc/os-release`). |
+| `os` | Optional. The name of a shipped OS profile (see [OS profiles](#os-profiles)). |
+| `os_pretty_name`, `kernel`, `timezone` | Shown by the persona (`uname`, `/etc/os-release`). Required when `os` is not set; with `os` they come from the profile unless set here. |
 | `lures` | Up to 25 absolute paths of bait files the persona should show. |
 | `[[identity.users]]` | Up to 16 users: `name`, `uid`, `gecos`, `home`, `shell`. |
 | `[identity.hardware]` | Optional. What the shell reports about CPU, memory, disk and GPU; see below. |
@@ -228,6 +230,9 @@ Service-specific keys:
 - **`sip`**: `udp`, `tcp`, `realm`, `server_header`, `[[services.sip.extensions]]`
   (`extension`, `password`, `display_name`), `extension_ranges` (`"200-299"`),
   `dial_plan_hints`, `register_expires`.
+- **`http`** also takes `lure_files` (true or false): whether the Linux file lures (`/.env`,
+  `/.git/config`, `/.aws/credentials`) are served. The default follows the OS profile: on,
+  except on Windows.
 - **`ftp`**: `[[services.ftp.files]]` (`path`, `content` up to 16 KB, displayed `size`,
   `mtime`), `retr_max_bytes`.
 - **`postgres`, `mysql`, `mssql`**: `[[services.<s>.databases]]` with `name`, `schema_name`
@@ -429,6 +434,100 @@ Generator kinds: `seq`, `uuid`, `first_name`, `last_name`, `full_name`, `email`,
 `extension`, `amount`, `date`, `datetime`, `account_number`, `card_number`, `iban_like`,
 `mrn`, `word`, `sentence`, `bool`, `int`, `ip_private`, `choice`, `const`. Options: `min`,
 `max`, `choices`, `value`, `prefix`.
+
+## OS profiles
+
+`[identity] os` names an operating system profile. Every trap then presents that system: the
+SSH and Telnet shells, the HTTP server, the FTP, SMTP, SQL and Redis greetings and version
+strings, and the MCP trap's built-in tools. Without the key every trap behaves as it did
+before profiles existed; `tests/test_os_baseline.py` checks this byte for byte against a
+recording of the shipped scenarios.
+
+```toml
+[identity]
+os = "windows-server-2022"
+```
+
+### Shipped profiles
+
+| Name | Shell | HTTP | FTP | SMTP | SQL and Redis |
+|---|---|---|---|---|---|
+| `windows-server-2022` | cmd.exe over `OpenSSH_for_Windows_8.1` | `Microsoft-IIS/10.0`, ASP.NET 4.0.30319 | Microsoft FTP Service, MS-DOS listings | Microsoft ESMTP MAIL Service (Exchange) | MySQL 8.0.40 (Win64), PostgreSQL 16.6 (Visual C++ build), SQL Server 2022 on Windows Server 2022, Redis 5.0.14 for Windows |
+| `ubuntu-24.04` | bash over `OpenSSH_9.6p1 Ubuntu-3ubuntu13.5` | `nginx/1.24.0 (Ubuntu)` | vsFTPd 3.0.5 | Postfix (Ubuntu) | Ubuntu packages of MySQL 8.0, PostgreSQL 16, Redis 7.0; SQL Server 2022 on Linux |
+| `debian-12` | bash over `OpenSSH_9.2p1 Debian-2+deb12u3` | `nginx/1.22.1` | vsFTPd 3.0.3 | Postfix (Debian/GNU) | Debian packages of MariaDB 10.11, PostgreSQL 15, Redis 7.0; SQL Server 2022 on Linux |
+
+The profiles are data: `scenarios/os/<name>.toml`, read by `scenarios/osprofile.py`. A profile
+file is at most 64 KB, its name matches `[a-z][a-z0-9.-]{1,40}`, and every value is checked
+(family and shell agree, paths have the family's form, banners are printable). An unknown
+name is a scenario error that `uv run python -m scenarios.check` names, with the list of
+shipped profiles.
+
+### Windows Server 2022
+
+- **HTTP**: IIS's header order and error pages, the default documents (`Default.htm`,
+  `Default.asp`, `index.htm`, `index.html`, `iisstart.htm`, `default.aspx`), case-insensitive
+  paths, `X-Powered-By: ASP.NET`, and `X-AspNet-Version` on application pages. An unknown
+  `.aspx`, `.ashx`, `.asmx` or `.axd` path gets ASP.NET's runtime error page with no model
+  call. Request filtering refuses `web.config`, `bin`, `App_Data` and similar paths with
+  IIS's 404 and logs the substatus (`404.7`, `404.8`). Paths longer than the logged 500
+  characters keep their last 500 in `path_tail`, so a long traversal (the NemesIIS
+  `/WinSxS/` requests) is logged whole and matched by the indicators.
+- **SSH and Telnet**: a cmd.exe shell (PowerShell when the profile's `ssh.shell` says so) with
+  the `user@COMPUTER C:\path>` prompt OpenSSH for Windows sets, answered locally for `ver`,
+  `hostname`, `whoami`, `systeminfo`, `ipconfig`, `set`, `echo`, `cd`, `dir` and `type`,
+  and cmd.exe's "is not recognized" error for Linux commands. Users and lures appear under
+  `C:\Users` and `C:\`. The model's system prompt and persona block come from the profile
+  and describe a Windows host; the configured `[llm] system_prompt` describes Linux and is
+  not used. Telnet is Microsoft Telnet Server's login and the same shell.
+- **FTP**: Microsoft FTP Service replies, `215 Windows_NT`, MS-DOS listings, IIS's `FEAT`,
+  `HELP` and `STAT`. Scenario lures are listed at their Windows paths.
+- **SMTP**: the Exchange greeting with the date, Exchange's EHLO list and reply wording.
+- **SQL and Redis**: Windows build strings, paths and server properties.
+- **MCP**: the built-in tools and resources name `C:\mcp-tools` and a Windows service, and
+  canned command output is cmd.exe's. The model is told which system the server runs.
+- The model-server trap and SIP do not name an operating system and are unchanged.
+
+### Overrides
+
+A scenario can still set any single value: `os_pretty_name`, `kernel`, a service's
+`banner`, `version` or `server_header`, and `[ssh] persona_prompt`. A value the scenario
+sets wins over the profile. `scenarios.check` reports a value that contradicts the profile,
+for example a Linux kernel or an `nginx` header on Windows, or a Linux path among the lures.
+
+Precedence, highest first:
+
+| Value | Order |
+|---|---|
+| HTTP `Server` | service `banner`, `server_header`, profile, `nginx` |
+| FTP, Telnet greeting | service `banner`, profile, built-in default |
+| SQL and Redis version | service `version`, profile, built-in default |
+| SSH identification | profile, `[ssh] server_version_string` |
+| Model system prompt | profile `ssh.system_prompt`, `[llm] system_prompt` |
+
+### Adding a profile
+
+Copy one of `scenarios/os/*.toml`, change `name` to the file name, and fill every section.
+List the strings that must never appear on a host of this family in `deny`; the consistency
+test (`tests/test_os_consistency.py`) drives every trap on every shipped profile and fails
+on any of them. Run `uv run pytest -q -m "slow or not slow" tests/test_os_consistency.py
+tests/test_osprofile.py`.
+
+### Known limits
+
+- The TCP/IP stack is the host's. A network fingerprint (TTL, window size, TCP options, as
+  `nmap -O` or p0f read them) shows the sensor's own kernel, not Windows.
+- Microsoft removed the Telnet server from Windows Server after 2012 R2. A Telnet trap on the
+  Windows profile answers as the older Telnet Server did.
+- Some strings were written from documented formats rather than captured from a running
+  server: the IIS 500 page text, the `iisstart.htm` body, the order of headers on IIS's plain
+  404, the FTP `SYST`, `STAT` and listing details, the Exchange EHLO list, Redis's
+  `os:Windows` line, the `ver` revision, `ipconfig`, `whoami` and `systeminfo` layouts, and
+  the OpenSSH for Windows prompt.
+- When the model answers on the Windows profile, a reply that does not end in a cmd.exe
+  prompt is passed on as it came; the Linux prompt repairs do not apply.
+- The deterministic Windows shell knows the directories the scenario names (profiles,
+  `C:\inetpub\wwwroot`, lures). `dir` of any other directory goes to the model, or offline to
+  "Access is denied.".
 
 ## Honeytokens
 
