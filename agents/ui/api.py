@@ -680,11 +680,22 @@ _SLUG_RUN = re.compile(r"[^a-z0-9]+")
 TRAP_SIGNAL_PREFIXES = ("llm_", "mcp_")
 
 
+# The acknowledge probe's reaction on a record (``agents.ackprobe``), listed with the trap
+# signals: its signal id and label by meaning.
+ACK_SIGNALS = {"ai_agent": ("ack_ai_agent", "Followed the planted acknowledge note"),
+               "replayed_script": ("ack_replayed", "Sent a stale acknowledge number")}
+
+
 def _trap_signals(r: TriageRecord) -> list[tuple[str, str, str]]:
-    """(id, label, "trap") for each listed trap signal on the record."""
-    return [(name, triage.SIGNAL_ACTIONS.get(name, name), "trap")
-            for name in sorted(r.high_signal)
-            if name.startswith(TRAP_SIGNAL_PREFIXES) and SIGNAL_RE.fullmatch(name)]
+    """(id, label, "trap") for each listed trap signal on the record, and the acknowledge
+    probe's reaction."""
+    out = [(name, triage.SIGNAL_ACTIONS.get(name, name), "trap")
+           for name in sorted(r.high_signal)
+           if name.startswith(TRAP_SIGNAL_PREFIXES) and SIGNAL_RE.fullmatch(name)]
+    meaning = r.ack_probe.meaning if r.ack_probe is not None else None
+    if meaning in ACK_SIGNALS:
+        out.append((*ACK_SIGNALS[meaning], "trap"))
+    return out
 
 
 def malware_signal_id(family: str) -> Optional[str]:

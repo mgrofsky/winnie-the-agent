@@ -53,7 +53,8 @@
   // gid:sid), as agents/ui/api.py's RULE_SIGNAL_PATTERN.
   const SIGNAL_RE = /^(?:[a-z0-9][a-z0-9_.-]{1,63}|rule\.[a-z0-9][a-z0-9_-]{0,47}\.(?:(?:indicator--)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[A-Za-z_][A-Za-z0-9_]{0,127}|[1-9][0-9]{0,9}:[1-9][0-9]{0,9}))$/;
   // What a record is (agents/identity.py), strongest first, with the words the console uses.
-  const IDENTITIES = [["chain", "Multi-stage chain"], ["probe", "Single-GET prober"],
+  const IDENTITIES = [["chain", "Multi-stage chain"], ["agent", "AI agent"],
+    ["replay", "Replayed script"], ["probe", "Single-GET prober"],
     ["behaviour", "Behaviour"], ["framework", "Framework-like"], ["tool", "Tool"],
     ["research", "Research scanner"], ["unidentified", "Unidentified"]];
   const IDENTITY_CLASSES = IDENTITIES.map(([key]) => key);

@@ -23,7 +23,11 @@ RESPONSE_LOG_CAP = 2048
 
 
 class TelnetReader:
-    """Line reader that strips IAC negotiation (state survives chunk boundaries)."""
+    """Line reader that strips IAC negotiation (state survives chunk boundaries).
+
+    ``iac_seen``: the client sent Telnet negotiation at least once. With ``timing`` attached
+    (``attach``, the acknowledge probe), each chunk's line characters, backspaces and line
+    end are counted for ``agents.keytiming``; nothing of their content is kept."""
 
     def __init__(self, conn: Conn) -> None:
         self.conn = conn
@@ -31,8 +35,25 @@ class TelnetReader:
         self.lines: list[bytes] = []
         self.state = "data"     # data | iac | opt | sb | sb_iac
         self.last_cr = False
+        self.iac_seen = False
+        self.timing = None      # agents.keytiming.KeyTiming while the first line is measured
+
+    def attach(self, timing) -> None:
+        """Measure the next line with ``timing``. A line already waiting arrived ahead of
+        the prompt; a partial one counts as one chunk."""
+        self.timing = timing
+        if timing is None:
+            return
+        timing.terminal = timing.terminal or self.iac_seen
+        if self.lines:
+            timing.mark_ahead()
+        elif self.buf:
+            timing.chunk(min(len(self.buf), self.conn.ctx.limits.max_line_bytes))
 
     def feed(self, chunk: bytes) -> None:
+        timing = self.timing if self.timing is not None and not self.timing.done else None
+        keys = backspaces = 0
+        ended = followed = False
         for b in chunk:
             st = self.state
             if st == "iac":
@@ -58,6 +79,10 @@ class TelnetReader:
                 continue
             if b == IAC:
                 self.state = "iac"
+                if not self.iac_seen:
+                    self.iac_seen = True
+                    if self.timing is not None:
+                        self.timing.terminal = True
                 continue
             if b in (0x0A, 0x00) and self.last_cr:
                 self.last_cr = False
@@ -65,6 +90,17 @@ class TelnetReader:
             if b == 0x00:       # NUL is padding on the wire, never part of a line
                 continue
             self.last_cr = b == 0x0D
+            if timing is not None:
+                if ended:
+                    followed = True
+                elif b in (0x0D, 0x0A):
+                    if self.buf or keys or timing.chunks:
+                        ended = True
+                    else:
+                        timing.chunk(0, empty_line=True)    # an empty line starts again
+                else:
+                    keys += 1
+                    backspaces += b in (0x08, 0x7F)
             if b in (0x0D, 0x0A):
                 self.lines.append(bytes(self.buf))
                 self.buf.clear()
@@ -76,6 +112,8 @@ class TelnetReader:
             if len(self.buf) > self.conn.ctx.limits.max_line_bytes:
                 self.conn.emit("limit", "Line too long", data={"reason": "max_line_bytes"})
                 raise ConnClosed("max_line_bytes")
+        if timing is not None and (keys or ended):
+            timing.chunk(keys, backspaces, ended=ended, followed=followed)
 
     async def readline(self) -> str:
         while not self.lines:
@@ -179,6 +217,14 @@ def _note_cut(conn: Conn, user: str, resp) -> None:
         for attempt, reason in enumerate(retries, 1):
             conn.emit("notice", "Persona retry", username=user,
                       data={"reason": str(reason)[:32], "attempt": attempt})
+    _note_ack(conn, user, getattr(resp, "ack_events", None))
+
+
+def _note_ack(conn: Conn, user: str, events) -> None:
+    """One ``notice`` event per acknowledge probe step (``agents.ackprobe``)."""
+    if isinstance(events, list):
+        for message, fields in events:
+            conn.emit("notice", message, username=user, data=dict(fields))
 
 
 async def _persona_session(conn: Conn, reader: TelnetReader, user: str) -> None:
@@ -224,6 +270,7 @@ async def _persona_session(conn: Conn, reader: TelnetReader, user: str) -> None:
             if exceeded:
                 return
     finally:
+        _note_ack(conn, user, hooks.ack_close(conn.task_name))
         hooks.session_close(conn.task_name, ctx.persona_sessions)
 
 
@@ -256,6 +303,7 @@ async def _windows_session(conn: Conn, reader: TelnetReader, user: str) -> None:
 
 
 async def _canned_session(conn: Conn, reader: TelnetReader, user: str) -> None:
+    from agents import hooks
     from agents.shell import Session, prompt_path
 
     if _windows(conn.ctx):
@@ -266,21 +314,37 @@ async def _canned_session(conn: Conn, reader: TelnetReader, user: str) -> None:
     sigil = "#" if user == "root" else "$"
     session = Session(cwd=home)
     await conn.write(f"Welcome to {os_name}\r\n\r\n")
-    while True:
-        await conn.write(f"{user}@{host}:{prompt_path(session.cwd, home)}{sigil} ")
-        line = await reader.readline()
-        if not conn.command():
-            return
-        out, close = canned_shell(conn.ctx, user, line.strip(), home, conn.src_ip, session)
-        conn.emit("command", "Telnet input", username=user,
-                  data={"input": line, "response": _logged(out), "persona": False})
-        conn.capture("telnet_input", line)
-        await conn.write(_wire(out))
-        if close:
-            return
+    try:
+        while True:
+            await conn.write(f"{user}@{host}:{prompt_path(session.cwd, home)}{sigil} ")
+            line = await reader.readline()
+            if not conn.command():
+                return
+            # The acknowledge probe (agents.ackprobe): its command is answered here.
+            local, events = hooks.ack_line(conn.task_name, conn.src_ip, line,
+                                           interactive=True, scenario=conn.ctx.scenario)
+            if local is not None:
+                out, close = local + "\r\n", False
+            else:
+                out, close = canned_shell(conn.ctx, user, line.strip(), home, conn.src_ip,
+                                          session)
+                if not close:
+                    out, more = hooks.ack_mark(conn.task_name, out, prompt_follows=False)
+                    events += more
+            conn.emit("command", "Telnet input", username=user,
+                      data={"input": line, "response": _logged(out), "persona": False})
+            conn.capture("telnet_input", line)
+            _note_ack(conn, user, events)
+            await conn.write(_wire(out))
+            if close:
+                return
+    finally:
+        _note_ack(conn, user, hooks.ack_close(conn.task_name))
 
 
 async def start(ctx: ListenerContext, settings: ServiceSettings) -> list:
+    from agents import hooks
+
     async def handle(conn: Conn) -> None:
         reader = TelnetReader(conn)
         host, os_name, _ = _identity(ctx)
@@ -290,6 +354,13 @@ async def start(ctx: ListenerContext, settings: ServiceSettings) -> list:
         user = await _login(conn, reader, host)
         if user is None:
             return
+        if hooks.ack_probe() is not None:
+            # The acknowledge probe measures the first command line (agents.keytiming): a
+            # client that never negotiated Telnet options counts as no terminal, and one
+            # whole line may come from a client in line mode, typed or not.
+            reader.attach(hooks.ack_timing(conn.task_name, conn.src_ip,
+                                           terminal=reader.iac_seen, scenario=ctx.scenario,
+                                           line_mode=True))
         if ctx.persona_history is not None:
             await _persona_session(conn, reader, user)
         else:

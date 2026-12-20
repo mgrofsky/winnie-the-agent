@@ -125,6 +125,8 @@ def build_context(config: ConfigParser, base: Path, scenario_name: Optional[str]
                       hooks.model_fingerprint(config, str(base)))
     # Known sources: no model call on any trap, telnet's persona included.
     ctx.known = hooks.known_from_config(config, base)
+    # [ack_probe]: the acknowledge note on the Telnet shell (agents.ackprobe), off by default.
+    hooks.set_ack(hooks.ack_settings(config), seed)
     ctx.overlay_path = overlay  # type: ignore[attr-defined]
     ctx.ftp_pasv_ports = parse_port_range(section.get("ftp_pasv_ports", ""))
     ctx.ftp_pasv_address = (section.get("ftp_pasv_address", "") or "").strip() or None

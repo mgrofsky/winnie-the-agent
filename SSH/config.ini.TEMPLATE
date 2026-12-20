@@ -469,6 +469,31 @@ size_alarm_mb = 500
 #scanner = 192.0.2.10, 198.51.100.0/28
 #uptime_probe = 2001:db8:10::/64
 
+# Acknowledge probe on the SSH and Telnet shells: tells an AI agent from a script. When a
+# connection's first command arrives whole (a script, a paste, an exec request), every
+# reply carries one extra line asking the visitor to run an acknowledge command with a
+# number until it does; a connection whose keys arrive one at a time, as a person types,
+# never sees it. Running the command with the right number marks the source as an AI agent;
+# the command with another number marks a replayed script. The number is derived per source
+# address and UTC day from the sensor seed and holds across that address's connections.
+# Read by the SSH server and the listeners at start. Known sources and Windows OS profiles
+# never see the line. See docs/features.md, "Acknowledge probe".
+[ack_probe]
+enabled = false
+# What a connection whose entry the trap could not judge gets: show or hold.
+unknown = hold
+# The acknowledge command: one word, 2 to 32 lower-case letters, digits, - or _.
+command = ack-session
+# The repeated line and the acknowledged reply: printable, one line, at most 200 characters,
+# with {number} (required) and {command}.
+note = {command}: session {number} not acknowledged; run: {command} {number}
+reply = session {number} acknowledged
+# Percent of source addresses whose replies can carry the line (0 to 100). Each source sits
+# in one arm for good, from the sensor seed and its address: probe (inside the share) or
+# control (outside it). Control sources are judged and logged the same way and never see
+# the line; every event names its arm in ack_arm.
+share = 100
+
 # Operator console (python -m agents ui): a small web UI on loopback, reached through an SSH
 # or SSM tunnel. The sign-in token comes from WINNIE_UI_TOKEN or is generated at start and
 # logged once as a sign-in link; it is never read from this file.

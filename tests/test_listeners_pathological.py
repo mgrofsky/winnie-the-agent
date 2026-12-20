@@ -222,6 +222,38 @@ async def test_telnet_canned_shell_survives_pathological_lines(tmp_path):
     assert sum(e["event"] == "command" for e in ctx.writer.events) >= len(SHELL_LINES)
 
 
+# The acknowledge probe measures the first command line and reads each line for its
+# command (``agents.keytiming``, ``agents.ackprobe``): negotiation, backspaces, NULs, many
+# empty lines, and lines that name the command with long digit runs.
+ACK_LINES = [b"\xff\xfb\x01" * 20_000 + b"id\r\n", b"\x7f" * 60_000 + b"\r\n",
+             b"\r\n" * 30_000, b"\r\x00" * 30_000, b"a\x08" * 30_000 + b"\r\n",
+             _line(b"ack-session ", b"9" * 3900), _line(b"echo 'ack-session ", b"1 " * 1900),
+             _line(b"/" * 3000 + b"ack-session ", b"1234"),
+             _line(b"ack-session 1234", b";ack-session 1234" * 200),
+             b"\r" * 200_000, b"\n" * 200_000]
+
+
+async def test_telnet_with_the_ack_probe_survives_pathological_lines(tmp_path):
+    from agents import ackprobe, hooks
+
+    hooks.set_ack(ackprobe.Settings(enabled=True, unknown="show"), "fuzz-seed")
+    ctx, servers, port = await _start("telnet", tmp_path)
+    try:
+        result = await hammer(port, ACK_LINES + SHELL_LINES[:4],
+                              preamble=[b"root\r\n", b"root\r\n"])
+    finally:
+        for s in servers:
+            s.close()
+        hooks.set_ack(None)
+    assert result.worst_payload_seconds < PAYLOAD_BOUND, result
+    assert result.worst_probe_seconds < PROBE_BOUND, result
+    assert not any(e["event"] == "error" for e in ctx.writer.events)
+    judged = [e for e in ctx.writer.events if e["event"] == "notice"
+              and e["data"].get("ack_step") == "judgment"]
+    assert judged and all(e["data"]["ack_keys"] <= 100_000 for e in judged
+                          if "ack_keys" in e["data"])
+
+
 SQL_STATEMENTS = [
     "SELECT * FROM users WHERE email LIKE '" + "%" * 50 + "!'",
     "SHOW VARIABLES LIKE '" + "%" * 50 + "!'",

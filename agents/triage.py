@@ -405,6 +405,20 @@ def feed_match_info(m: object) -> Optional[FeedMatchInfo]:
 # how many events matched. Never the rule's text, pattern or the matched value. A playbook
 # may ask for a rule match (``agents.playbooks`` rule conditions); nothing else acts on one.
 
+class AckProbeInfo(Strict):
+    """What the acknowledge probe saw (``agents.ackprobe``): how many connections it judged
+    ``typed``, ``sent`` or ``unknown``, how many replies carried its note, the strongest
+    reaction (``strict``, ``loose`` or ``stale``), what that means (``ai_agent`` or
+    ``replayed_script``) and the source's arm (``probe`` or ``control``, ``[ack_probe]
+    share``). Shown and named in "what this is" only; nothing acts on it."""
+    judgments: dict[Literal["typed", "sent", "unknown"], Annotated[int, Field(ge=0)]] = \
+        Field(default_factory=dict)
+    notes: int = Field(default=0, ge=0)
+    reaction: Optional[Literal["strict", "loose", "stale"]] = None
+    meaning: Optional[Literal["ai_agent", "replayed_script"]] = None
+    arm: Optional[Literal["probe", "control"]] = None
+
+
 RULE_MATCHES_MAX = 50
 FILE_RULE_MATCHES_MAX = 20
 RULE_TITLE_MAX = sigmamatch.TITLE_MAX
@@ -764,6 +778,10 @@ class TriageRecord(Strict):
     # or exports.
     rule_matches: list[RuleMatchInfo] = Field(default_factory=list,
                                               max_length=RULE_MATCHES_MAX)
+    # What the acknowledge probe saw on the SSH or Telnet shell (``AckProbeInfo``); absent
+    # with the probe off or before it existed. Shown only; never feeds judgement, blocklists,
+    # playbooks or exports.
+    ack_probe: Optional[AckProbeInfo] = None
 
     @property
     def structured(self) -> bool:
@@ -1450,6 +1468,7 @@ def _campaign_record(c: Campaign, intent, stage, skill, judgement, techniques, n
                          SITE_MAX),
         request_sequence=_request_sequence(c.requests),
         files=_file_entries(c.files),
+        ack_probe=c.ack.info(),
         **(parts or {}),
     )
 
@@ -1755,6 +1774,7 @@ def triage_session(s: Session, llm: Optional[JsonLLM],
         high_signal=signals,
         honeytokens=tokens, credentials=_session_cred_stats(s),
         command_sample=[c[:300] for c in commands[:50]], upstream_judgement=s.judgement,
+        ack_probe=s.ack.info(),
         **parts,
     )
 
@@ -1890,6 +1910,8 @@ def write_record(record: TriageRecord, reports_dir: Path) -> Path:
         exclude["src_shodan"] = True
     if not record.sites:
         exclude["sites"] = True
+    if record.ack_probe is None:
+        exclude["ack_probe"] = True
     # A behaviour match holds ``interval`` and ``names`` only when its rule kind sets them,
     # so a match of any other kind is written as it was before those keys existed.
     unset_keys = {i: keys for i, b in enumerate(record.behaviours)

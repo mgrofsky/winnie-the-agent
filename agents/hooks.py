@@ -16,7 +16,7 @@ import re
 from configparser import ConfigParser
 from dataclasses import dataclass
 from types import SimpleNamespace
-from typing import Any, MutableMapping, Optional
+from typing import Any, Callable, MutableMapping, Optional
 
 from langchain_core.messages import AIMessage, HumanMessage
 
@@ -28,7 +28,7 @@ from agents.budget import (
     Budget,
     BudgetConfig,
 )
-from agents import knownsources, learned, onereply, runtime, shell, winshell
+from agents import ackprobe, keytiming, knownsources, learned, onereply, runtime, shell, winshell
 from agents.budget import ip_key
 from agents.learned import LearnedStore
 from agents.replycache import ReplyCache, conversation_key, session_root, volatile
@@ -76,6 +76,9 @@ _known = knownsources.NONE   # [known_sources]: answered without a model, never 
 _learn_model = ""       # digest of the [llm] provider, model and system prompt
 # Learned-reply state per session.
 _learn_sessions: dict[str, "_LearnState"] = {}   # ``_LearnState``, ``_learn_turn``
+# [ack_probe] (``agents.ackprobe``): None while off. The first-line measure per session.
+_ack: Optional[ackprobe.Probe] = None
+_ack_timings: dict[str, keytiming.KeyTiming] = {}
 
 # Providers whose client needs an API key from the environment; without it every call
 # would fail after network round trips, so the persona runs offline instead.
@@ -111,6 +114,7 @@ def init_runtime(config: ConfigParser, config_path: Optional[str], base_dir: str
     set_learned(learned_store(config, _budget.config.state_file),
                 model_fingerprint(config, base_dir))
     known_from_config(config, base_dir)
+    set_ack(ack_settings(config), _seed)
     _config_path = os.path.abspath(config_path) if config_path else None
     _cli_accounts = dict(cli_accounts or {})
     _overlay_path = str(runtime.overlay_path(config, base_dir))
@@ -549,6 +553,7 @@ def reset() -> None:
     _session_built.clear()
     _session_cuts.clear()
     _cuts_total = 0
+    set_ack(None)
     _offline_reason = None
     _local_replies = True
     set_local_delay(0)
@@ -677,7 +682,14 @@ def session_open(session_id: str, src_ip: str, logger=None, log_extra=None) -> O
 
 
 def session_close(session_id: str, history_store: Optional[MutableMapping] = None) -> None:
-    """Release the concurrency slot and free the session's chat history."""
+    """Release the concurrency slot and free the session's chat history. An ack probe
+    session still open is closed here, its events written to the logger it was opened with
+    (``ack_close``)."""
+    if _ack is not None:
+        session = _ack.get(session_id)
+        context = session.context if session is not None else {}
+        for message, fields in ack_close(session_id):
+            _log(context.get("logger"), message, context.get("log_extra"), **fields)
     if _budget is not None:
         _budget.session_close(session_id)
     _session_fragments.pop(session_id, None)
@@ -690,6 +702,177 @@ def session_close(session_id: str, history_store: Optional[MutableMapping] = Non
     _shell_stale.discard(session_id)
     if history_store is not None:
         history_store.pop(session_id, None)
+
+
+# ---- acknowledge probe ([ack_probe], agents.ackprobe) -------------------------------------
+
+def ack_settings(config: ConfigParser) -> ackprobe.Settings:
+    """``[ack_probe]`` read and checked (``ackprobe.Settings``). Raises
+    ``ackprobe.ConfigError`` on a value it refuses."""
+    return ackprobe.Settings.from_config(config)
+
+
+def set_ack(settings: Optional[ackprobe.Settings], seed: Optional[str] = None,
+            clock=None) -> None:
+    """Turn the acknowledge probe on with ``settings`` (None or ``enabled`` false: off). The
+    number needs the sensor seed: without one the probe stays off."""
+    global _ack
+    _ack_timings.clear()
+    _ack = None
+    if settings is None or not settings.enabled:
+        return
+    seed = seed or _seed
+    if not seed:
+        log.error("ack probe: no sensor seed, so it stays off")
+        return
+    _ack = ackprobe.Probe(settings, seed, *(() if clock is None else (clock,)))
+
+
+def ack_probe() -> Optional[ackprobe.Probe]:
+    """The process's acknowledge probe, or None while it is off."""
+    return _ack
+
+
+def _ack_applies(src_ip: Optional[str], scenario=None) -> bool:
+    """The probe is on, the source is not a known one, and the host is not a Windows
+    profile (a Unix-style line there would not fit the decoy)."""
+    if _ack is None or not src_ip or known_source(src_ip) is not None:
+        return False
+    return not winshell.is_windows(shell_host(scenario))
+
+
+def ack_timing(session_id: str, src_ip: Optional[str], terminal: bool = True,
+               scenario=None, line_mode: bool = False) -> Optional[keytiming.KeyTiming]:
+    """A first-line measure for the session, kept for its judgment; None when the probe does
+    not apply to it. ``line_mode``: the client may send each line whole however it was
+    entered (Telnet)."""
+    if not _ack_applies(src_ip, scenario):
+        return None
+    timing = keytiming.KeyTiming(terminal=terminal, line_mode=line_mode)
+    _track(_ack_timings, session_id, timing)
+    return timing
+
+
+def watch_keys(process, session_id: str) -> None:
+    """SSH: measure how the first command line arrives, while the probe is on. The line
+    editor's input handler is wrapped on this session only: each piece of channel input is
+    counted (``keytiming``) and then handed on unchanged, so echo and line editing work as
+    before. A session without a terminal is measured as such; a terminal without the line
+    editor gives no measure (``unknown``). Never raises."""
+    if _ack is None:
+        return
+    try:
+        if getattr(process, "command", None):
+            return                        # exec: judged without a terminal on its command
+        peer = process.get_extra_info("peername")
+        src_ip = str(peer[0]) if peer else None
+        channel = getattr(process, "channel", None)
+        editor = getattr(channel, "_editor", None)
+        if editor is None:
+            terminal = process.get_terminal_type() if hasattr(process, "get_terminal_type") \
+                else None
+            if not terminal:
+                ack_timing(session_id, src_ip, terminal=False)
+            return
+        timing = ack_timing(session_id, src_ip)
+        if timing is None:
+            return
+        handle = editor.process_input
+
+        def process_input(data, datatype, _handle=handle, _timing=timing):
+            if datatype is None and not _timing.done:
+                try:
+                    _timing.feed_text(data)
+                except Exception:  # noqa: BLE001 - measuring never touches the input
+                    _timing.done = True
+            return _handle(data, datatype)
+
+        editor.process_input = process_input
+    except Exception as exc:  # noqa: BLE001 - the session goes on unmeasured
+        log.warning("ack probe: input not measured (%s)", type(exc).__name__)
+
+
+def _ack_session(session_id: str, src_ip: str, scenario=None, logger=None,
+                 log_extra: Optional[dict] = None) -> Optional[ackprobe.SessionAck]:
+    if not _ack_applies(src_ip, scenario):
+        return None
+    return _ack.open(session_id, src_ip,  # type: ignore[union-attr]
+                     {"logger": logger, "log_extra": dict(log_extra or {})})
+
+
+def ack_line(session_id: str, src_ip: str, text: str, *, interactive: bool,
+             scenario=None, logger=None, log_extra: Optional[dict] = None
+             ) -> tuple[Optional[str], list]:
+    """Before a command is answered: the connection's entry judgment on its first non-empty
+    command (a session without a terminal, ``interactive`` false, is ``sent``), then the
+    reaction, if any. Returns (the local reply for a line that runs or answers the
+    acknowledge command, else None; the events to log). Nothing while the probe does not
+    apply. The caller counts the command (the Telnet canned shell: ``conn.command()``)."""
+    local, events, _refused = _ack_line(session_id, src_ip, text, interactive=interactive,
+                                        scenario=scenario, logger=logger, log_extra=log_extra)
+    return local, events
+
+
+def _ack_line(session_id: str, src_ip: str, text: str, *, interactive: bool, scenario=None,
+              logger=None, log_extra: Optional[dict] = None,
+              admit: Optional[Callable[[], Optional[str]]] = None
+              ) -> tuple[Optional[str], list, Optional[str]]:
+    """``ack_line`` with ``admit``: called before a line the probe answers itself is read
+    for its reaction; a reason it returns refuses the line, which then changes no probe
+    state and logs no reaction. Returns (local reply, events, refusal reason)."""
+    ack = _ack_session(session_id, src_ip, scenario, logger, log_extra)
+    if ack is None:
+        return None, [], None
+    events: list = []
+    if ack.judgment is None and text.strip():
+        timing = _ack_timings.get(session_id) if interactive else keytiming.no_terminal()
+        judgment = timing.judgment() if timing is not None else "unknown"
+        events += _ack.judge(ack, judgment,  # type: ignore[union-attr]
+                             timing.stats() if timing is not None else {})
+        _ack_timings.pop(session_id, None)
+    if not text.strip():
+        return None, events, None
+    if admit is not None and _ack.answers(ack, text):  # type: ignore[union-attr]
+        refused = admit()
+        if refused is not None:
+            return None, events, refused
+    _reaction, local, more = _ack.react(ack, text)  # type: ignore[union-attr]
+    return local, events + more, None
+
+
+def ack_mark(session_id: str, content: str, *, prompt_follows: bool) -> tuple[str, list]:
+    """After a command's reply: the reply with the note on a line of its own while the
+    session's source is shown it (before the closing prompt when ``prompt_follows``), and
+    the events to log."""
+    ack = _ack.get(session_id) if _ack is not None else None
+    if ack is None:
+        return content, []
+    events = _ack.noted(ack)  # type: ignore[union-attr]
+    if not events:
+        return content, []
+    note = _ack.note_text(ack)  # type: ignore[union-attr]
+    return ackprobe.place_note(content, note, prompt_follows), events
+
+
+def ack_close(session_id: str) -> list:
+    """Forget the session's probe state; the "no reaction" event when its replies carried
+    the note and nothing came back, and the close event of a judged session."""
+    _ack_timings.pop(session_id, None)
+    if _ack is None:
+        return []
+    return _ack.close(session_id)[1]
+
+
+def _ack_emit(events: list, result, logger, log_extra: Optional[dict]) -> None:
+    """Log the events with the caller's logger, or hand them to a caller without one (the
+    Telnet trap) on the result as ``ack_events``."""
+    if not events:
+        return
+    if logger is not None:
+        for message, fields in events:
+            _log(logger, message, log_extra, **fields)
+    else:
+        result.ack_events = list(getattr(result, "ack_events", []) or []) + list(events)
 
 
 def persona_fragment(session_id: str, src_ip: Optional[str] = None) -> str:
@@ -1252,6 +1435,26 @@ def _cut_reply(history, response, *, session_id: str, text: str, interactive: bo
     return {"kept": cut.kept, **fields}
 
 
+def _count_unmodelled(session_id: str, src_ip: str, cached: bool = False,
+                      learned: bool = False) -> Optional[str]:
+    """Count a command answered without a model call against the session's and source's
+    command budget (``Budget.count_command``); the reason it is refused, or None."""
+    budget = _budget_or_none()
+    if budget is None:
+        return "budget_not_initialised"
+    return budget.count_command(session_id, src_ip, cached=cached, learned=learned)
+
+
+def _budget_refused(reason: str, interactive: bool, host, logger,
+                    log_extra: Optional[dict]) -> SimpleNamespace:
+    """The canned reply to a command the budget refused; the caller closes the session."""
+    _log(logger, "Budget exceeded", log_extra, reason=reason)
+    canned = CANNED_INTERACTIVE if interactive else CANNED_NON_INTERACTIVE
+    if winshell.is_windows(host):
+        canned = WINDOWS_CANNED + ("\r\n" if interactive else "\n")
+    return SimpleNamespace(content=canned, budget_exceeded=True, reply_step="budget")
+
+
 async def persona_invoke(history, *, session_id: str, src_ip: str, username: Optional[str],
                          text: str, interactive: bool, llm_config: dict, logger=None,
                          log_extra: Optional[dict] = None, counts_as_command: bool = True,
@@ -1259,8 +1462,58 @@ async def persona_invoke(history, *, session_id: str, src_ip: str, username: Opt
     """The one path every persona model call takes (SSH and telnet); see
     ``_persona_invoke``. The result carries ``reply_step``: the step that answered
     (``local``, ``cached``, ``learned``, ``capped``, ``model``, ``fallback`` after a model
-    error, ``budget``, ``offline``, ``known`` for a known source), or ``opener`` for the
-    session opener."""
+    error, ``budget``, ``offline``, ``known`` for a known source, ``ack`` for the acknowledge
+    command), or ``opener`` for the session opener.
+
+    With the acknowledge probe on (``agents.ackprobe``), each command first goes through
+    ``ack_line``: a line that runs or answers the acknowledge command is answered here and
+    reaches neither the model nor its history, the cache or the learned store; other replies
+    carry the note while it shows (``ack_mark``), after the history has kept them without
+    it. A line the probe answers counts against the command budget like any command
+    answered without the model, and past the cap gets the budget reply. Its events go to
+    ``logger``, or, without one, on the result as ``ack_events``."""
+    ack_events: list = []
+    if counts_as_command and _ack is not None:
+        local, ack_events, refused = _ack_line(
+            session_id, src_ip, text, interactive=interactive, scenario=scenario,
+            logger=logger, log_extra=log_extra,
+            admit=lambda: _count_unmodelled(session_id, src_ip))
+        if refused is not None:
+            result = _budget_refused(refused, interactive, shell_host(scenario), logger,
+                                     log_extra)
+            _ack_emit(ack_events, result, logger, log_extra)
+            return result
+        if local is not None:
+            host = shell_host(scenario)
+            await _tarpit(src_ip)
+            if interactive:
+                state = _session_prompts.get(session_id)
+                prompt = state[0] if state else _prompt_at(username, host,
+                                                           _shell_sessions.get(session_id))
+                content = local + "\r\n" + prompt
+            else:
+                content = local + "\n"
+            result = SimpleNamespace(content=content, reply_step="ack")
+            _ack_emit(ack_events, result, logger, log_extra)
+            return result
+    result = await _persona_reply(history, session_id=session_id, src_ip=src_ip,
+                                  username=username, text=text, interactive=interactive,
+                                  llm_config=llm_config, logger=logger, log_extra=log_extra,
+                                  counts_as_command=counts_as_command, scenario=scenario)
+    if counts_as_command and _ack is not None and not getattr(result, "budget_exceeded", False) \
+            and result.content != "YYY-END-OF-SESSION-YYY":
+        result.content, more = ack_mark(session_id, str(result.content),
+                                        prompt_follows=interactive)
+        ack_events += more
+    _ack_emit(ack_events, result, logger, log_extra)
+    return result
+
+
+async def _persona_reply(history, *, session_id: str, src_ip: str, username: Optional[str],
+                         text: str, interactive: bool, llm_config: dict, logger=None,
+                         log_extra: Optional[dict] = None, counts_as_command: bool = True,
+                         scenario=None):
+    """``persona_invoke`` without the acknowledge probe."""
     learn = _learn_turn(session_id, src_ip, username, interactive, shell_host(scenario), text,
                         counts_as_command) \
         if _budget is not None and not _offline_reason and not known_source(src_ip) else None
@@ -1381,18 +1634,14 @@ async def _persona_invoke(history, *, session_id: str, src_ip: str, username: Op
         reason, reservation = "budget_not_initialised", None
     elif _offline_reason or known or local is not None or cached is not None \
             or found is not None or capped:
-        reason = budget.count_command(session_id, src_ip, cached=cached is not None,
-                                      learned=found is not None) \
+        reason = _count_unmodelled(session_id, src_ip, cached=cached is not None,
+                                   learned=found is not None) \
             if counts_as_command else None
         reservation = None
     else:
         reason, reservation = budget.reserve(session_id, src_ip, text, counts_as_command)
     if reason is not None:
-        _log(logger, "Budget exceeded", log_extra, reason=reason)
-        canned = CANNED_INTERACTIVE if interactive else CANNED_NON_INTERACTIVE
-        if winshell.is_windows(host):
-            canned = WINDOWS_CANNED + ("\r\n" if interactive else "\n")
-        return SimpleNamespace(content=canned, budget_exceeded=True, reply_step="budget")
+        return _budget_refused(reason, interactive, host, logger, log_extra)
     if _offline_reason or known:
         await _tarpit(src_ip)
         return SimpleNamespace(content=fallback_reply(text, interactive, username, host, src_ip,
