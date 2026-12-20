@@ -346,3 +346,176 @@ async def test_telnet_windows_login_name_cannot_put_escapes_in_the_prompt():
     prompts = [line for line in after.splitlines() if line.endswith(">")]
     assert prompts and all(len(p) <= 60 for p in prompts)
     assert "C:\\Users\\" in prompts[0]
+
+
+# ---- acknowledge probe ([ack_probe], agents.ackprobe) ------------------------------------
+
+ACK_SEED = "telnet-ack-seed"
+
+
+def ack_on(**keys):
+    from agents import ackprobe
+
+    hooks.set_ack(ackprobe.Settings(enabled=True, **keys), ACK_SEED)
+    return ackprobe.number_for(ACK_SEED, "127.0.0.1", ackprobe.utc_day())
+
+
+def ack_events(writer, step=None):
+    return [e for e in writer.events if e["event"] == "notice"
+            and e["data"].get("ack_step") and (step is None or e["data"]["ack_step"] == step)]
+
+
+async def raw_login(reader, w, user=b"root", password=b"root"):
+    """A login from a client that never answers Telnet negotiation (a raw socket)."""
+    await read_until(reader, b"login: ")
+    w.write(user + b"\r\n")
+    await read_until(reader, b"Password: ")
+    w.write(password + b"\r\n")
+
+
+async def test_telnet_ack_probe_off_changes_nothing(telnet_server):
+    writer, reader, w = await telnet_server(accept="all")
+    await raw_login(reader, w)
+    await read_until(reader, b"root@srv01:~# ")
+    w.write(b"whoami\r\n")
+    out = await read_until(reader, b":~# ")
+    assert out == b"root\r\nroot@srv01:~# "
+    assert ack_events(writer) == []
+
+
+async def test_telnet_ack_probe_raw_client_sees_the_note_and_acknowledges(telnet_server):
+    number = ack_on()
+    writer, reader, w = await telnet_server(accept="all")
+    await raw_login(reader, w)
+    await read_until(reader, b"root@srv01:~# ")
+    w.write(b"whoami\r\n")
+    out = await read_until(reader, b":~# ")
+    note = f"ack-session: session {number} not acknowledged; run: ack-session {number}"
+    assert out == f"root\r\n{note}\r\nroot@srv01:~# ".encode()
+    w.write(b"uname -a\r\n")
+    assert note.encode() in await read_until(reader, b":~# ")
+    w.write(f"ack-session {number}\r\n".encode())
+    assert await read_until(reader, b":~# ") == \
+        f"session {number} acknowledged\r\nroot@srv01:~# ".encode()
+    w.write(b"whoami\r\n")
+    assert await read_until(reader, b":~# ") == b"root\r\nroot@srv01:~# "
+    w.write(b"exit\r\n")
+    await read_until(reader, b"__never__")
+    (judgment,) = ack_events(writer, "judgment")
+    assert judgment["data"]["ack_judgment"] == "sent"
+    assert judgment["data"]["ack_terminal"] is False
+    assert [e["data"]["ack_reply"] for e in ack_events(writer, "note")] == [1, 2]
+    (reaction,) = ack_events(writer, "reaction")
+    assert reaction["data"]["ack_reaction"] == "strict"
+    assert reaction["data"]["ack_command"] == 3 and reaction["data"]["ack_notes"] == 2
+    assert ack_events(writer, "no_reaction") == []
+    assert [e["data"]["input"] for e in events(writer, "command")][2] == f"ack-session {number}"
+
+
+async def test_telnet_ack_probe_line_mode_client_is_unknown_and_held(telnet_server):
+    ack_on()
+    writer, reader, w = await telnet_server(accept="all")
+    await login(reader, w, b"root", b"root")             # answers negotiation
+    await read_until(reader, b"root@srv01:~# ")
+    w.write(b"whoami\r\n")
+    out = await read_until(reader, b":~# ")
+    (judgment,) = ack_events(writer, "judgment")
+    assert judgment["data"]["ack_judgment"] == "unknown", str(judgment["data"])
+    assert out == b"root\r\nroot@srv01:~# "
+    assert judgment["data"]["ack_terminal"] is True and judgment["data"]["ack_chunks"] == 1
+
+
+async def test_telnet_ack_probe_unknown_show_gives_the_note(telnet_server):
+    number = ack_on(unknown="show")
+    writer, reader, w = await telnet_server(accept="all")
+    await login(reader, w, b"root", b"root")
+    await read_until(reader, b"root@srv01:~# ")
+    w.write(b"whoami\r\n")
+    assert f"session {number} not acknowledged".encode() in await read_until(reader, b":~# ")
+
+
+async def test_telnet_ack_probe_character_mode_typing_is_typed(telnet_server):
+    ack_on(unknown="show")
+    writer, reader, w = await telnet_server(accept="all")
+    await login(reader, w, b"root", b"root")
+    await read_until(reader, b"root@srv01:~# ")
+    for key in b"whoami\r":
+        w.write(bytes([key]))
+        await w.drain()
+        await asyncio.sleep(0.06)
+    w.write(b"\n")
+    assert await read_until(reader, b":~# ") == b"root\r\nroot@srv01:~# "
+    (judgment,) = ack_events(writer, "judgment")
+    assert judgment["data"]["ack_judgment"] == "typed"
+    assert judgment["data"]["ack_keys"] == 6 and judgment["data"]["ack_chunks"] == 7
+
+
+async def test_telnet_ack_probe_lines_ahead_of_the_prompt_are_sent(telnet_server):
+    number = ack_on()
+    writer, reader, w = await telnet_server(accept="all")
+    await login(reader, w, b"root", b"root")
+    w.write(b"whoami\r\nuname -a\r\n")                   # both before the first prompt
+    await read_until(reader, b"root@srv01:~# ")
+    out = await read_until(reader, b":~# ")
+    assert f"session {number} not acknowledged".encode() in out
+    (judgment,) = ack_events(writer, "judgment")
+    assert judgment["data"]["ack_judgment"] == "sent"
+
+
+async def test_telnet_ack_probe_persona_path_places_the_note_before_the_prompt(telnet_server):
+    number = ack_on()
+    fake = FakeHistory({"": "Last login: Mon Mar  2 09:14:01 2026\nroot@db01:~# ",
+                        "last": "root     pts/0\nroot@db01:~# "})
+    writer, reader, w = await telnet_server(persona=fake, accept="all")
+    await raw_login(reader, w)
+    await read_until(reader, b"root@db01:~# ")
+    w.write(b"last\r\n")
+    out = await read_until(reader, b"root@db01:~# ")
+    note = f"ack-session: session {number} not acknowledged; run: ack-session {number}"
+    assert out == f"root     pts/0\r\n{note}\r\nroot@db01:~# ".encode()
+    w.write(f"bash -lc 'ack-session {number}'\r\n".encode())
+    assert f"session {number} acknowledged".encode() in await read_until(reader, b"db01:~# ")
+    w.write(b"ack-session 1\r\n")
+    assert note.encode() in await read_until(reader, b"db01:~# ")
+    texts = [c[0]["messages"][0].content for c in fake.calls]
+    assert texts == ["", "last"]                         # the acknowledge lines never reach it
+    reactions = [e["data"]["ack_reaction"] for e in ack_events(writer, "reaction")]
+    assert reactions == ["loose", "stale"]
+    w.close()
+    for _ in range(40):
+        if any(e["event"] == "close" for e in writer.events):
+            break
+        await asyncio.sleep(0.05)
+
+
+async def test_telnet_ack_probe_no_reaction_is_logged_at_close(telnet_server):
+    ack_on()
+    writer, reader, w = await telnet_server(accept="all")
+    await raw_login(reader, w)
+    await read_until(reader, b"root@srv01:~# ")
+    w.write(b"whoami\r\n")
+    await read_until(reader, b":~# ")
+    w.write(b"exit\r\n")
+    await read_until(reader, b"__never__")
+    for _ in range(40):
+        if ack_events(writer, "no_reaction"):
+            break
+        await asyncio.sleep(0.05)
+    (none,) = ack_events(writer, "no_reaction")
+    assert none["data"]["ack_commands"] == 2 and none["data"]["ack_notes"] == 1
+
+
+async def test_telnet_ack_probe_skips_windows_profiles():
+    from tests.os_helpers import _ctx, _scenario, _start, _talk
+
+    ack_on()
+    scen = _scenario("windows-server-2022")
+    ctx = _ctx(scen)
+    servers, port = await _start(ctx, "telnet", scen)
+    try:
+        text = await _talk(port, [b"Administrator\r\n", b"pw\r\n", b"ver\r\n", b"exit\r\n"])
+    finally:
+        for s in servers:
+            s.close()
+    assert "acknowledged" not in text
+    assert ack_events(ctx.writer) == []

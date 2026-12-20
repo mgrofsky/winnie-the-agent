@@ -77,8 +77,8 @@ def test_labels_are_short_and_classes_are_fixed():
     assert len(identity([long], [])["label"]) <= 60
     nolabel = b(kind="marker_reuse", label=":tail")
     assert identity([nolabel], [])["label"] == ":tail"
-    assert CLASSES == ("chain", "probe", "behaviour", "framework", "tool", "research",
-                       "unidentified")
+    assert CLASSES == ("chain", "agent", "replay", "probe", "behaviour", "framework", "tool",
+                       "research", "unidentified")
 
 
 def test_of_record_reads_a_record():

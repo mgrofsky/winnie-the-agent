@@ -256,6 +256,7 @@ async def handle_client(process: asyncssh.SSHServerProcess, server: MySSHServer)
     channel = getattr(process, "channel", None)
     if channel is not None and channel.get_encoding()[0]:
         channel.set_encoding(channel.get_encoding()[0], "surrogateescape")
+    agent_hooks.watch_keys(process, task_uuid)  # agent layer: first-line arrival ([ack_probe])
 
     # Agent layer: concurrency caps, and one budgeted path for every persona call.
     src_ip = str(log_extra.get("src_ip", "-"))

@@ -16,6 +16,11 @@ project adds traps, scenarios, triage, source intelligence, response, and detect
   models, answers prompts through the budgeted model or canned replies, and records model
   pulls, creates and copies aimed at host files or internal addresses without performing
   them. See [operations.md](operations.md#model-server-trap).
+- **Acknowledge probe** (off by default): tells an AI agent from a script on the SSH and
+  Telnet shells. A connection whose first command arrives whole sees one extra line on each
+  reply asking it to run an acknowledge command with a number; following it marks the
+  source as an AI agent, and an old number marks a replayed script. See
+  [configuration.md](configuration.md#acknowledge-probe).
 - **MCP server trap**: an unprotected Model Context Protocol server whose decoy tools
   (shell, files, database, secrets, HTTP, email) perform nothing, hand out planted
   honeytokens to secret-shaped calls, and record every tool call with the client's name.
@@ -58,8 +63,9 @@ project adds traps, scenarios, triage, source intelligence, response, and detect
   see [Published sources](../detections/README.md#published-sources). Each shipped rule
   has a switch on the console's Rules screen ([Rule choices](operations.md#rule-choices)).
 - **Source label**: every record gets one plain label built from its matches (a
-  multi-stage chain, a probe shape, another behaviour, a framework, a tool, a research
-  scanner, or unidentified), and the console's Records and map filter by it.
+  multi-stage chain, an AI agent or a replayed script from the acknowledge probe, a probe
+  shape, another behaviour, a framework, a tool, a research scanner, or unidentified), and
+  the console's Records and map filter by it.
 
 ## Source intelligence
 

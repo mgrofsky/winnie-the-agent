@@ -245,8 +245,8 @@ NOT_SWITCHABLE: tuple[tuple[str, str], ...] = (
     ("[respond]", "response enforcement"),
     ("[ui]", "the console's own security"),
     ("[user_accounts], paths, limits", "accounts, file locations and bounds"),
-    ("[ssh], [listeners], [honeypot], [budget]", "the traps read config.ini themselves and "
-     "never read the override"),
+    ("[ssh], [listeners], [honeypot], [budget], [ack_probe]", "the traps read config.ini "
+     "themselves and never read the override"),
 )
 
 

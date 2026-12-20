@@ -1,6 +1,6 @@
 """CLI: python -m agents {triage,respond,digest,tune,detect,ship,run-all,queue,approve,reject,unblock,
 enforce,playbooks,ui,stix,learned,analyses,behaviours,netclass,wordlists,feeds,bazaar,otx,
-rules}.
+rules,ack-probe}.
 
 Directories:
 - ``--data-dir``: the front-ends' data directory (log, sensor seed). Only read here, except
@@ -48,6 +48,10 @@ that are on, scans the captured files in the quarantine with their YARA rules
 loaded, left out and not applicable, its matches in the last day, the files scanned and the
 cursor lag (``agents.rulematch``, ``[rules]``, off by default). ``run-all`` runs the match before triage when it is enabled,
 and triage puts the stored matches on each record.
+
+``ack-probe`` reads the log and counts the acknowledge probe's events per trap: connections
+judged typed, sent or unknown, replies that carried the note, reactions (strict, loose,
+stale) and sessions that closed with no reaction (``agents.ackprobe``). It reads only.
 
 ``enforce <address>`` moves one tracked blocklist entry to enforced (``[respond]
 track_before_enforce``).
@@ -508,6 +512,20 @@ def _behaviours(cp: ConfigParser, log_path: Optional[str], sample: int = 5,
     return out
 
 
+def _ack_probe(log_path: Optional[str]) -> dict:
+    """``ack-probe``: the acknowledge probe's events in the log counted per trap
+    (``agents.ackprobe.report``), read only. The report, as JSON, is printed under
+    ``text``."""
+    from agents import ackprobe, normevent
+    from agents.sessions import iter_records
+
+    if not log_path or not Path(log_path).is_file():
+        return {"error": f"no log file at {log_path}"}
+    report = ackprobe.report(normevent.normalize(rec)
+                             for _start, _end, rec in iter_records(log_path) if rec)
+    return {"text": json.dumps(report, indent=2), **report}
+
+
 def _wordlists(cp: ConfigParser, action: Optional[str], transport=None,
                resolver=None) -> dict:
     """``wordlists fetch`` downloads each rule data file the behaviour rules pin into the
@@ -827,7 +845,7 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
                                             "enforce", "playbooks", "ui", "stix", "learned",
                                             "analyses", "behaviours", "netclass",
                                             "wordlists", "feeds", "bazaar", "otx", "rules",
-                                            "match", "known", "actors"])
+                                            "match", "known", "actors", "ack-probe"])
     parser.add_argument("target", nargs="?", help="approval id for approve / reject; address "
                                                   "or network for unblock; address for "
                                                   "enforce; fetch or verify for wordlists; "
@@ -1053,6 +1071,9 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
         return results
     if args.command == "wordlists":
         results["wordlists"] = _wordlists(cp, args.target)
+        return results
+    if args.command == "ack-probe":
+        results["ack-probe"] = _ack_probe(log_path)
         return results
     if args.command == "feeds":
         results["feeds"] = _feeds(cp, args, state, detections)
@@ -1834,7 +1855,7 @@ def log_rotation_status(results: dict, *, log_path, state, readers, local=None,
 def main(argv=None) -> int:
     results = run(argv)
     for name in ("learned", "analyses", "behaviours", "wordlists", "feeds", "bazaar", "otx",
-                 "rules", "approvals", "known", "actors"):
+                 "rules", "approvals", "known", "actors", "ack-probe"):
         item = results.get(name)
         if isinstance(item, dict) and "text" in item:
             print(item.pop("text"))

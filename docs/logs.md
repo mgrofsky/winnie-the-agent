@@ -11,6 +11,8 @@ connection; SSH entries carry `message` values such as `SSH connection received`
 `MALICIOUS`, or `UNKNOWN` when no summary was made (for example without a model). Every
 entry carries `sensor_protocol` (`ssh` for the SSH server); listener entries add an `event`
 type (`connection`, `auth_attempt`, `command`, `register`, `invite`, ...).
+The acknowledge probe's entries carry `ack_step` and the numbers behind each step (see
+[configuration.md](configuration.md#acknowledge-probe)).
 
 **The log contains every username and password attackers submit, in plain text.** See
 [architecture.md](architecture.md#logging-contract) for the full format.

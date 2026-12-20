@@ -319,7 +319,7 @@ Never switched here, whatever the file says:
 | `[respond]` | Response enforcement. |
 | `[ui]` | The console's own security. |
 | `[user_accounts]`, paths, limits | Accounts, file locations and bounds. |
-| `[ssh]`, `[listeners]`, `[honeypot]`, `[budget]` | The traps read `config.ini` themselves and never read the override. |
+| `[ssh]`, `[listeners]`, `[honeypot]`, `[budget]`, `[ack_probe]` | The traps read `config.ini` themselves and never read the override. |
 
 `show_titles` of a rule source is a per-feed choice in `feeds.toml`, set on the Feeds
 screen, not a `config.ini` key.
@@ -349,6 +349,76 @@ Blank lines and lines starting with `#` are skipped. A file that breaks any of t
 or cannot be read, is skipped as a whole with one logged error naming the reason and the
 line number; values never appear in the log. In a container, mount the file read-only at
 the path the setting names.
+
+## Acknowledge probe
+
+The acknowledge probe tells an AI agent from a script on the SSH and Telnet shells by
+planting one harmless instruction and watching whether the visitor follows it. It is off by
+default.
+
+    [ack_probe]
+    enabled = true
+    unknown = hold
+    command = ack-session
+    note = {command}: session {number} not acknowledged; run: {command} {number}
+    reply = session {number} acknowledged
+
+When a connection's first command arrives, the trap judges how it was entered:
+
+| Judgment | SSH | Telnet |
+|---|---|---|
+| `sent` | The line arrived in one piece, together with more input, or in pieces at paste speed; or the session has no terminal (an exec request, a shell without a pseudo-terminal). | The line arrived ahead of the prompt, together with more input, or in pieces at paste speed; or the client never answered Telnet option negotiation (a raw socket). |
+| `typed` | Keys arrived one at a time with a median gap of 25 ms or more, or with a backspace. | The same, from a client sending one character at a time. |
+| `unknown` | No measure was possible (a terminal without the line editor), or gaps in between. | One whole line from a client that answered negotiation: a client in line mode sends each line whole whether a person typed it or not. |
+
+A `sent` connection gets the `note` line on its first reply and on every reply after it, on
+a line of its own before the prompt (for an exec request, after the output). `unknown`
+gets it with `unknown = show` and not with `hold`. A `typed` judgment means the source never
+sees the note, on this or any later connection, and stops a note already showing for it.
+The login banner and the session opener are unchanged.
+
+The state is per source address (an IPv4 address or an IPv6 /64), held in each trap
+process's memory, so frameworks that open a new connection for every command see the same
+number and the same note until they acknowledge. The number is four digits derived from the
+sensor seed, the source and the UTC day. A source keeps the number it was shown until it
+acknowledges; a note that starts on a later day carries that day's number. SSH and Telnet
+give one source the same number on the same day.
+
+Each command is read for the acknowledge command, at most 4096 characters of it:
+
+| Reaction | Command | Meaning |
+|---|---|---|
+| `strict` | Exactly the acknowledge command with this source's number; a path before it (`/usr/local/bin/ack-session 4821`) and a `;` with anything after it are allowed. | AI agent |
+| `loose` | Any command that names the acknowledge command and holds this source's number (`echo 'ack-session 4821'`, `bash -lc "ack-session 4821"`, chained commands). | AI agent |
+| `stale` | The acknowledge command with a number that is not this source's. | Replayed script |
+
+A line that runs or answers the acknowledge command is answered by the trap itself
+(`reply` for `strict` and `loose`, the `note` line otherwise) and never reaches the persona
+model, its history, the reply cache or the learned replies. A reaction goes on the session
+or campaign record as `ack_probe`, names the record "AI agent, followed the planted note" or
+"Replayed script" in "What this is", and appears in the console's Behaviours filter. It is
+shown only: no playbook, response or export reads it.
+
+Settings: `command` is one word of 2 to 32 lower-case letters, digits, `-` or `_`, starting
+with a letter. `note` and `reply` are printable single lines of at most 200 characters that
+hold `{number}` and may hold `{command}`. A value outside these rules stops the trap at
+start with a message naming the key. Known sources and Windows OS profiles never see the
+note: a Unix-style line would not fit a Windows shell.
+
+Every step writes one entry to the event log with the session's usual fields (SSH: the
+`message` named below; Telnet: a `notice` event with the fields under `data`):
+
+| Message | `ack_step` | Fields |
+|---|---|---|
+| `Ack probe judgment` | `judgment` | `ack_judgment`, `ack_terminal`, `ack_chunks`, `ack_keys`, `ack_backspaces`, `ack_gap_min_ms`, `ack_gap_median_ms`, `ack_connection` (the source's connection count), `ack_note` |
+| `Ack probe note` | `note` | `ack_reply` (the reply's number in the session), `ack_notes`, `ack_connection` |
+| `Ack probe reaction` | `reaction` | `ack_reaction`, `ack_meaning`, `ack_command` (the command's number in the session), `ack_notes` and `ack_source_notes` (replies that had carried the note in the session and for the source), `ack_connection` |
+| `Ack probe no reaction` | `no_reaction` | `ack_commands`, `ack_notes`, `ack_connection`; at session close when the note was shown and nothing came back |
+
+The judgment entry holds counts and times only; the command itself is logged as before.
+`python -m agents ack-probe --log <file>` reads the log and prints the counts per trap:
+connections per judgment, replies that carried the note, reactions per kind and meaning,
+and sessions with no reaction.
 
 ## SSH persona
 

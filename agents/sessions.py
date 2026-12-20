@@ -32,6 +32,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, Optional
 
+from agents.ackprobe import EVENTS as ACK_EVENTS
+from agents.ackprobe import AckSeen
 from agents.budget import ip_key
 from agents.chain import Ledger
 from agents.interval import AttemptTimes
@@ -320,6 +322,8 @@ class Session:
     # The client's SSH identification string ("SSH client version"), when logged.
     client: Optional[str] = None
     events: int = 0                     # log lines of this connection
+    # What the acknowledge probe's events said (``agents.ackprobe``).
+    ack: AckSeen = field(default_factory=AckSeen)
     first_offset: int = 0
     last_offset: int = 0
 
@@ -379,6 +383,8 @@ class Campaign:
     extra_addresses: int = 0
     # Times of its authentication attempts (``agents.interval``), for ``regular_interval``.
     auth_times: AttemptTimes = field(default_factory=AttemptTimes)
+    # What the acknowledge probe's events said (``agents.ackprobe``).
+    ack: AckSeen = field(default_factory=AckSeen)
 
     def add_address(self, ip: str) -> None:
         if ip in self.addresses or ip in ("-", ""):
@@ -510,6 +516,7 @@ def merge_campaign(into: Campaign, other: Campaign) -> None:
     into.extra_addresses += other.extra_addresses
     into.transports |= other.transports
     into.auth_times.merge(other.auth_times)
+    into.ack.merge(other.ack)
     into.source_verified = into.source_verified and other.source_verified
     if other.first_offset >= 0:
         into.span(other.first_offset, other.last_offset)
@@ -680,6 +687,8 @@ def parse_log(path: os.PathLike | str, window_minutes: int = 60,
                 s.closed = True
             elif message == "Budget exceeded":
                 s.budget_events.append(_cap(rec.get("reason"), 64))
+            elif message in ACK_EVENTS:
+                s.ack.add(rec)
             elif message == "SSH client version" and s.client is None:
                 client = rec.get("client")
                 if isinstance(client, str) and client:
@@ -719,6 +728,8 @@ def parse_log(path: os.PathLike | str, window_minutes: int = 60,
             names = event_signals(data)
             for name in names or [_cap(data.get("signal", event), 64)]:
                 _bump(camp.high_signal, name)
+        if event == "notice" and data.get("ack_step"):
+            camp.ack.add(data)
         username = rec.get("username")
         password = rec.get("password")
         if event == "auth_attempt":

@@ -23,6 +23,13 @@ Fields (each present only when the line carries it):
 - both traps: ``signals``, the trap's signal names joined by commas (``signal`` is the
   strongest)
 - files: ``file_name``, ``file_sha256``, ``file_size``
+- the acknowledge probe on the SSH and Telnet shells (``agents.ackprobe``; event
+  ``notice``): ``ack_step`` (judgment, note, reaction, no_reaction), ``ack_judgment``
+  (typed, sent, unknown), ``ack_reaction`` (strict, loose, stale), ``ack_meaning``
+  (ai_agent, replayed_script), ``ack_terminal``, ``ack_note``; counts ``ack_chunks``,
+  ``ack_keys``, ``ack_backspaces``, ``ack_gap_min_ms``, ``ack_gap_median_ms`` (whole
+  milliseconds), ``ack_connection``, ``ack_reply``, ``ack_command``, ``ack_commands``,
+  ``ack_notes``, ``ack_source_notes``
 - SMTP: ``mail_from``, ``mail_rcpt``, ``mail_subject``, ``mail_sha256``
 - SIP: ``sip_method``, ``sip_uri``, ``sip_from``, ``sip_to``, ``sip_contact``,
   ``sip_dialed``
@@ -48,6 +55,7 @@ import datetime
 import re
 from typing import Optional, Union
 
+from agents import ackprobe
 from agents.sessions import SQL_PROTOCOLS, SSH_PROTOCOL, captured_sha256, valid_port
 
 Value = Union[str, int, bool]
@@ -82,7 +90,17 @@ SSH_EVENTS = {
     "Budget exceeded": "limit",
     "SSH connection closed": "close",
     "SSH connection error": "error",
+    **{message: "notice" for message in ackprobe.EVENTS},
 }
+
+# The acknowledge probe's fields: each word field with the words it may hold.
+ACK_WORDS = {"ack_step": ackprobe.STEPS, "ack_judgment": ackprobe.JUDGMENTS,
+             "ack_reaction": ackprobe.REACTIONS,
+             "ack_meaning": tuple(sorted(set(ackprobe.MEANING.values())))}
+ACK_COUNTS = ("ack_chunks", "ack_keys", "ack_backspaces", "ack_connection", "ack_reply",
+              "ack_command", "ack_commands", "ack_notes", "ack_source_notes")
+ACK_FLAGS = ("ack_terminal", "ack_note")
+ACK_GAPS = ("ack_gap_min_ms", "ack_gap_median_ms")
 
 
 def unescape(text: str) -> str:
@@ -210,6 +228,24 @@ def _name(value, cap: int) -> Optional[str]:
     return text if text is not None and text.isprintable() else None
 
 
+def _ack(out: dict, fields: dict) -> None:
+    """The acknowledge probe's fields of one event, each checked."""
+    for key, words in ACK_WORDS.items():
+        value = fields.get(key)
+        if isinstance(value, str) and value in words:
+            out[key] = value
+    for key in ACK_COUNTS:
+        _put(out, key, _int(fields.get(key)))
+    for key in ACK_FLAGS:
+        if isinstance(fields.get(key), bool):
+            out[key] = fields[key]
+    for key in ACK_GAPS:
+        value = fields.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool) \
+                and 0 <= value < 1e12:
+            out[key] = int(round(value))
+
+
 def _ssh(out: dict, rec: dict) -> None:
     message = rec.get("message")
     event = SSH_EVENTS.get(message) if isinstance(message, str) else None
@@ -223,6 +259,8 @@ def _ssh(out: dict, rec: dict) -> None:
         _put(out, "client", _text(rec.get("client"), 255, escaped=False))
     elif event == "command":
         _put(out, "command", decode_command(rec.get("details")))
+    elif event == "notice":
+        _ack(out, rec)
 
 
 def _listener(out: dict, rec: dict, protocol: str) -> None:
@@ -241,6 +279,8 @@ def _listener(out: dict, rec: dict, protocol: str) -> None:
         return
     _put(out, "site", _text(data.get("site"), MAX_SHORT))
     _put(out, "signal", _text(data.get("signal"), MAX_SHORT))
+    if out.get("event") == "notice" and "ack_step" in data:
+        _ack(out, data)
     if protocol in ("telnet", "redis", "ftp", "smtp"):
         command = _text(data.get("input"), MAX_LONG)
         if command and protocol in ("ftp", "smtp"):
