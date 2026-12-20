@@ -60,6 +60,12 @@ SETTINGS = idb.InternetDbSettings.from_config(cfg(DELIVERED))
 EXCH = dl.ExchangeSettings.from_config(cfg(DELIVERED, EXCHANGE))
 
 
+def _hour_ago() -> str:
+    """An answer time one hour before the real clock, for runs that read it."""
+    at = datetime.datetime.now(UTC) - datetime.timedelta(hours=1)
+    return at.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def found(ip, at="2026-11-20T11:00:00Z", **kw):
     doc = {"ip": ip, "checked_at": at, "status": "found", "ports": [22, 80],
            "hostnames": ["a.example.net"], "tags": ["vpn"],
@@ -639,7 +645,8 @@ def test_cli_run_all_writes_the_wanted_list_and_never_asks(tmp_path, monkeypatch
 
 def test_cli_ship_moves_the_files_and_writes_no_wanted_list(tmp_path, monkeypatch):
     monkeypatch.setattr(idb, "_request", lambda *a: pytest.fail("network"))
-    s3 = FakeS3({ANSWERS_KEY: answers(found(A))})
+    # The CLI reads the clock, so the answer is checked an hour before it.
+    s3 = FakeS3({ANSWERS_KEY: answers(found(A, at=_hour_ago()))})
     monkeypatch.setattr(objectstore, "guarded_client_factory", lambda op: lambda target: s3)
     wanted = tmp_path / "bl" / "w.json"
     write_wanted_file(wanted, [A])

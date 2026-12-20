@@ -460,9 +460,11 @@ def test_unblock_removes_address_and_network(tmp_path):
     for a in list_queue(tmp_path / "state", now=NOW):
         approve(a["id"], tmp_path / "state", tmp_path / "reports", tmp_path / "det", by="o",
                 now=NOW, blocklist_file=target)
-    out = unblock("198.51.100.34", tmp_path / "state", tmp_path / "reports", blocklist_file=target)
+    out = unblock("198.51.100.34", tmp_path / "state", tmp_path / "reports", blocklist_file=target,
+                  now=NOW)
     assert out["removed"] == ["198.51.100.34"]
-    out = unblock("2001:4860:1:2::99", tmp_path / "state", tmp_path / "reports", blocklist_file=target)
+    out = unblock("2001:4860:1:2::99", tmp_path / "state", tmp_path / "reports",
+                  blocklist_file=target, now=NOW)
     assert out["removed"] == ["2001:4860:1:2::/64"]
     assert target.read_text().strip() == ""
     with pytest.raises(ValueError):
@@ -479,6 +481,8 @@ def test_cli_unblock(tmp_path, monkeypatch):
             now=NOW, blocklist_file=target)
     cfg = tmp_path / "config.ini"
     cfg.write_text(f"[respond]\nblocklist_file = {target}\n")
+    # The CLI reads the clock; it runs at the time the entry was approved.
+    monkeypatch.setattr(respond_mod, "_now", lambda: NOW)
     out = cli.run(["unblock", "198.51.100.34", "--config", str(cfg), "--reports-dir",
                    str(tmp_path / "reports"), "--state-dir", str(tmp_path / "state")])
     assert out["unblock"]["removed"] == ["198.51.100.34"]

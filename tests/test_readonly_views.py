@@ -258,8 +258,9 @@ def test_retention_prunes_reject_and_unblock_records(tmp_path):
     assert _records(tmp_path) == []
 
 
-def test_cli_reject_and_unblock_record_who(tmp_path):
+def test_cli_reject_and_unblock_record_who(tmp_path, monkeypatch):
     import agents.__main__ as cli
+    from agents import respond
 
     a, b = _queue(tmp_path, 2)
     target = tmp_path / "bl.txt"
@@ -270,6 +271,8 @@ def test_cli_reject_and_unblock_record_who(tmp_path):
     common = ["--config", str(cfg), "--reports-dir", str(tmp_path / "reports"),
               "--state-dir", str(tmp_path / "state"), "--by", "night-shift"]
     before = set(_records(tmp_path))
+    # The CLI reads the clock; it runs at the time the queue was built.
+    monkeypatch.setattr(respond, "_now", lambda: NOW)
     out = cli.run(["reject", a["id"], *common])
     assert out["approval"]["status"] == "rejected"
     out = cli.run(["unblock", b["subject"], *common])
