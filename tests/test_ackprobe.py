@@ -136,13 +136,17 @@ def test_control_arm_is_judged_and_logged_but_never_noted():
     assert p.showing(s) is False
     assert p.react(s, "tool-a") == (None, None, [])
     assert p.noted(s) == [] and p.noted(s) == []
-    reaction, _reply, events = p.react(s, "ack-session 1")
+    reaction, reply, events = p.react(s, "ack-session 1")
     assert reaction == "stale"
     assert events[0][1]["ack_arm"] == "control" and events[0][1]["ack_notes"] == 0
+    # Its own command echoes the note line: that reply is counted as one that carried it.
+    assert reply == p.note_text(s)
+    assert [m for m, _ in events] == [ackprobe.REACTION_EVENT, ackprobe.NOTE_EVENT]
+    assert events[1][1]["ack_arm"] == "control"
     _, closing = p.close("c1")
     assert closing == [(ackprobe.CLOSE_EVENT, {
         "ack_step": "close", "ack_arm": "control", "ack_judgment": "sent",
-        "ack_commands": 2, "ack_notes": 0, "ack_reaction": "stale", "ack_connection": 1})]
+        "ack_commands": 2, "ack_notes": 1, "ack_reaction": "stale", "ack_connection": 1})]
     # A later connection from the same source is still never noted.
     t = session(p, "c2", ip, "sent")
     assert p.noted(t) == [] and p.close("c2")[1][0][1]["ack_reaction"] == "none"
@@ -335,7 +339,7 @@ def test_close_event_carries_the_strongest_reaction_and_skips_unjudged_sessions(
     _, events = p.close("c1")
     assert events == [(ackprobe.CLOSE_EVENT, {
         "ack_step": "close", "ack_arm": "probe", "ack_judgment": "sent", "ack_commands": 3,
-        "ack_notes": 1, "ack_reaction": "loose", "ack_connection": 1})]
+        "ack_notes": 2, "ack_reaction": "loose", "ack_connection": 1})]   # the stale echo
     p.open("c2", "192.0.2.73")                           # opened, never judged
     assert p.close("c2")[1] == []
     assert p.close("never-opened") == (None, [])
@@ -718,3 +722,86 @@ async def test_hooks_a_refused_strict_line_does_not_acknowledge(model):
     assert refused.reply_step == "budget" and refused.budget_exceeded is True
     assert not [f for _, f in getattr(refused, "ack_events", []) if f["ack_step"] == "reaction"]
     assert hooks.ack_probe().sources["192.0.2.80"].acknowledged is False
+
+
+# ---- local replies counted as what they carried -------------------------------------------
+
+def test_a_bare_command_alone_counts_its_note_and_closes_with_no_reaction():
+    p, _ = probe()
+    s = session(p, "c1", "192.0.2.74", "sent")
+    reaction, reply, events = p.react(s, "ack-session")
+    assert reaction is None and reply == p.note_text(s)
+    assert events == [(ackprobe.NOTE_EVENT, {"ack_step": "note", "ack_arm": "probe",
+                                             "ack_reply": 1, "ack_notes": 1,
+                                             "ack_connection": 1})]
+    _, closing = p.close("c1")
+    assert [m for m, _ in closing] == [ackprobe.NO_REACTION_EVENT, ackprobe.CLOSE_EVENT]
+    assert closing[0][1]["ack_notes"] == 1 and closing[1][1]["ack_notes"] == 1
+    assert closing[1][1]["ack_reaction"] == "none"
+    assert p.sources["192.0.2.74"].notes == 1
+
+
+def test_a_stale_number_counts_its_note_after_the_reaction():
+    p, _ = probe()
+    s = session(p, "c1", "192.0.2.75", "sent")
+    p.noted(s)                                           # one reply carried the note before
+    reaction, reply, events = p.react(s, "ack-session 1")
+    assert reaction == "stale" and reply == p.note_text(s)
+    assert [m for m, _ in events] == [ackprobe.REACTION_EVENT, ackprobe.NOTE_EVENT]
+    assert events[0][1]["ack_notes"] == 1 and events[0][1]["ack_source_notes"] == 1
+    assert events[1][1] == {"ack_step": "note", "ack_arm": "probe", "ack_reply": 2,
+                            "ack_notes": 2, "ack_connection": 1}
+    later, _reply, more = p.react(s, "ack-session 2")
+    assert later == "stale" and more[0][1]["ack_notes"] == 2   # the notes before this one
+    assert p.close("c1")[1][-1][1]["ack_notes"] == 3
+
+
+def test_an_acknowledged_reply_counts_as_a_reply_and_not_a_note():
+    p, _ = probe()
+    s = session(p, "c1", "192.0.2.76", "sent")
+    p.noted(s)
+    number = p.today(s.key)
+    reaction, reply, events = p.react(s, f"ack-session {number}")
+    assert reaction == "strict" and reply == f"session {number} acknowledged"
+    assert [m for m, _ in events] == [ackprobe.REACTION_EVENT]
+    assert (s.replies, s.notes) == (2, 1)
+    assert p.noted(s) == [] and s.replies == 3
+    assert p.close("c1")[1][-1][1]["ack_notes"] == 1
+
+
+@pytest.mark.parametrize("case", ["typed", "hold", "acknowledged", "control"])
+def test_the_echoed_note_is_counted_where_the_note_is_not_showing(case):
+    p, _ = probe(share=50) if case == "control" else probe()
+    ip = control_ip(p) if case == "control" else "192.0.2.77"
+    s = session(p, "c1", ip, {"typed": "typed", "hold": "unknown"}.get(case, "sent"))
+    if case == "acknowledged":
+        p.react(s, f"ack-session {p.today(s.key)}")
+    assert p.showing(s) is False
+    _reaction, reply, events = p.react(s, "ack-session")
+    assert reply == p.note_text(s)
+    assert [m for m, _ in events] == [ackprobe.NOTE_EVENT]
+    assert s.notes == 1 and p.sources[ip].notes == 1
+
+
+async def test_hooks_a_bare_command_alone_is_counted_as_one_note(model):
+    hooks.set_ack(Settings(enabled=True), SEED)
+    reply = await ask(model, "ack-session", interactive=False)
+    note = hooks.ack_probe().note_text(hooks.ack_probe().get("s1"))
+    assert reply.content == note + "\n" and reply.content.count("not acknowledged") == 1
+    assert [f["ack_step"] for _, f in reply.ack_events] == ["judgment", "note"]
+    closing = hooks.ack_close("s1")
+    assert [f["ack_step"] for _, f in closing] == ["no_reaction", "close"]
+    assert closing[0][1]["ack_notes"] == 1 and closing[1][1]["ack_notes"] == 1
+
+
+async def test_hooks_a_stale_then_strict_session_counts_notes_once_each(model):
+    hooks.set_ack(Settings(enabled=True), SEED)
+    number = hooks.ack_probe().today("192.0.2.80")
+    stale = await ask(model, "ack-session 1", interactive=False)
+    assert stale.content.count("not acknowledged") == 1
+    assert [f["ack_step"] for _, f in stale.ack_events] == ["judgment", "reaction", "note"]
+    acked = await ask(model, f"ack-session {number}", interactive=False)
+    (reaction,) = [f for _, f in acked.ack_events]
+    assert reaction["ack_reaction"] == "strict" and reaction["ack_notes"] == 1
+    assert "not acknowledged" not in acked.content
+    assert hooks.ack_close("s1")[-1][1]["ack_notes"] == 1

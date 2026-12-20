@@ -445,15 +445,17 @@ async def test_telnet_ack_probe_control_arm_is_judged_and_logged_without_the_not
     (judgment,) = ack_events(writer, "judgment")
     assert judgment["data"]["ack_arm"] == "control"
     assert judgment["data"]["ack_judgment"] == "sent" and judgment["data"]["ack_note"] is False
-    assert ack_events(writer, "note") == []
     (reaction,) = ack_events(writer, "reaction")
     assert reaction["data"]["ack_reaction"] == "stale"
     assert reaction["data"]["ack_arm"] == "control"
+    # Only its own stale command was answered with the note line, and that is counted.
+    (note,) = ack_events(writer, "note")
+    assert note["data"]["ack_arm"] == "control" and note["data"]["ack_reply"] == 3
     assert ack_events(writer, "no_reaction") == []
     (close,) = ack_events(writer, "close")
     assert {k: close["data"][k] for k in ("ack_arm", "ack_judgment", "ack_commands",
                                           "ack_notes", "ack_reaction")} == {
-        "ack_arm": "control", "ack_judgment": "sent", "ack_commands": 4, "ack_notes": 0,
+        "ack_arm": "control", "ack_judgment": "sent", "ack_commands": 4, "ack_notes": 1,
         "ack_reaction": "stale"}
 
 
@@ -606,3 +608,26 @@ async def test_telnet_ack_probe_persona_path_stops_at_the_budget_command_cap(tel
     steps = [e["data"].get("step") for e in events(writer, "command")]
     assert steps == ["ack", "ack", "budget"]
     assert len(ack_events(writer, "reaction")) == (2 if line != "ack-session" else 0)
+
+
+async def test_telnet_ack_probe_canned_bare_command_counts_one_note(telnet_server):
+    number = ack_on()
+    writer, reader, w = await telnet_server(accept="all")
+    await raw_login(reader, w)
+    await read_until(reader, b"root@srv01:~# ")
+    w.write(b"ack-session\r\n")
+    out = await read_until(reader, b":~# ")
+    note = f"ack-session: session {number} not acknowledged; run: ack-session {number}"
+    assert out == f"{note}\r\nroot@srv01:~# ".encode()   # one line, no second copy
+    w.write(b"exit\r\n")
+    await read_until(reader, b"__never__")
+    for _ in range(40):
+        if ack_events(writer, "close"):
+            break
+        await asyncio.sleep(0.05)
+    (shown,) = ack_events(writer, "note")
+    assert shown["data"]["ack_reply"] == 1 and shown["data"]["ack_notes"] == 1
+    (none,) = ack_events(writer, "no_reaction")
+    assert none["data"]["ack_notes"] == 1
+    (close,) = ack_events(writer, "close")
+    assert close["data"]["ack_notes"] == 1 and close["data"]["ack_reaction"] == "none"

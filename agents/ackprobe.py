@@ -383,13 +383,17 @@ class Probe:
                                                              list[Event]]:
         """For one command: ``(reaction or None, local reply or None, events)``. A reply is
         returned for every line that runs or answers the acknowledge command; it is answered
-        locally and never reaches the persona model."""
+        locally and never reaches the persona model, and it is counted here as the reply it
+        is: the note line (a bare command, a stale number) counts as a reply that carried
+        the note, in either arm and whether or not the note is showing, with its note event
+        after the reaction; the acknowledged reply counts as a reply only. The caller adds
+        nothing to a local reply (no ``noted``)."""
         session.commands = _bounded(session.commands + 1)
         reaction = parse(text, self.settings.command, self.own_numbers(session))
         src = self._src(session)
         if reaction is None:
             if invokes(text, self.settings.command):
-                return None, self.note_text(session), []
+                return None, self.note_text(session), self._sent_note(session)
             return None, None, []
         events: list[Event] = [(REACTION_EVENT, {
             "ack_step": "reaction", "ack_arm": session.arm, "ack_reaction": reaction, "ack_meaning": MEANING[reaction],
@@ -399,11 +403,12 @@ class Probe:
                 session.reaction):
             session.reaction = reaction
         if reaction == "stale":
-            return reaction, self.note_text(session), events
+            return reaction, self.note_text(session), events + self._sent_note(session)
         number = parse_number(text, self.own_numbers(session)) or src.number \
             or self.today(session.key)
         src.acknowledged = True
         src.showing = False
+        session.replies = _bounded(session.replies + 1)
         return reaction, render(self.settings.reply, self.settings.command, number), events
 
     def noted(self, session: SessionAck) -> list[Event]:
@@ -412,6 +417,14 @@ class Probe:
         session.replies = _bounded(session.replies + 1)
         if not self.showing(session):
             return []
+        return self._note_counted(session)
+
+    def _sent_note(self, session: SessionAck) -> list[Event]:
+        """A local reply that is the note line itself: one reply that carried the note."""
+        session.replies = _bounded(session.replies + 1)
+        return self._note_counted(session)
+
+    def _note_counted(self, session: SessionAck) -> list[Event]:
         src = self._src(session)
         session.notes = _bounded(session.notes + 1)
         src.notes = _bounded(src.notes + 1)
