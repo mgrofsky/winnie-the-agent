@@ -631,3 +631,39 @@ async def test_telnet_ack_probe_canned_bare_command_counts_one_note(telnet_serve
     assert none["data"]["ack_notes"] == 1
     (close,) = ack_events(writer, "close")
     assert close["data"]["ack_notes"] == 1 and close["data"]["ack_reaction"] == "none"
+
+
+async def test_telnet_ack_probe_judgment_keeps_whole_millisecond_gaps_through_the_log(
+        telnet_server):
+    from agents import normevent
+
+    ack_on(unknown="show")
+    writer, reader, w = await telnet_server(accept="all")
+    await login(reader, w, b"root", b"root")
+    await read_until(reader, b"root@srv01:~# ")
+    for key in b"whoami\r":
+        w.write(bytes([key]))
+        await w.drain()
+        await asyncio.sleep(0.04)
+    w.write(b"\n")
+    await read_until(reader, b":~# ")
+    w.write(b"exit\r\n")
+    await read_until(reader, b"__never__")
+    for _ in range(40):
+        if ack_events(writer, "close"):
+            break
+        await asyncio.sleep(0.05)
+    (judgment,) = ack_events(writer, "judgment")
+    data = judgment["data"]
+    assert type(data["ack_gap_min_ms"]) is int and type(data["ack_gap_median_ms"]) is int
+    assert data["ack_terminal"] is True and data["ack_note"] is False
+    ev = normevent.normalize(judgment)
+    assert ev["ack_step"] == "judgment" and ev["ack_judgment"] == "typed"
+    assert type(ev["ack_gap_min_ms"]) is int and type(ev["ack_gap_median_ms"]) is int
+    assert ev["ack_gap_median_ms"] >= 25
+    assert ev["ack_terminal"] is True and ev["ack_note"] is False
+    assert ev["ack_arm"] == "probe" and ev["ack_keys"] == 6
+    (close,) = ack_events(writer, "close")
+    closed = normevent.normalize(close)
+    assert closed["ack_reaction"] == "none" and closed["ack_notes"] == 0
+    assert closed["ack_commands"] == 2 and closed["ack_connection"] == 1

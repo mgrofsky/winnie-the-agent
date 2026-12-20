@@ -126,13 +126,14 @@ class KeyTiming:
         return "unknown"
 
     def stats(self) -> dict:
-        """The numbers behind the judgment, for its log event (no key contents)."""
+        """The numbers behind the judgment, for its log event (no key contents). Every value
+        is a bool or an int (gaps in whole milliseconds), the types a listener event keeps."""
         gaps = self.gaps_ms()
         out: dict = {"ack_terminal": self.terminal, "ack_chunks": self.chunks,
                      "ack_keys": self.keys, "ack_backspaces": self.backspaces}
         if gaps:
-            out["ack_gap_min_ms"] = round(min(gaps), 1)
-            out["ack_gap_median_ms"] = round(statistics.median(gaps), 1)
+            out["ack_gap_min_ms"] = int(round(min(gaps)))
+            out["ack_gap_median_ms"] = int(round(statistics.median(gaps)))
         if self.ahead:
             out["ack_ahead"] = True
         if self.followed:

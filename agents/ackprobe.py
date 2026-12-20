@@ -365,7 +365,7 @@ class Probe:
             src.showing = False
         elif src.arm == "probe" and not (src.typed or src.acknowledged):
             if judgment == "sent" or self.settings.unknown == "show":
-                if not src.showing:
+                if not src.showing and not src.number:   # a number already shown is kept
                     src.number = self.today(session.key)
                 src.showing = True
         fields = {"ack_step": "judgment", "ack_arm": session.arm, "ack_judgment": judgment,
@@ -420,7 +420,13 @@ class Probe:
         return self._note_counted(session)
 
     def _sent_note(self, session: SessionAck) -> list[Event]:
-        """A local reply that is the note line itself: one reply that carried the note."""
+        """A local reply that is the note line itself: one reply that carried the note. The
+        number it shows is kept for the source when none is (``note_text`` uses the same
+        one), so the source keeps it until it acknowledges; whether the note shows on its
+        other replies is left as it was."""
+        src = self._src(session)
+        if not src.number:
+            src.number = self.today(session.key)
         session.replies = _bounded(session.replies + 1)
         return self._note_counted(session)
 

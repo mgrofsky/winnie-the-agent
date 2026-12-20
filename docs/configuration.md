@@ -429,7 +429,7 @@ also carries `ack_arm` (`probe` or `control`):
 
 | Message | `ack_step` | Fields |
 |---|---|---|
-| `Ack probe judgment` | `judgment` | `ack_judgment`, `ack_terminal`, `ack_chunks`, `ack_keys`, `ack_backspaces`, `ack_gap_min_ms`, `ack_gap_median_ms`, `ack_connection` (the source's connection count), `ack_note` |
+| `Ack probe judgment` | `judgment` | `ack_judgment`, `ack_terminal`, `ack_chunks`, `ack_keys`, `ack_backspaces`, `ack_gap_min_ms`, `ack_gap_median_ms` (whole milliseconds), `ack_connection` (the source's connection count), `ack_note` |
 | `Ack probe note` | `note` | `ack_reply` (the reply's number in the session), `ack_notes`, `ack_connection` |
 | `Ack probe reaction` | `reaction` | `ack_reaction`, `ack_meaning`, `ack_command` (the command's number in the session), `ack_notes` and `ack_source_notes` (replies that had carried the note in the session and for the source), `ack_connection` |
 | `Ack probe no reaction` | `no_reaction` | `ack_commands`, `ack_notes`, `ack_connection`; at session close when the note was shown and nothing came back |

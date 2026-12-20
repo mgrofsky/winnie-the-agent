@@ -805,3 +805,46 @@ async def test_hooks_a_stale_then_strict_session_counts_notes_once_each(model):
     assert reaction["ack_reaction"] == "strict" and reaction["ack_notes"] == 1
     assert "not acknowledged" not in acked.content
     assert hooks.ack_close("s1")[-1][1]["ack_notes"] == 1
+
+
+# ---- a number shown by the acknowledge command's own reply ------------------------------
+
+@pytest.mark.parametrize("case", ["control", "hold"])
+@pytest.mark.parametrize("line", ["ack-session", "ack-session 1"])
+def test_a_number_shown_by_a_local_reply_is_kept_past_midnight(case, line):
+    p, clock = probe(share=50) if case == "control" else probe()
+    clock.now = 1_800_057_600.0 - 60                     # one minute before 00:00 UTC
+    ip = control_ip(p) if case == "control" else "192.0.2.78"
+    s = session(p, "c1", ip, "sent" if case == "control" else "unknown")
+    _reaction, reply, _events = p.react(s, line)
+    shown = p.today(s.key)
+    assert f"session {shown} not acknowledged" in reply
+    assert p.sources[ip].number == shown and p.sources[ip].showing is False
+    assert p.noted(s) == []                              # ordinary replies carry no note
+    p.close("c1")
+    clock.now += 120                                     # the next UTC day
+    assert p.today(ip) != shown
+    t = session(p, "c2", ip, "sent" if case == "control" else "unknown")
+    assert p.noted(t) == []
+    reaction, acked, _ = p.react(t, f"ack-session {shown}")
+    assert reaction == "strict" and acked == f"session {shown} acknowledged"
+    assert p.sources[ip].arm == ("control" if case == "control" else "probe")
+
+
+def test_a_kept_number_is_the_one_a_later_note_shows():
+    p, clock = probe()
+    clock.now = 1_800_057_600.0 - 60
+    s = session(p, "c1", "192.0.2.79", "unknown")        # held: no note on its replies
+    p.react(s, "ack-session")
+    shown = p.today(s.key)
+    p.close("c1")
+    clock.now += 120
+    t = session(p, "c2", "192.0.2.79", "sent")           # now judged sent: the note shows
+    assert p.showing(t) and f"session {shown} " in p.note_text(t)
+
+
+def test_keytiming_stats_are_bools_and_ints_only():
+    t = timed(["w", "h", "o"], gap_s=0.0337)
+    stats = t.stats()
+    assert all(type(v) in (bool, int) for v in stats.values()), stats
+    assert stats["ack_gap_min_ms"] == 34
