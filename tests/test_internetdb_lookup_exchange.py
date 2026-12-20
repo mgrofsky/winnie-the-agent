@@ -556,11 +556,12 @@ def test_cli_run_all_on_the_agents_side_is_unchanged(tmp_path, monkeypatch):
 def test_cli_ship_with_the_s3_kind_or_the_section_off_is_unchanged(tmp_path, monkeypatch):
     # kind = s3 still goes through run_exchange, exactly as before; the lookup module is
     # not called.
-    from test_internetdb_delivered import EXCHANGE, FakeS3, answers as s3_answers, found
+    from test_internetdb_delivered import EXCHANGE, FakeS3, _hour_ago, answers as s3_answers, found
 
     monkeypatch.setattr(idb, "_request", lambda *a: pytest.fail("network"))
     monkeypatch.setattr(lx, "run_lookup_exchange", lambda *a, **k: pytest.fail("lookup"))
-    s3 = FakeS3({EXCHANGE["answers_key"]: s3_answers(found(A))})
+    # The CLI reads the clock, so the answer is checked an hour before it.
+    s3 = FakeS3({EXCHANGE["answers_key"]: s3_answers(found(A, at=_hour_ago()))})
     monkeypatch.setattr(objectstore, "guarded_client_factory", lambda op: lambda target: s3)
     wanted, answers, text = _ship_config(
         tmp_path, f"[{dl.SECTION}]\n" + "".join(f"{k} = {v}\n" for k, v in EXCHANGE.items()))
