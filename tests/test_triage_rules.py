@@ -226,7 +226,9 @@ def _cli(tmp_path, command, config, *extra):
     from agents.__main__ import run as cli_run
 
     cfg = tmp_path / "config.ini"
-    cfg.write_text(config)
+    # The events are dated T0 and the CLI reads the clock: retention stays off so their
+    # matches are kept on any date.
+    cfg.write_text(config + "[agents]\nrecord_retention_days = 0\n")
     log = tmp_path / "events.jsonl"
     if not log.exists():
         write_log(log, redis_takeover())

@@ -745,7 +745,9 @@ def test_feed_store_rows_survive_the_next_fetch_and_triage_finds_them(tmp_path):
     wall = datetime.datetime.now(UTC).replace(microsecond=0)
     s, now = _stix_source(tmp_path, SIMPLE, now=wall)
     state = tmp_path / "state"
-    settings = RulesSettings(enabled=True, quarantine_dir=tmp_path / "q", feeds=s)
+    # The events are dated T0, so retention stays off: their matches are kept on any date.
+    settings = RulesSettings(enabled=True, quarantine_dir=tmp_path / "q", feeds=s,
+                             retention_days=0)
     log = tmp_path / "events.jsonl"
     # Campaigns triage records without a model: a Redis takeover and a captured upload.
     write_log(log, redis_takeover(ip=SRC) + ftp_upload(ip=OTHER, sha=SHA))
