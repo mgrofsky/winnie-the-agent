@@ -229,7 +229,8 @@ ACK_LINES = [b"\xff\xfb\x01" * 20_000 + b"id\r\n", b"\x7f" * 60_000 + b"\r\n",
              b"\r\n" * 30_000, b"\r\x00" * 30_000, b"a\x08" * 30_000 + b"\r\n",
              _line(b"ack-session ", b"9" * 3900), _line(b"echo 'ack-session ", b"1 " * 1900),
              _line(b"/" * 3000 + b"ack-session ", b"1234"),
-             _line(b"ack-session 1234", b";ack-session 1234" * 200)]
+             _line(b"ack-session 1234", b";ack-session 1234" * 200),
+             b"\r" * 200_000, b"\n" * 200_000]
 
 
 async def test_telnet_with_the_ack_probe_survives_pathological_lines(tmp_path):

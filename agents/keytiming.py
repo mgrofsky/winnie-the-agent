@@ -14,7 +14,14 @@ the keys themselves is kept. ``judgment`` then says:
 - ``unknown``: no line seen, one piece from a client that may be in line mode (a Telnet
   client echoing locally sends each line whole, typed or not), or gaps in between.
 
-Every count is bounded; at most ``MAX_STAMPS`` arrival times are kept.
+A measure a bound ended (``clipped``) is ``sent`` after a piece longer than ``MAX_SCAN`` or
+``MAX_SEEN`` characters without a line (no one types that), and ``unknown`` after
+``MAX_EMPTY_LINES`` empty lines (a person can press Enter; so can a script).
+
+Every count is bounded; at most ``MAX_STAMPS`` arrival times are kept. The work is bounded
+too: ``feed_text`` reads each piece once, at most ``MAX_SCAN`` characters of it, and the
+measure ends (``clipped``) after ``MAX_SEEN`` characters or ``MAX_EMPTY_LINES`` empty lines
+without a line, so a flood of input costs a fixed amount once and nothing after.
 """
 
 from __future__ import annotations
@@ -27,6 +34,12 @@ TYPED_GAP_MS = 25.0
 BURST_GAP_MS = 10.0
 MAX_STAMPS = 256
 MAX_COUNT = 100_000
+# Characters of one piece of input that are read; the rest is not looked at. A first command
+# line longer than this is clipped by the trap anyway (``[budget] max_line_bytes``).
+MAX_SCAN = 4096
+# Characters seen across pieces, and empty lines, before the measure stops without a line.
+MAX_SEEN = 65_536
+MAX_EMPTY_LINES = 256
 TERMINATORS = "\r\n"
 BACKSPACES = "\x7f\x08"
 
@@ -46,6 +59,9 @@ class KeyTiming:
         self.keys = 0
         self.backspaces = 0
         self.stamps: list[float] = []
+        self.clipped = ""           # "long" or "empty" when a bound ended the measure
+        self.seen = 0
+        self.empty_lines = 0
 
     def _reset(self) -> None:
         self.chunks = self.keys = self.backspaces = 0
@@ -61,6 +77,9 @@ class KeyTiming:
             return
         if empty_line and not keys:
             self._reset()
+            self.empty_lines += 1
+            if self.empty_lines >= MAX_EMPTY_LINES:
+                self._clip("empty")
             return
         if keys <= 0 and not ended:
             return
@@ -73,28 +92,45 @@ class KeyTiming:
             self.done = True
             self.followed = bool(followed)
 
+    def _clip(self, why: str) -> None:
+        """Stop measuring: a bound was reached before a line ended."""
+        self.clipped = why
+        self.done = True
+
     def feed_text(self, text: str) -> None:
-        """One piece of SSH channel input as text."""
+        """One piece of SSH channel input as text, read in one pass over at most
+        ``MAX_SCAN`` characters. A piece longer than that, or ``MAX_SEEN`` characters in
+        all without a line, ends the measure as ``clipped`` (``long``: not typed)."""
         if self.done or not text:
             return
-        start = 0
         n = len(text)
-        while start < n and not self.done:
-            end = start
-            while end < n and text[end] not in TERMINATORS:
-                end += 1
-            part = text[start:end]
-            keys = len(part)
-            backspaces = sum(1 for c in part if c in BACKSPACES)
-            if end >= n:
-                self.chunk(keys, backspaces)
-                return
-            rest = text[end + 1:].lstrip(TERMINATORS)
+        limit = min(n, MAX_SCAN)
+        self.seen = min(self.seen + limit, MAX_COUNT)
+        keys = backspaces = 0
+        i = 0
+        while i < limit:
+            c = text[i]
+            if c not in TERMINATORS:
+                keys += 1
+                backspaces += c in BACKSPACES
+                i += 1
+                continue
             if not keys and not self.chunks:
-                self.chunk(0, empty_line=True)
-            else:
-                self.chunk(keys, backspaces, ended=True, followed=bool(rest))
-            start = end + 1
+                self.chunk(0, empty_line=True)        # an empty line starts the measure again
+                if self.done:
+                    return
+                i += 1
+                continue
+            # The line ends here: more input after it in this piece means it was sent whole.
+            j = i + 1
+            while j < limit and text[j] in TERMINATORS:
+                j += 1
+            self.chunk(keys, backspaces, ended=True, followed=j < limit or n > limit)
+            return
+        if keys:
+            self.chunk(keys, backspaces)
+        if n > MAX_SCAN or self.seen >= MAX_SEEN:
+            self._clip("long")
 
     def mark_ahead(self) -> None:
         """The first line was already complete before measuring began."""
@@ -108,6 +144,8 @@ class KeyTiming:
     def judgment(self) -> str:
         if not self.terminal:
             return "sent"
+        if self.clipped:
+            return "sent" if self.clipped == "long" else "unknown"
         if not self.done:
             return "unknown"
         if self.ahead or self.followed:
@@ -138,6 +176,8 @@ class KeyTiming:
             out["ack_ahead"] = True
         if self.followed:
             out["ack_followed"] = True
+        if self.clipped:
+            out["ack_clipped"] = True
         return out
 
 

@@ -848,3 +848,60 @@ def test_keytiming_stats_are_bools_and_ints_only():
     stats = t.stats()
     assert all(type(v) in (bool, int) for v in stats.values()), stats
     assert stats["ack_gap_min_ms"] == 34
+
+
+# ---- bounded measuring --------------------------------------------------------------------
+
+@pytest.mark.parametrize("flood", ["\r" * 200_000, "\n" * 200_000, "\r\n" * 100_000])
+def test_a_terminator_only_chunk_is_cheap_and_ends_the_measure(flood):
+    import time as _time
+
+    t = keytiming.KeyTiming(clock=Clock(0.0))
+    started = _time.perf_counter()
+    t.feed_text(flood)
+    elapsed = _time.perf_counter() - started
+    assert elapsed < 0.1, elapsed
+    assert t.done and t.clipped == "empty" and t.judgment() == "unknown"
+    assert t.stats()["ack_clipped"] is True
+    t.feed_text(flood)                                   # finished: nothing more is read
+
+
+def test_a_run_of_empty_line_chunks_ends_the_measure():
+    t = keytiming.KeyTiming(clock=Clock(0.0))
+    for _ in range(keytiming.MAX_EMPTY_LINES - 1):
+        t.feed_text("\r")
+    assert not t.done
+    t.feed_text("\r")
+    assert t.done and t.judgment() == "unknown"
+    telnet = keytiming.KeyTiming(clock=Clock(0.0), line_mode=True)
+    for _ in range(keytiming.MAX_EMPTY_LINES):
+        telnet.chunk(0, empty_line=True)                 # the Telnet reader's empty lines
+    assert telnet.done and telnet.clipped == "empty"
+
+
+def test_a_long_piece_or_long_unended_input_is_clipped_as_sent():
+    long_piece = keytiming.KeyTiming(clock=Clock(0.0))
+    long_piece.feed_text("a" * (keytiming.MAX_SCAN + 1))
+    assert long_piece.done and long_piece.clipped == "long"
+    assert long_piece.judgment() == "sent" and long_piece.keys == keytiming.MAX_SCAN
+    slow = timed(["abcdefgh"] * (keytiming.MAX_SEEN // 8), gap_s=0.2)
+    assert slow.done and slow.clipped == "long" and slow.judgment() == "sent"
+
+
+def test_a_line_ending_inside_a_long_piece_is_measured_and_followed():
+    t = keytiming.KeyTiming(clock=Clock(0.0))
+    t.feed_text("id\r" + "\r" * 10_000)              # input past the scanned part
+    assert t.done and not t.clipped and t.followed is True
+    assert t.judgment() == "sent" and t.keys == 2
+    only = keytiming.KeyTiming(clock=Clock(0.0))
+    only.feed_text("id\r\n")
+    assert only.done and only.followed is False and only.judgment() == "sent"
+    more = keytiming.KeyTiming(clock=Clock(0.0))
+    more.feed_text("id\r\n\r\nuname\r")
+    assert more.followed is True
+
+
+def test_empty_lines_then_a_typed_command_are_still_typed():
+    t = timed(["\r", "\r\n", "w", "h", "o", "\x7f", "o", "\r"], gap_s=0.1)
+    assert t.done and not t.clipped and t.judgment() == "typed"
+    assert t.keys == 5 and t.backspaces == 1
