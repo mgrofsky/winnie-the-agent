@@ -663,3 +663,32 @@ async def test_ack_probe_skips_known_sources(connect, log_records, ack_on):
     assert "acknowledged" not in result.stdout
     records = await wait_for_log_messages(log_records, {"User input"})
     assert _ack_events(records) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_number", [True, False])
+async def test_ack_probe_acknowledge_lines_stop_at_the_command_cap(
+        connect, log_records, ack_on, with_number):
+    from agents import hooks
+    from agents.budget import CANNED_INTERACTIVE, Budget, BudgetConfig
+
+    hooks.set_budget(Budget(BudgetConfig(max_commands_per_session=2)))
+    ack_on()
+    line = f"ack-session {_ack_number()}" if with_number else "ack-session"
+    async with await connect() as conn:
+        process = await conn.create_process(term_type="xterm")
+        await asyncio.wait_for(process.stdout.readuntil(PROMPT), timeout=2)
+        for _ in range(2):
+            process.stdin.write(line + "\n")
+            await asyncio.wait_for(process.stdout.readuntil(PROMPT), timeout=2)
+        process.stdin.write(line + "\n")
+        rest = await asyncio.wait_for(process.stdout.read(), timeout=3)
+        await asyncio.wait_for(process.wait(), timeout=3)
+    assert CANNED_INTERACTIVE.strip() in rest
+    records = await _ack_wait(log_records, {"close"})
+    assert any(r.get("message") == "Budget exceeded"
+               and r.get("reason") == "max_commands_per_session" for r in records)
+    reactions = [r for r in _ack_events(records) if r["ack_step"] == "reaction"]
+    assert len(reactions) == (2 if with_number else 0)  # one per admitted line, no more
+    (close,) = [r for r in _ack_events(records) if r["ack_step"] == "close"]
+    assert close["ack_commands"] == 2

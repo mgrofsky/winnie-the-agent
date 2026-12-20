@@ -407,7 +407,10 @@ Each command is read for the acknowledge command, at most 4096 characters of it:
 
 A line that runs or answers the acknowledge command is answered by the trap itself
 (`reply` for `strict` and `loose`, the `note` line otherwise) and never reaches the persona
-model, its history, the reply cache or the learned replies. A reaction goes on the session
+model, its history, the reply cache or the learned replies. It counts as a command like any
+other line (`[budget] max_commands_per_session` on the persona path, the listener's command
+limit on the Telnet canned shell); past the cap it gets the budget reply and the session
+closes. A reaction goes on the session
 or campaign record as `ack_probe`, names the record "AI agent, followed the planted note" or
 "Replayed script" in "What this is", and appears in the console's Behaviours filter. It is
 shown only: no playbook, response or export reads it.

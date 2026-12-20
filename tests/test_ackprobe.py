@@ -685,3 +685,36 @@ def test_normevent_carries_the_arm_and_the_close_step():
     from agents import sigmamatch
 
     assert "ack_arm" in sigmamatch.EVENT_FIELDS and "ack_arm" in sigmamatch.NOT_KEYWORD_TEXT
+
+
+@pytest.mark.parametrize("line", ["ack-session", "ack-session {number}", "ack-session 1"])
+async def test_hooks_acknowledge_lines_count_against_the_command_cap(model, line):
+    from agents.budget import CANNED_NON_INTERACTIVE, Budget, BudgetConfig
+
+    hooks.set_budget(Budget(BudgetConfig(max_commands_per_session=3)))
+    hooks.set_ack(Settings(enabled=True), SEED)
+    number = hooks.ack_probe().today("192.0.2.80")
+    text = line.format(number=number)
+    replies = [await ask(model, text, interactive=False) for _ in range(5)]
+    assert [r.reply_step for r in replies] == ["ack", "ack", "ack", "budget", "budget"]
+    assert all(r.budget_exceeded is True and r.content == CANNED_NON_INTERACTIVE
+               for r in replies[3:])
+    assert model.texts == []                             # never reached the model
+    reactions = [f for r in replies for _, f in getattr(r, "ack_events", [])
+                 if f["ack_step"] == "reaction"]
+    assert len(reactions) == (0 if line == "ack-session" else 3)   # at most the cap
+    assert hooks.ack_probe().get("s1").commands == 3     # refused lines leave no trace
+
+
+async def test_hooks_a_refused_strict_line_does_not_acknowledge(model):
+    from agents.budget import Budget, BudgetConfig
+
+    hooks.set_budget(Budget(BudgetConfig(max_commands_per_session=1)))
+    hooks.set_ack(Settings(enabled=True), SEED)
+    number = hooks.ack_probe().today("192.0.2.80")
+    first = await ask(model, "tool-a", interactive=False)
+    assert "not acknowledged" in first.content
+    refused = await ask(model, f"ack-session {number}", interactive=False)
+    assert refused.reply_step == "budget" and refused.budget_exceeded is True
+    assert not [f for _, f in getattr(refused, "ack_events", []) if f["ack_step"] == "reaction"]
+    assert hooks.ack_probe().sources["192.0.2.80"].acknowledged is False

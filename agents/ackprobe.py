@@ -373,6 +373,12 @@ class Probe:
         fields.update({k: v for k, v in stats.items() if k.startswith("ack_")})
         return [(JUDGMENT_EVENT, fields)]
 
+    def answers(self, session: SessionAck, text: str) -> bool:
+        """Whether ``react`` would answer this line itself (it runs or answers the
+        acknowledge command). Changes nothing."""
+        return parse(text, self.settings.command, self.own_numbers(session)) is not None \
+            or invokes(text, self.settings.command)
+
     def react(self, session: SessionAck, text: str) -> tuple[Optional[str], Optional[str],
                                                              list[Event]]:
         """For one command: ``(reaction or None, local reply or None, events)``. A reply is

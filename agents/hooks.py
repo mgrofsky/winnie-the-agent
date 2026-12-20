@@ -16,7 +16,7 @@ import re
 from configparser import ConfigParser
 from dataclasses import dataclass
 from types import SimpleNamespace
-from typing import Any, MutableMapping, Optional
+from typing import Any, Callable, MutableMapping, Optional
 
 from langchain_core.messages import AIMessage, HumanMessage
 
@@ -807,10 +807,22 @@ def ack_line(session_id: str, src_ip: str, text: str, *, interactive: bool,
     command (a session without a terminal, ``interactive`` false, is ``sent``), then the
     reaction, if any. Returns (the local reply for a line that runs or answers the
     acknowledge command, else None; the events to log). Nothing while the probe does not
-    apply."""
+    apply. The caller counts the command (the Telnet canned shell: ``conn.command()``)."""
+    local, events, _refused = _ack_line(session_id, src_ip, text, interactive=interactive,
+                                        scenario=scenario, logger=logger, log_extra=log_extra)
+    return local, events
+
+
+def _ack_line(session_id: str, src_ip: str, text: str, *, interactive: bool, scenario=None,
+              logger=None, log_extra: Optional[dict] = None,
+              admit: Optional[Callable[[], Optional[str]]] = None
+              ) -> tuple[Optional[str], list, Optional[str]]:
+    """``ack_line`` with ``admit``: called before a line the probe answers itself is read
+    for its reaction; a reason it returns refuses the line, which then changes no probe
+    state and logs no reaction. Returns (local reply, events, refusal reason)."""
     ack = _ack_session(session_id, src_ip, scenario, logger, log_extra)
     if ack is None:
-        return None, []
+        return None, [], None
     events: list = []
     if ack.judgment is None and text.strip():
         timing = _ack_timings.get(session_id) if interactive else keytiming.no_terminal()
@@ -819,9 +831,13 @@ def ack_line(session_id: str, src_ip: str, text: str, *, interactive: bool,
                              timing.stats() if timing is not None else {})
         _ack_timings.pop(session_id, None)
     if not text.strip():
-        return None, events
+        return None, events, None
+    if admit is not None and _ack.answers(ack, text):  # type: ignore[union-attr]
+        refused = admit()
+        if refused is not None:
+            return None, events, refused
     _reaction, local, more = _ack.react(ack, text)  # type: ignore[union-attr]
-    return local, events + more
+    return local, events + more, None
 
 
 def ack_mark(session_id: str, content: str, *, prompt_follows: bool) -> tuple[str, list]:
@@ -1419,6 +1435,26 @@ def _cut_reply(history, response, *, session_id: str, text: str, interactive: bo
     return {"kept": cut.kept, **fields}
 
 
+def _count_unmodelled(session_id: str, src_ip: str, cached: bool = False,
+                      learned: bool = False) -> Optional[str]:
+    """Count a command answered without a model call against the session's and source's
+    command budget (``Budget.count_command``); the reason it is refused, or None."""
+    budget = _budget_or_none()
+    if budget is None:
+        return "budget_not_initialised"
+    return budget.count_command(session_id, src_ip, cached=cached, learned=learned)
+
+
+def _budget_refused(reason: str, interactive: bool, host, logger,
+                    log_extra: Optional[dict]) -> SimpleNamespace:
+    """The canned reply to a command the budget refused; the caller closes the session."""
+    _log(logger, "Budget exceeded", log_extra, reason=reason)
+    canned = CANNED_INTERACTIVE if interactive else CANNED_NON_INTERACTIVE
+    if winshell.is_windows(host):
+        canned = WINDOWS_CANNED + ("\r\n" if interactive else "\n")
+    return SimpleNamespace(content=canned, budget_exceeded=True, reply_step="budget")
+
+
 async def persona_invoke(history, *, session_id: str, src_ip: str, username: Optional[str],
                          text: str, interactive: bool, llm_config: dict, logger=None,
                          log_extra: Optional[dict] = None, counts_as_command: bool = True,
@@ -1433,11 +1469,20 @@ async def persona_invoke(history, *, session_id: str, src_ip: str, username: Opt
     ``ack_line``: a line that runs or answers the acknowledge command is answered here and
     reaches neither the model nor its history, the cache or the learned store; other replies
     carry the note while it shows (``ack_mark``), after the history has kept them without
-    it. Its events go to ``logger``, or, without one, on the result as ``ack_events``."""
+    it. A line the probe answers counts against the command budget like any command
+    answered without the model, and past the cap gets the budget reply. Its events go to
+    ``logger``, or, without one, on the result as ``ack_events``."""
     ack_events: list = []
     if counts_as_command and _ack is not None:
-        local, ack_events = ack_line(session_id, src_ip, text, interactive=interactive,
-                                     scenario=scenario, logger=logger, log_extra=log_extra)
+        local, ack_events, refused = _ack_line(
+            session_id, src_ip, text, interactive=interactive, scenario=scenario,
+            logger=logger, log_extra=log_extra,
+            admit=lambda: _count_unmodelled(session_id, src_ip))
+        if refused is not None:
+            result = _budget_refused(refused, interactive, shell_host(scenario), logger,
+                                     log_extra)
+            _ack_emit(ack_events, result, logger, log_extra)
+            return result
         if local is not None:
             host = shell_host(scenario)
             await _tarpit(src_ip)
@@ -1589,18 +1634,14 @@ async def _persona_invoke(history, *, session_id: str, src_ip: str, username: Op
         reason, reservation = "budget_not_initialised", None
     elif _offline_reason or known or local is not None or cached is not None \
             or found is not None or capped:
-        reason = budget.count_command(session_id, src_ip, cached=cached is not None,
-                                      learned=found is not None) \
+        reason = _count_unmodelled(session_id, src_ip, cached=cached is not None,
+                                   learned=found is not None) \
             if counts_as_command else None
         reservation = None
     else:
         reason, reservation = budget.reserve(session_id, src_ip, text, counts_as_command)
     if reason is not None:
-        _log(logger, "Budget exceeded", log_extra, reason=reason)
-        canned = CANNED_INTERACTIVE if interactive else CANNED_NON_INTERACTIVE
-        if winshell.is_windows(host):
-            canned = WINDOWS_CANNED + ("\r\n" if interactive else "\n")
-        return SimpleNamespace(content=canned, budget_exceeded=True, reply_step="budget")
+        return _budget_refused(reason, interactive, host, logger, log_extra)
     if _offline_reason or known:
         await _tarpit(src_ip)
         return SimpleNamespace(content=fallback_reply(text, interactive, username, host, src_ip,

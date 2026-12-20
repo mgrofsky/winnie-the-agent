@@ -40,10 +40,12 @@ def reset_hooks():
 async def telnet_server():
     servers = []
 
-    async def _start(persona=None, accept="after_n", persona_sessions=None):
+    async def _start(persona=None, accept="after_n", persona_sessions=None, max_commands=None):
         writer = EventWriter(None)
         ctx = ListenerContext(writer, bind_host="127.0.0.1", seed="test", persona_history=persona,
                               persona_sessions=persona_sessions)
+        if max_commands is not None:
+            ctx.limits.max_commands_per_connection = max_commands
         settings = ServiceSettings(name="telnet", enabled=True, port=0,
                                    policy=LoginPolicy(accept=accept, after_n_min=2, after_n_max=2))
         ctx.settings["telnet"] = settings
@@ -562,3 +564,45 @@ async def test_telnet_ack_probe_skips_windows_profiles():
             s.close()
     assert "acknowledged" not in text
     assert ack_events(ctx.writer) == []
+
+
+async def test_telnet_ack_probe_canned_shell_stops_at_the_listener_command_limit(telnet_server):
+    number = ack_on()
+    # The login name counts as the connection's first command: three leaves two lines.
+    writer, reader, w = await telnet_server(accept="all", max_commands=3)
+    await raw_login(reader, w)
+    await read_until(reader, b"root@srv01:~# ")
+    for _ in range(2):
+        w.write(f"ack-session {number}\r\n".encode())
+        await read_until(reader, b":~# ")
+    w.write(b"ack-session\r\n")
+    assert await read_until(reader, b"__never__") == b""   # closed, no reply
+    assert any(e["data"].get("reason") == "max_commands_per_connection"
+               for e in events(writer, "limit"))
+    assert len(ack_events(writer, "reaction")) == 2        # one per admitted line
+    for _ in range(40):
+        if ack_events(writer, "close"):
+            break
+        await asyncio.sleep(0.05)
+    assert ack_events(writer, "close")[0]["data"]["ack_commands"] == 2
+
+
+@pytest.mark.parametrize("line", ["ack-session", "ack-session 1"])
+async def test_telnet_ack_probe_persona_path_stops_at_the_budget_command_cap(telnet_server,
+                                                                             line):
+    hooks.set_budget(Budget(BudgetConfig(max_commands_per_session=2)))
+    ack_on()
+    fake = FakeHistory({"": "Last login: Mon Mar  2 09:14:01 2026\nroot@db01:~# "})
+    writer, reader, w = await telnet_server(persona=fake, accept="all")
+    await raw_login(reader, w)
+    await read_until(reader, b"root@db01:~# ")
+    for _ in range(2):
+        w.write(line.encode() + b"\r\n")
+        await read_until(reader, b"db01:~# ")
+    w.write(line.encode() + b"\r\n")
+    rest = await read_until(reader, b"__never__")
+    assert CANNED_INTERACTIVE.encode() in rest
+    assert [c[0]["messages"][0].content for c in fake.calls] == [""]
+    steps = [e["data"].get("step") for e in events(writer, "command")]
+    assert steps == ["ack", "ack", "budget"]
+    assert len(ack_events(writer, "reaction")) == (2 if line != "ack-session" else 0)
