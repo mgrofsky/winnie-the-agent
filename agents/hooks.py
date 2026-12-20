@@ -840,7 +840,7 @@ def ack_mark(session_id: str, content: str, *, prompt_follows: bool) -> tuple[st
 
 def ack_close(session_id: str) -> list:
     """Forget the session's probe state; the "no reaction" event when its replies carried
-    the note and nothing came back."""
+    the note and nothing came back, and the close event of a judged session."""
     _ack_timings.pop(session_id, None)
     if _ack is None:
         return []

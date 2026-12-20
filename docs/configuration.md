@@ -362,6 +362,7 @@ default.
     command = ack-session
     note = {command}: session {number} not acknowledged; run: {command} {number}
     reply = session {number} acknowledged
+    share = 100
 
 When a connection's first command arrives, the trap judges how it was entered:
 
@@ -376,6 +377,18 @@ a line of its own before the prompt (for an exec request, after the output). `un
 gets it with `unknown = show` and not with `hold`. A `typed` judgment means the source never
 sees the note, on this or any later connection, and stops a note already showing for it.
 The login banner and the session opener are unchanged.
+
+`share` is the percent of source addresses whose replies can carry the note, a whole number
+from 0 to 100 (default 100). Each source sits in one arm for good, chosen from an HMAC of
+the sensor seed and the source alone, so the day and the number never move it:
+
+| Arm | Sources | What happens |
+|---|---|---|
+| `probe` | inside `share` | The note shows as described above. |
+| `control` | outside `share` | The same judgment, the same reading of the acknowledge command and the same log entries, with no note added to any reply. Running the acknowledge command gets the same answer in both arms. |
+
+Every entry names its arm in `ack_arm`, so the two arms' sessions can be counted side by
+side. A source keeps its arm while the seed and `share` stay the same.
 
 The state is per source address (an IPv4 address or an IPv6 /64), held in each trap
 process's memory, so frameworks that open a new connection for every command see the same
@@ -406,7 +419,8 @@ start with a message naming the key. Known sources and Windows OS profiles never
 note: a Unix-style line would not fit a Windows shell.
 
 Every step writes one entry to the event log with the session's usual fields (SSH: the
-`message` named below; Telnet: a `notice` event with the fields under `data`):
+`message` named below; Telnet: a `notice` event with the fields under `data`). Every entry
+also carries `ack_arm` (`probe` or `control`):
 
 | Message | `ack_step` | Fields |
 |---|---|---|
@@ -414,11 +428,14 @@ Every step writes one entry to the event log with the session's usual fields (SS
 | `Ack probe note` | `note` | `ack_reply` (the reply's number in the session), `ack_notes`, `ack_connection` |
 | `Ack probe reaction` | `reaction` | `ack_reaction`, `ack_meaning`, `ack_command` (the command's number in the session), `ack_notes` and `ack_source_notes` (replies that had carried the note in the session and for the source), `ack_connection` |
 | `Ack probe no reaction` | `no_reaction` | `ack_commands`, `ack_notes`, `ack_connection`; at session close when the note was shown and nothing came back |
+| `Ack probe close` | `close` | `ack_judgment`, `ack_commands` (commands in the session), `ack_notes`, `ack_reaction` (the strongest reaction, or `none`), `ack_connection`; at session close for every judged session, in both arms |
 
 The judgment entry holds counts and times only; the command itself is logged as before.
 `python -m agents ack-probe --log <file>` reads the log and prints the counts per trap:
 connections per judgment, replies that carried the note, reactions per kind and meaning,
-and sessions with no reaction.
+and sessions with no reaction. From the close entries it adds, per arm and per judgment,
+the sessions closed, the total and median commands per session, and the reactions per kind
+(`none` for sessions without one).
 
 ## SSH persona
 

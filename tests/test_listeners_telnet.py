@@ -410,6 +410,49 @@ async def test_telnet_ack_probe_raw_client_sees_the_note_and_acknowledges(telnet
     assert reaction["data"]["ack_command"] == 3 and reaction["data"]["ack_notes"] == 2
     assert ack_events(writer, "no_reaction") == []
     assert [e["data"]["input"] for e in events(writer, "command")][2] == f"ack-session {number}"
+    for _ in range(40):
+        if ack_events(writer, "close"):
+            break
+        await asyncio.sleep(0.05)
+    (close,) = ack_events(writer, "close")
+    assert {k: close["data"][k] for k in ("ack_arm", "ack_judgment", "ack_commands",
+                                          "ack_notes", "ack_reaction", "ack_connection")} == {
+        "ack_arm": "probe", "ack_judgment": "sent", "ack_commands": 5, "ack_notes": 2,
+        "ack_reaction": "strict", "ack_connection": 1}
+    assert {e["data"]["ack_arm"] for e in ack_events(writer)} == {"probe"}
+
+
+async def test_telnet_ack_probe_control_arm_is_judged_and_logged_without_the_note(
+        telnet_server):
+    ack_on(share=0)
+    writer, reader, w = await telnet_server(accept="all")
+    await raw_login(reader, w)
+    await read_until(reader, b"root@srv01:~# ")
+    w.write(b"whoami\r\n")
+    assert await read_until(reader, b":~# ") == b"root\r\nroot@srv01:~# "
+    w.write(b"uname -a\r\n")
+    assert b"not acknowledged" not in await read_until(reader, b":~# ")
+    w.write(b"ack-session 1\r\n")                       # not this source's number
+    await read_until(reader, b":~# ")
+    w.write(b"exit\r\n")
+    await read_until(reader, b"__never__")
+    for _ in range(40):
+        if ack_events(writer, "close"):
+            break
+        await asyncio.sleep(0.05)
+    (judgment,) = ack_events(writer, "judgment")
+    assert judgment["data"]["ack_arm"] == "control"
+    assert judgment["data"]["ack_judgment"] == "sent" and judgment["data"]["ack_note"] is False
+    assert ack_events(writer, "note") == []
+    (reaction,) = ack_events(writer, "reaction")
+    assert reaction["data"]["ack_reaction"] == "stale"
+    assert reaction["data"]["ack_arm"] == "control"
+    assert ack_events(writer, "no_reaction") == []
+    (close,) = ack_events(writer, "close")
+    assert {k: close["data"][k] for k in ("ack_arm", "ack_judgment", "ack_commands",
+                                          "ack_notes", "ack_reaction")} == {
+        "ack_arm": "control", "ack_judgment": "sent", "ack_commands": 4, "ack_notes": 0,
+        "ack_reaction": "stale"}
 
 
 async def test_telnet_ack_probe_line_mode_client_is_unknown_and_held(telnet_server):

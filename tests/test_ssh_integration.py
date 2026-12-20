@@ -538,6 +538,40 @@ async def test_ack_probe_exec_sees_the_note_until_acknowledged_across_connection
 
 
 @pytest.mark.asyncio
+async def test_ack_probe_control_arm_logs_judgment_and_close_without_the_note(
+        connect, log_records, ack_on):
+    ack_on(share=0)
+    async with await connect() as conn:
+        first = await conn.run("tool-one", check=True)
+    async with await connect() as conn:
+        process = await conn.create_process(term_type="xterm")
+        await asyncio.wait_for(process.stdout.readuntil(PROMPT), timeout=2)
+        process.stdin.write("tool-two\n")
+        output = await asyncio.wait_for(process.stdout.readuntil(PROMPT), timeout=2)
+        process.stdin.write("exit\n")
+        await asyncio.wait_for(process.wait(), timeout=2)
+    assert first.stdout == "ran tool-one\n"
+    assert "ack-session" not in output and output.endswith(PROMPT)
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 3
+    while loop.time() < deadline:
+        closes = [r for r in _ack_events(log_records()) if r["ack_step"] == "close"]
+        if len(closes) == 2:
+            break
+        await asyncio.sleep(0.05)
+    ack = _ack_events(log_records())
+    assert {r["ack_arm"] for r in ack} == {"control"}
+    judgments = [r for r in ack if r["ack_step"] == "judgment"]
+    assert [r["ack_judgment"] for r in judgments] == ["sent", "sent"]
+    assert all(r["ack_note"] is False for r in judgments)
+    assert not [r for r in ack if r["ack_step"] in ("note", "no_reaction")]
+    closes = [r for r in ack if r["ack_step"] == "close"]
+    assert [(r["ack_judgment"], r["ack_notes"], r["ack_reaction"], r["ack_connection"])
+            for r in closes] == [("sent", 0, "none", 1), ("sent", 0, "none", 2)]
+    assert [r["ack_commands"] for r in closes][0] == 1
+
+
+@pytest.mark.asyncio
 async def test_ack_probe_line_sent_whole_gets_the_note_before_the_prompt(
         connect, log_records, ack_on):
     ack_on()

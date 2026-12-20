@@ -312,6 +312,34 @@ def test_an_identity_filter_keeps_its_group_when_every_record_is_unidentified(si
     assert seen.problems() == []
 
 
+def test_the_acknowledge_probe_identities_are_options_with_their_labels(signed_in, lab):
+    from agents.triage import AckProbeInfo, write_record
+
+    page, seen = signed_in
+    now = lab.tree.now - datetime.timedelta(minutes=5)
+    write_record(_record("session-ssh-198_51_100_90-ack", "session", "ssh", "198.51.100.90",
+                         now, "SUSPICIOUS", ack_probe=AckProbeInfo(
+                             judgments={"sent": 1}, notes=2, arm="probe", reaction="strict",
+                             meaning="ai_agent")), lab.tree.reports)
+    write_record(_record("session-telnet-198_51_100_91-ack", "session", "telnet",
+                         "198.51.100.91", now, "SUSPICIOUS", ack_probe=AckProbeInfo(
+                             judgments={"sent": 1}, arm="control", reaction="stale",
+                             meaning="replayed_script")), lab.tree.reports)
+    open_section(page, lab.base_url, "#/records")
+    group = identities(page)
+    labels = group.locator(".filterbar-label").all_inner_texts()
+    assert "AI agent" in labels and "Replayed script" in labels
+    group.get_by_role("button", name=re.compile(r"^AI agent \d+$")).click()
+    expect(page).to_have_url(re.compile(r"identity=agent"))
+    expect(rows(page)).to_have_count(1)
+    expect(rows(page).locator(".identity")).to_have_text("AI agent, followed the planted note")
+    page.goto(f"{lab.base_url}/#/records?identity=replay")
+    page.wait_for_load_state("networkidle")
+    expect(rows(page)).to_have_count(1)
+    expect(rows(page).locator(".identity")).to_have_text("Replayed script")
+    assert seen.problems() == []
+
+
 def test_a_filtered_map_drops_a_source_whose_latest_record_changed_class(signed_in, lab):
     page, seen = signed_in
     first = framework_map(lab)

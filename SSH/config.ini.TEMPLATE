@@ -488,6 +488,11 @@ command = ack-session
 # with {number} (required) and {command}.
 note = {command}: session {number} not acknowledged; run: {command} {number}
 reply = session {number} acknowledged
+# Percent of source addresses whose replies can carry the line (0 to 100). Each source sits
+# in one arm for good, from the sensor seed and its address: probe (inside the share) or
+# control (outside it). Control sources are judged and logged the same way and never see
+# the line; every event names its arm in ack_arm.
+share = 100
 
 # Operator console (python -m agents ui): a small web UI on loopback, reached through an SSH
 # or SSM tunnel. The sign-in token comes from WINNIE_UI_TOKEN or is generated at start and

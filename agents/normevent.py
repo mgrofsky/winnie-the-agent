@@ -24,8 +24,9 @@ Fields (each present only when the line carries it):
   strongest)
 - files: ``file_name``, ``file_sha256``, ``file_size``
 - the acknowledge probe on the SSH and Telnet shells (``agents.ackprobe``; event
-  ``notice``): ``ack_step`` (judgment, note, reaction, no_reaction), ``ack_judgment``
-  (typed, sent, unknown), ``ack_reaction`` (strict, loose, stale), ``ack_meaning``
+  ``notice``): ``ack_step`` (judgment, note, reaction, no_reaction, close), ``ack_arm``
+  (probe, control), ``ack_judgment`` (typed, sent, unknown), ``ack_reaction`` (strict,
+  loose, stale; ``none`` on a close event without a reaction), ``ack_meaning``
   (ai_agent, replayed_script), ``ack_terminal``, ``ack_note``; counts ``ack_chunks``,
   ``ack_keys``, ``ack_backspaces``, ``ack_gap_min_ms``, ``ack_gap_median_ms`` (whole
   milliseconds), ``ack_connection``, ``ack_reply``, ``ack_command``, ``ack_commands``,
@@ -94,8 +95,9 @@ SSH_EVENTS = {
 }
 
 # The acknowledge probe's fields: each word field with the words it may hold.
-ACK_WORDS = {"ack_step": ackprobe.STEPS, "ack_judgment": ackprobe.JUDGMENTS,
-             "ack_reaction": ackprobe.REACTIONS,
+ACK_WORDS = {"ack_step": ackprobe.STEPS, "ack_arm": ackprobe.ARMS,
+             "ack_judgment": ackprobe.JUDGMENTS,
+             "ack_reaction": (*ackprobe.REACTIONS, ackprobe.NO_REACTION),
              "ack_meaning": tuple(sorted(set(ackprobe.MEANING.values())))}
 ACK_COUNTS = ("ack_chunks", "ack_keys", "ack_backspaces", "ack_connection", "ack_reply",
               "ack_command", "ack_commands", "ack_notes", "ack_source_notes")

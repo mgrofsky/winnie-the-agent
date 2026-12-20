@@ -19,7 +19,8 @@ project adds traps, scenarios, triage, source intelligence, response, and detect
 - **Acknowledge probe** (off by default): tells an AI agent from a script on the SSH and
   Telnet shells. A connection whose first command arrives whole sees one extra line on each
   reply asking it to run an acknowledge command with a number; following it marks the
-  source as an AI agent, and an old number marks a replayed script. See
+  source as an AI agent, and an old number marks a replayed script. `share` keeps a
+  control group of sources that are judged and logged the same way without the line. See
   [configuration.md](configuration.md#acknowledge-probe).
 - **MCP server trap**: an unprotected Model Context Protocol server whose decoy tools
   (shell, files, database, secrets, HTTP, email) perform nothing, hand out planted

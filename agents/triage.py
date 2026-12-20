@@ -408,13 +408,15 @@ def feed_match_info(m: object) -> Optional[FeedMatchInfo]:
 class AckProbeInfo(Strict):
     """What the acknowledge probe saw (``agents.ackprobe``): how many connections it judged
     ``typed``, ``sent`` or ``unknown``, how many replies carried its note, the strongest
-    reaction (``strict``, ``loose`` or ``stale``) and what that means (``ai_agent`` or
-    ``replayed_script``). Shown and named in "what this is" only; nothing acts on it."""
+    reaction (``strict``, ``loose`` or ``stale``), what that means (``ai_agent`` or
+    ``replayed_script``) and the source's arm (``probe`` or ``control``, ``[ack_probe]
+    share``). Shown and named in "what this is" only; nothing acts on it."""
     judgments: dict[Literal["typed", "sent", "unknown"], Annotated[int, Field(ge=0)]] = \
         Field(default_factory=dict)
     notes: int = Field(default=0, ge=0)
     reaction: Optional[Literal["strict", "loose", "stale"]] = None
     meaning: Optional[Literal["ai_agent", "replayed_script"]] = None
+    arm: Optional[Literal["probe", "control"]] = None
 
 
 RULE_MATCHES_MAX = 50

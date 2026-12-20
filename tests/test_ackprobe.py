@@ -65,6 +65,12 @@ def test_settings_read_the_operator_wording():
     ({"note": "{number}\tline"}, "note"),
     ({"reply": "{number} }"}, "reply"),
     ({"reply": "{{number}}"}, "reply"),
+    ({"share": "-1"}, "share"),
+    ({"share": "101"}, "share"),
+    ({"share": "50.5"}, "share"),
+    ({"share": "half"}, "share"),
+    ({"share": "0x10"}, "share"),
+    ({"share": "1000"}, "share"),
 ])
 def test_settings_refuse_bad_values(keys, word):
     with pytest.raises(ackprobe.ConfigError) as exc:
@@ -75,6 +81,71 @@ def test_settings_refuse_bad_values(keys, word):
 def test_settings_checked_even_while_off():
     with pytest.raises(ackprobe.ConfigError):
         Settings.from_config(cfg(enabled="false", command="bad word"))
+
+
+@pytest.mark.parametrize("raw, share", [("", 100), ("0", 0), ("100", 100), ("37", 37),
+                                        (" 5 ", 5), ("007", 7)])
+def test_settings_read_the_share(raw, share):
+    assert Settings.from_config(cfg(share=raw)).share == share
+    assert Settings().share == 100
+
+
+# ---- arms --------------------------------------------------------------------------------
+
+SOURCES = [f"198.51.100.{i}" for i in range(1, 201)]
+
+
+def test_share_0_and_100_put_every_source_in_one_arm():
+    assert {ackprobe.arm_for(SEED, k, 0) for k in SOURCES} == {"control"}
+    assert {ackprobe.arm_for(SEED, k, 100) for k in SOURCES} == {"probe"}
+
+
+def test_a_middle_share_splits_sources_and_keeps_each_one_in_its_arm():
+    arms = {k: ackprobe.arm_for(SEED, k, 40) for k in SOURCES}
+    assert arms == {k: ackprobe.arm_for(SEED, k, 40) for k in SOURCES}
+    probe_count = sum(a == "probe" for a in arms.values())
+    assert 50 <= probe_count <= 110                      # 40% of 200, give or take
+    # Raising the share only moves sources from control to probe.
+    wider = {k: ackprobe.arm_for(SEED, k, 60) for k in SOURCES}
+    assert all(wider[k] == "probe" for k, a in arms.items() if a == "probe")
+    assert {ackprobe.arm_for("another-seed", k, 40) for k in SOURCES} == {"probe", "control"}
+    assert arms != {k: ackprobe.arm_for("another-seed", k, 40) for k in SOURCES}
+
+
+def test_the_arm_holds_across_days_connections_and_one_ipv6_network():
+    p, clock = probe(share=50)
+    keyed = {ip: p.open(f"s-{ip}", ip).arm for ip in SOURCES[:40]}
+    assert set(keyed.values()) == {"probe", "control"}
+    clock.now += 3 * DAY
+    assert {ip: p.open(f"t-{ip}", ip).arm for ip in SOURCES[:40]} == keyed
+    assert p.open("v6-a", "2001:db8:1:2::10").arm == p.open("v6-b", "2001:db8:1:2::99").arm
+
+
+def control_ip(p: Probe) -> str:
+    return next(ip for ip in SOURCES if p.arm(ip) == "control")
+
+
+def test_control_arm_is_judged_and_logged_but_never_noted():
+    p, _ = probe(share=50, unknown="show")
+    ip = control_ip(p)
+    s = p.open("c1", ip)
+    (event,) = p.judge(s, "sent", {"ack_chunks": 1})
+    assert event == (ackprobe.JUDGMENT_EVENT, {
+        "ack_step": "judgment", "ack_arm": "control", "ack_judgment": "sent",
+        "ack_connection": 1, "ack_note": False, "ack_chunks": 1})
+    assert p.showing(s) is False
+    assert p.react(s, "tool-a") == (None, None, [])
+    assert p.noted(s) == [] and p.noted(s) == []
+    reaction, _reply, events = p.react(s, "ack-session 1")
+    assert reaction == "stale"
+    assert events[0][1]["ack_arm"] == "control" and events[0][1]["ack_notes"] == 0
+    _, closing = p.close("c1")
+    assert closing == [(ackprobe.CLOSE_EVENT, {
+        "ack_step": "close", "ack_arm": "control", "ack_judgment": "sent",
+        "ack_commands": 2, "ack_notes": 0, "ack_reaction": "stale", "ack_connection": 1})]
+    # A later connection from the same source is still never noted.
+    t = session(p, "c2", ip, "sent")
+    assert p.noted(t) == [] and p.close("c2")[1][0][1]["ack_reaction"] == "none"
 
 
 # ---- the number --------------------------------------------------------------------------
@@ -241,11 +312,33 @@ def test_close_reports_no_reaction_only_after_a_note():
     p.react(s, "id")
     p.noted(s)
     _, events = p.close("c1")
-    assert events == [(ackprobe.NO_REACTION_EVENT, {
-        "ack_step": "no_reaction", "ack_commands": 1, "ack_notes": 1, "ack_connection": 1})]
+    assert events == [
+        (ackprobe.NO_REACTION_EVENT, {
+            "ack_step": "no_reaction", "ack_arm": "probe", "ack_commands": 1, "ack_notes": 1,
+            "ack_connection": 1}),
+        (ackprobe.CLOSE_EVENT, {
+            "ack_step": "close", "ack_arm": "probe", "ack_judgment": "sent",
+            "ack_commands": 1, "ack_notes": 1, "ack_reaction": "none", "ack_connection": 1})]
     t = session(p, "c2", "192.0.2.71", "typed")
     p.noted(t)
+    assert [m for m, _ in p.close("c2")[1]] == [ackprobe.CLOSE_EVENT]
+
+
+def test_close_event_carries_the_strongest_reaction_and_skips_unjudged_sessions():
+    p, _ = probe()
+    s = session(p, "c1", "192.0.2.72", "sent")
+    number = p.today(s.key)
+    p.noted(s)
+    p.react(s, "ack-session 1")
+    p.react(s, f"echo 'ack-session {number}'")
+    p.react(s, "tool-a")
+    _, events = p.close("c1")
+    assert events == [(ackprobe.CLOSE_EVENT, {
+        "ack_step": "close", "ack_arm": "probe", "ack_judgment": "sent", "ack_commands": 3,
+        "ack_notes": 1, "ack_reaction": "loose", "ack_connection": 1})]
+    p.open("c2", "192.0.2.73")                           # opened, never judged
     assert p.close("c2")[1] == []
+    assert p.close("never-opened") == (None, [])
 
 
 # ---- first-line measure ------------------------------------------------------------------
@@ -443,8 +536,8 @@ def sample_log(tmp_path):
     return write_log(tmp_path / "log.jsonl", [
         ssh_line("Authentication success", username="root", password="x"),
         ssh_line("User input", details=b64, interactive=False),
-        ssh_line(ackprobe.JUDGMENT_EVENT, ack_step="judgment", ack_judgment="sent",
-                 ack_terminal=False, ack_chunks=0, ack_keys=0, ack_backspaces=0,
+        ssh_line(ackprobe.JUDGMENT_EVENT, ack_step="judgment", ack_arm="probe",
+                 ack_judgment="sent", ack_terminal=False, ack_chunks=0, ack_keys=0, ack_backspaces=0,
                  ack_connection=1, ack_note=True),
         ssh_line(ackprobe.NOTE_EVENT, ack_step="note", ack_reply=1, ack_notes=1,
                  ack_connection=1),
@@ -452,6 +545,8 @@ def sample_log(tmp_path):
         ssh_line(ackprobe.REACTION_EVENT, ack_step="reaction", ack_reaction="strict",
                  ack_meaning="ai_agent", ack_command=2, ack_notes=1, ack_source_notes=1,
                  ack_connection=1),
+        ssh_line(ackprobe.CLOSE_EVENT, ack_step="close", ack_arm="probe", ack_judgment="sent",
+                 ack_commands=2, ack_notes=1, ack_reaction="strict", ack_connection=1),
         ssh_line("SSH connection closed"),
         telnet_line("Login", ack_step=None),
         telnet_line(ackprobe.JUDGMENT_EVENT, ack_step="judgment", ack_judgment="unknown"),
@@ -469,10 +564,10 @@ def test_sessions_and_records_carry_the_reaction(tmp_path):
 
     parsed = parse_log(sample_log(tmp_path))
     (s,) = parsed.sessions.values()
-    assert s.ack.info() == {"judgments": {"sent": 1}, "notes": 1, "reaction": "strict",
-                            "meaning": "ai_agent"}
+    assert s.ack.info() == {"judgments": {"sent": 1}, "notes": 1, "arm": "probe",
+                            "reaction": "strict", "meaning": "ai_agent"}
     (c,) = parsed.campaigns.values()
-    assert c.ack.info() == {"judgments": {"unknown": 1, "typed": 1}, "notes": 0,
+    assert c.ack.info() == {"judgments": {"unknown": 1, "typed": 1}, "notes": 0, "arm": None,
                             "reaction": "stale", "meaning": "replayed_script"}
     AckProbeInfo.model_validate(s.ack.info())
 
@@ -535,6 +630,58 @@ def test_report_counts_per_trap(tmp_path):
     assert tl["judgments"] == {"typed": 1, "sent": 0, "unknown": 1}
     assert tl["reactions"]["stale"] == 1 and tl["no_reaction"] == 1
     assert json.loads(report["text"]) == {"traps": report["traps"]}
+    assert report["traps"]["ssh"]["arms"]["probe"]["sent"] == {
+        "sessions": 1, "commands": 2, "median_commands": 2,
+        "reactions": {"strict": 1, "loose": 0, "stale": 0, "none": 0}}
     missing = _run(["ack-probe", "--log", str(tmp_path / "none.jsonl"),
                     "--reports-dir", str(tmp_path / "reports")])
     assert "error" in missing["ack-probe"]
+
+
+def test_report_counts_closed_sessions_per_arm_and_judgment(tmp_path):
+    def close(line, arm, judgment, commands, reaction="none"):
+        return line(ackprobe.CLOSE_EVENT, ack_step="close", ack_arm=arm,
+                    ack_judgment=judgment, ack_commands=commands, ack_notes=0,
+                    ack_reaction=reaction, ack_connection=1)
+
+    log = write_log(tmp_path / "arms.jsonl", [
+        close(ssh_line, "probe", "sent", 2, "strict"),
+        close(ssh_line, "probe", "sent", 9),
+        close(ssh_line, "probe", "sent", 4, "loose"),
+        close(ssh_line, "control", "sent", 3),
+        close(ssh_line, "control", "sent", 6, "stale"),
+        close(ssh_line, "control", "typed", 11),
+        close(telnet_line, "probe", "unknown", 1),
+        close(ssh_line, "elsewhere", "sent", 5),                # an arm the probe never writes
+        close(ssh_line, "probe", "sent", "7"),                  # a count that is not a number
+    ])
+    report = ackprobe.report(normevent.normalize(json.loads(x)) for x in
+                             log.read_text().splitlines())
+    ssh = report["traps"]["ssh"]["arms"]
+    assert ssh["probe"]["sent"] == {"sessions": 4, "commands": 15, "median_commands": 3.0,
+                                    "reactions": {"strict": 1, "loose": 1, "stale": 0,
+                                                  "none": 2}}
+    assert ssh["control"]["sent"] == {"sessions": 2, "commands": 9, "median_commands": 4.5,
+                                      "reactions": {"strict": 0, "loose": 0, "stale": 1,
+                                                    "none": 1}}
+    assert ssh["control"]["typed"]["sessions"] == 1
+    assert ssh["control"]["typed"]["median_commands"] == 11
+    assert ssh["probe"]["unknown"] == {"sessions": 0, "commands": 0, "median_commands": 0,
+                                       "reactions": {"strict": 0, "loose": 0, "stale": 0,
+                                                     "none": 0}}
+    assert report["traps"]["telnet"]["arms"]["probe"]["unknown"]["sessions"] == 1
+    assert set(ssh) == {"probe", "control"}
+
+
+def test_normevent_carries_the_arm_and_the_close_step():
+    ev = normevent.normalize(ssh_line(ackprobe.CLOSE_EVENT, ack_step="close", ack_arm="control",
+                                      ack_judgment="typed", ack_commands=4, ack_notes=0,
+                                      ack_reaction="none", ack_connection=3))
+    assert (ev["ack_step"], ev["ack_arm"], ev["ack_reaction"]) == ("close", "control", "none")
+    assert ev["ack_commands"] == 4 and ev["ack_connection"] == 3
+    bad = normevent.normalize(ssh_line(ackprobe.CLOSE_EVENT, ack_step="close", ack_arm="treat",
+                                       ack_reaction="maybe"))
+    assert "ack_arm" not in bad and "ack_reaction" not in bad
+    from agents import sigmamatch
+
+    assert "ack_arm" in sigmamatch.EVENT_FIELDS and "ack_arm" in sigmamatch.NOT_KEYWORD_TEXT

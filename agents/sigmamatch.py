@@ -75,7 +75,8 @@ EVENT_FIELDS = frozenset({
     "sip_method", "sip_uri", "sip_from", "sip_to", "sip_contact", "sip_dialed",
     "hl7_message", "hl7_message_type", "hl7_sending_app", "hl7_sending_facility",
     "hl7_receiving_app", "hl7_receiving_facility", "hl7_version",
-    "ack_step", "ack_judgment", "ack_reaction", "ack_meaning", "ack_terminal", "ack_note",
+    "ack_step", "ack_arm", "ack_judgment", "ack_reaction", "ack_meaning", "ack_terminal",
+    "ack_note",
     "ack_chunks", "ack_keys", "ack_backspaces", "ack_gap_min_ms", "ack_gap_median_ms",
     "ack_connection", "ack_reply", "ack_command", "ack_commands", "ack_notes",
     "ack_source_notes",
@@ -92,7 +93,8 @@ BOOL_FIELDS = frozenset({"success", "ack_terminal", "ack_note"})
 # A keyword (a value with no field) is searched in the event's other text fields.
 NOT_KEYWORD_TEXT = frozenset({"protocol", "event", "time", "session", "sensor", "transport",
                               "site", "signal", "signals", "llm_operation", "llm_route",
-                              "ack_step", "ack_judgment", "ack_reaction", "ack_meaning"})
+                              "ack_step", "ack_arm", "ack_judgment", "ack_reaction",
+                              "ack_meaning"})
 MAX_VALUE = 4096                      # normevent's longest field
 MAX_INT = 2 ** 53
 

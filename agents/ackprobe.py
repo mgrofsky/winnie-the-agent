@@ -26,6 +26,13 @@ Reading the reaction (``parse``):
 
 ``strict`` and ``loose`` mean an AI agent; ``stale`` a replayed script (``MEANING``).
 
+``share`` sets the percent of source addresses that can be shown the note. Each source falls
+in one arm for good: ``probe`` (inside the share) or ``control`` (outside it), from an HMAC of
+the sensor seed and the source key alone (``arm_for``). A ``control`` source is judged, its
+acknowledge command is read and every step is logged as for ``probe``, and its replies never
+carry the note. Every event carries ``ack_arm``; a judged session ends with one
+``Ack probe close`` event in either arm.
+
 Nothing here knows a protocol: the trap supplies the judgment and the reply, and places the
 note. Each step returns events as ``(message, fields)`` for the trap's own log. State lives
 in the trap process's memory, bounded (``MAX_SOURCES``, ``MAX_SESSIONS``) and dropped after
@@ -39,6 +46,7 @@ import datetime
 import hashlib
 import hmac
 import re
+import statistics
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
@@ -51,6 +59,9 @@ JUDGMENTS = ("typed", "sent", "unknown")
 REACTIONS = ("strict", "loose", "stale")
 MEANING = {"strict": "ai_agent", "loose": "ai_agent", "stale": "replayed_script"}
 UNKNOWN_CHOICES = ("show", "hold")
+ARMS = ("probe", "control")
+NO_REACTION = "none"        # ``ack_reaction`` on a close event without a reaction
+DEFAULT_SHARE = 100
 
 DEFAULT_COMMAND = "ack-session"
 DEFAULT_NOTE = "{command}: session {number} not acknowledged; run: {command} {number}"
@@ -72,8 +83,9 @@ JUDGMENT_EVENT = "Ack probe judgment"
 NOTE_EVENT = "Ack probe note"
 REACTION_EVENT = "Ack probe reaction"
 NO_REACTION_EVENT = "Ack probe no reaction"
+CLOSE_EVENT = "Ack probe close"
 EVENTS = {JUDGMENT_EVENT: "judgment", NOTE_EVENT: "note", REACTION_EVENT: "reaction",
-          NO_REACTION_EVENT: "no_reaction"}
+          NO_REACTION_EVENT: "no_reaction", CLOSE_EVENT: "close"}
 STEPS = tuple(EVENTS.values())
 
 Event = tuple[str, dict]
@@ -97,6 +109,17 @@ def enabled_value(raw: Optional[str]) -> bool:
     return _flag(raw, "enabled")
 
 
+def share_value(raw: Optional[str]) -> int:
+    """``[ack_probe] share`` as the probe reads it: a whole percent, 0 to 100 (absent or
+    empty: ``DEFAULT_SHARE``)."""
+    text = (raw or "").strip()
+    if not text:
+        return DEFAULT_SHARE
+    if not text.isdigit() or len(text) > 3 or int(text) > 100:
+        raise ConfigError(f"[{SECTION}] share must be a whole number from 0 to 100")
+    return int(text)
+
+
 def _template(raw: str, key: str) -> str:
     text = raw.strip()
     if not text or len(text) > MAX_TEMPLATE:
@@ -118,12 +141,13 @@ class Settings:
     """``[ack_probe]``: ``enabled`` (off by default), ``unknown`` (``show`` or ``hold``: what
     a connection judged ``unknown`` gets), the acknowledge ``command`` name, the repeated
     ``note`` line and the acknowledged ``reply``; both texts hold ``{number}`` and may hold
-    ``{command}``."""
+    ``{command}``. ``share`` is the percent of source addresses in the ``probe`` arm."""
     enabled: bool = False
     unknown: str = "hold"
     command: str = DEFAULT_COMMAND
     note: str = DEFAULT_NOTE
     reply: str = DEFAULT_REPLY
+    share: int = DEFAULT_SHARE
 
     @classmethod
     def from_config(cls, config: Optional[configparser.ConfigParser]) -> "Settings":
@@ -142,7 +166,8 @@ class Settings:
                               "letters, digits, '-' or '_', starting with a letter")
         note = _template(sec.get("note", fallback=DEFAULT_NOTE, raw=True), "note")
         reply = _template(sec.get("reply", fallback=DEFAULT_REPLY, raw=True), "reply")
-        return cls(enabled, unknown, command, note, reply)
+        share = share_value(sec.get("share", fallback=None))
+        return cls(enabled, unknown, command, note, reply, share)
 
 
 def render(template: str, command: str, number: str) -> str:
@@ -160,6 +185,14 @@ def number_for(seed: str, key: str, day: str) -> str:
     sensor seed, never visitor text."""
     digest = hmac.new(seed.encode(), f"ack|{key}|{day}".encode(), hashlib.sha256).digest()
     return str(1000 + int.from_bytes(digest[:8], "big") % 9000)
+
+
+def arm_for(seed: str, key: str, share: int) -> str:
+    """``probe`` or ``control`` for source ``key``: an HMAC of the sensor seed and the key
+    (never the day or the number) gives a bucket 0 to 99, and buckets below ``share`` are
+    ``probe``. A source keeps its arm while the seed and ``share`` stay the same."""
+    digest = hmac.new(seed.encode(), f"ack-arm|{key}".encode(), hashlib.sha256).digest()
+    return "probe" if int.from_bytes(digest[:8], "big") % 100 < share else "control"
 
 
 # ---- reading the reaction ---------------------------------------------------------------
@@ -208,6 +241,7 @@ def invokes(text: str, command: str) -> bool:
 class SourceAck:
     """What one source address has been shown and done, across its connections."""
     key: str
+    arm: str = "probe"
     number: str = ""            # the number its note carries; "" before any note
     typed: bool = False         # judged typed once: never a note again
     showing: bool = False
@@ -223,6 +257,7 @@ class SessionAck:
     session_id: str
     key: str
     connection: int             # the source's connection count when this one opened
+    arm: str = "probe"
     judgment: Optional[str] = None
     commands: int = 0
     replies: int = 0
@@ -262,7 +297,7 @@ class Probe:
         key = ip_key(src_ip)
         entry = self.sources.pop(key, None)
         if entry is None or now - entry.seen > SOURCE_IDLE_SECONDS:
-            entry = SourceAck(key=key)
+            entry = SourceAck(key=key, arm=self.arm(key))
         entry.seen = now
         self.sources[key] = entry
         self._sweep(now)
@@ -276,7 +311,8 @@ class Probe:
             return found
         src = self.source(src_ip)
         src.connections = _bounded(src.connections + 1)
-        session = SessionAck(session_id, src.key, src.connections, context=dict(context or {}))
+        session = SessionAck(session_id, src.key, src.connections, arm=src.arm,
+                             context=dict(context or {}))
         self.sessions[session_id] = session
         while len(self.sessions) > MAX_SESSIONS:
             self.sessions.popitem(last=False)
@@ -288,10 +324,13 @@ class Probe:
     def _src(self, session: SessionAck) -> SourceAck:
         entry = self.sources.get(session.key)
         if entry is None:
-            entry = SourceAck(key=session.key, seen=self.clock())
+            entry = SourceAck(key=session.key, arm=self.arm(session.key), seen=self.clock())
             self.sources[session.key] = entry
             self._sweep(entry.seen)
         return entry
+
+    def arm(self, key: str) -> str:
+        return arm_for(self.seed, key, self.settings.share)
 
     def today(self, key: str) -> str:
         return number_for(self.seed, key, utc_day(self.clock()))
@@ -324,12 +363,12 @@ class Probe:
         if judgment == "typed":
             src.typed = True
             src.showing = False
-        elif not (src.typed or src.acknowledged):
+        elif src.arm == "probe" and not (src.typed or src.acknowledged):
             if judgment == "sent" or self.settings.unknown == "show":
                 if not src.showing:
                     src.number = self.today(session.key)
                 src.showing = True
-        fields = {"ack_step": "judgment", "ack_judgment": judgment,
+        fields = {"ack_step": "judgment", "ack_arm": session.arm, "ack_judgment": judgment,
                   "ack_connection": session.connection, "ack_note": self.showing(session)}
         fields.update({k: v for k, v in stats.items() if k.startswith("ack_")})
         return [(JUDGMENT_EVENT, fields)]
@@ -347,7 +386,7 @@ class Probe:
                 return None, self.note_text(session), []
             return None, None, []
         events: list[Event] = [(REACTION_EVENT, {
-            "ack_step": "reaction", "ack_reaction": reaction, "ack_meaning": MEANING[reaction],
+            "ack_step": "reaction", "ack_arm": session.arm, "ack_reaction": reaction, "ack_meaning": MEANING[reaction],
             "ack_command": session.commands, "ack_notes": session.notes,
             "ack_source_notes": src.notes, "ack_connection": session.connection})]
         if session.reaction is None or REACTIONS.index(reaction) < REACTIONS.index(
@@ -370,20 +409,30 @@ class Probe:
         src = self._src(session)
         session.notes = _bounded(session.notes + 1)
         src.notes = _bounded(src.notes + 1)
-        return [(NOTE_EVENT, {"ack_step": "note", "ack_reply": session.replies,
+        return [(NOTE_EVENT, {"ack_step": "note", "ack_arm": session.arm,
+                              "ack_reply": session.replies,
                               "ack_notes": session.notes, "ack_connection": session.connection})]
 
     def close(self, session_id: str) -> tuple[Optional[SessionAck], list[Event]]:
         """Forget the session. When its replies carried the note and no reaction came back,
-        one "no reaction" event."""
+        one "no reaction" event; for every judged session, in either arm, one close event
+        last."""
         session = self.sessions.pop(session_id, None)
         if session is None:
             return None, []
+        events: list[Event] = []
         if session.notes and session.reaction is None:
-            return session, [(NO_REACTION_EVENT, {
-                "ack_step": "no_reaction", "ack_commands": session.commands,
-                "ack_notes": session.notes, "ack_connection": session.connection})]
-        return session, []
+            events.append((NO_REACTION_EVENT, {
+                "ack_step": "no_reaction", "ack_arm": session.arm,
+                "ack_commands": session.commands, "ack_notes": session.notes,
+                "ack_connection": session.connection}))
+        if session.judgment is not None:
+            events.append((CLOSE_EVENT, {
+                "ack_step": "close", "ack_arm": session.arm, "ack_judgment": session.judgment,
+                "ack_commands": session.commands, "ack_notes": session.notes,
+                "ack_reaction": session.reaction or NO_REACTION,
+                "ack_connection": session.connection}))
+        return session, events
 
 
 def parse_number(text: str, own: Iterable[str]) -> Optional[str]:
@@ -416,12 +465,15 @@ class AckSeen:
     notes: int = 0
     reaction: Optional[str] = None
     no_reaction: int = 0
+    arm: Optional[str] = None
 
     def add(self, fields: dict) -> None:
         """Fold one event's fields in (attacker-controlled values are checked)."""
         if not isinstance(fields, dict):
             return
         step = fields.get("ack_step")
+        if step in STEPS and self.arm is None and fields.get("ack_arm") in ARMS:
+            self.arm = fields["ack_arm"]
         if step == "judgment":
             j = fields.get("ack_judgment")
             if j in JUDGMENTS:
@@ -443,6 +495,8 @@ class AckSeen:
         self.no_reaction = _bounded(self.no_reaction + other.no_reaction)
         if other.reaction is not None:
             self.add({"ack_step": "reaction", "ack_reaction": other.reaction})
+        if self.arm is None:
+            self.arm = other.arm
 
     def empty(self) -> bool:
         return not (self.judgments or self.notes or self.reaction or self.no_reaction)
@@ -451,16 +505,24 @@ class AckSeen:
         """The record's ``ack_probe`` value, or None when nothing was seen."""
         if self.empty():
             return None
-        return {"judgments": dict(self.judgments), "notes": self.notes,
+        return {"judgments": dict(self.judgments), "notes": self.notes, "arm": self.arm,
                 "reaction": self.reaction,
                 "meaning": MEANING.get(self.reaction) if self.reaction else None}
+
+
+def _closed_row() -> dict:
+    return {"sessions": 0, "commands": 0, "median_commands": 0,
+            "reactions": {r: 0 for r in (*REACTIONS, NO_REACTION)}}
 
 
 def report(events: Iterable[dict]) -> dict:
     """Counts per trap over normalized events (``agents.normevent.normalize``): connections
     judged per judgment, replies that carried the note, reactions per kind and meaning, and
-    sessions closed with no reaction. Events without ``ack_step`` are skipped."""
+    sessions closed with no reaction. ``arms`` holds, per arm and judgment, the close events'
+    counts: sessions closed, total and median commands per session, and reactions per kind
+    (``none`` for a session without one). Events without ``ack_step`` are skipped."""
     traps: dict[str, dict] = {}
+    commands: dict[tuple[str, str, str], list[int]] = {}
     for ev in events:
         step = ev.get("ack_step") if isinstance(ev, dict) else None
         if step not in STEPS:
@@ -469,7 +531,8 @@ def report(events: Iterable[dict]) -> dict:
         t = traps.setdefault(protocol, {
             "judgments": {j: 0 for j in JUDGMENTS}, "notes": 0,
             "reactions": {r: 0 for r in REACTIONS},
-            "meanings": {m: 0 for m in sorted(set(MEANING.values()))}, "no_reaction": 0})
+            "meanings": {m: 0 for m in sorted(set(MEANING.values()))}, "no_reaction": 0,
+            "arms": {a: {j: _closed_row() for j in JUDGMENTS} for a in ARMS}})
         if step == "judgment" and ev.get("ack_judgment") in JUDGMENTS:
             t["judgments"][ev["ack_judgment"]] = _bounded(t["judgments"][ev["ack_judgment"]] + 1)
         elif step == "note":
@@ -480,4 +543,17 @@ def report(events: Iterable[dict]) -> dict:
             t["meanings"][MEANING[reaction]] = _bounded(t["meanings"][MEANING[reaction]] + 1)
         elif step == "no_reaction":
             t["no_reaction"] = _bounded(t["no_reaction"] + 1)
+        elif step == "close" and ev.get("ack_arm") in ARMS \
+                and ev.get("ack_judgment") in JUDGMENTS:
+            row = t["arms"][ev["ack_arm"]][ev["ack_judgment"]]
+            raw = ev.get("ack_commands")
+            n = _bounded(raw) if isinstance(raw, int) and not isinstance(raw, bool) else 0
+            row["sessions"] = _bounded(row["sessions"] + 1)
+            row["commands"] = _bounded(row["commands"] + n)
+            reaction = ev.get("ack_reaction")
+            reaction = reaction if reaction in REACTIONS else NO_REACTION
+            row["reactions"][reaction] = _bounded(row["reactions"][reaction] + 1)
+            commands.setdefault((protocol, ev["ack_arm"], ev["ack_judgment"]), []).append(n)
+    for (protocol, arm, judgment), counts in commands.items():
+        traps[protocol]["arms"][arm][judgment]["median_commands"] = statistics.median(counts)
     return {"traps": {k: traps[k] for k in sorted(traps)}}
