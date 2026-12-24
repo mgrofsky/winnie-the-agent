@@ -62,7 +62,8 @@ def test_every_switch_is_a_listed_key_with_its_effect_and_readers():
     ids = set(switches.BY_ID)
     assert "rules.enabled" not in ids and "actor.model" not in ids
     assert ids == {"indicators.enabled", "behaviours.enabled", "netclass.enabled",
-                   "netclass.names", "rules.yara_scan_events", "rules.stix_feed_store",
+                   "netclass.names", "engage.enabled", "rules.yara_scan_events",
+                   "rules.stix_feed_store",
                    "actor.enabled", "suricata.show_titles"}
 
 
@@ -132,6 +133,8 @@ def test_written_values_read_as_written_in_every_parser(tmp_path):
         assert actor.ActorSettings.from_config(cp).enabled is on
         assert actor.ActorSettings.from_config(cp).model is False      # not switched
         assert suricata.SuricataSettings.from_config(cp).show_titles is on
+        from agents import engage
+        assert engage.enabled(cp) is on
 
 
 def _module_reads(cp, switch, tmp_path):
@@ -154,6 +157,9 @@ def _module_reads(cp, switch, tmp_path):
         return behaviours.from_config(cp) is not None
     if switch.section == "netclass":
         return getattr(netclass.NetSettings.from_config(cp), switch.key)
+    if switch.id == "engage.enabled":
+        from agents import engage
+        return engage.enabled(cp)
     try:
         rs = rulematch.RulesSettings.from_config(cp, tmp_path, REPO / "detections")
     except rulematch.ConfigError:

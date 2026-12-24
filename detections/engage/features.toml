@@ -1,0 +1,177 @@
+# The MITRE Engage activities each sensor feature carries out (agents/engage.py).
+#
+# One table per feature: a short label, the activity ids (from matrix.json) and one line on
+# why the activity's MITRE description fits. The table names are fixed in code, which also
+# decides when a feature applies: to a record, from fields the record already has, or
+# sensor-wide (scenario_identity, os_profiles, response_playbooks, otx_exchange,
+# actor_assessment, stix_export), counted for coverage and never claimed for one record.
+
+[event_log]
+label = "Event log"
+activities = ["EAC0002"]
+why = "Every connection, request and reply of every trap is written to one JSON event log that triage reads."
+
+[session_log]
+label = "Login and command log"
+activities = ["EAC0003"]
+why = "Login attempts, accepted logins and every command or request after them are logged per session."
+
+[ssh_shell]
+label = "SSH shell"
+activities = ["EAC0005"]
+why = "A decoy SSH server that accepts logins and answers a shell."
+
+[telnet_trap]
+label = "Telnet trap"
+activities = ["EAC0005"]
+why = "A decoy Telnet login and shell."
+
+[ftp_trap]
+label = "FTP trap"
+activities = ["EAC0005"]
+why = "A decoy FTP server with a fake file tree after login."
+
+[mysql_trap]
+label = "MySQL trap"
+activities = ["EAC0005"]
+why = "A decoy MySQL server that takes logins and answers queries from fake tables."
+
+[postgres_trap]
+label = "PostgreSQL trap"
+activities = ["EAC0005"]
+why = "A decoy PostgreSQL server that takes logins and answers queries from fake tables."
+
+[mssql_trap]
+label = "SQL Server trap"
+activities = ["EAC0005"]
+why = "A decoy Microsoft SQL Server that takes logins and answers queries from fake tables."
+
+[redis_trap]
+label = "Redis trap"
+activities = ["EAC0005"]
+why = "A decoy Redis server with a fake keyspace that answers the takeover chain."
+
+[smtp_trap]
+label = "SMTP trap"
+activities = ["EAC0005"]
+why = "A decoy mail submission server that captures logins and messages and never relays."
+
+[sip_trap]
+label = "SIP trap"
+activities = ["EAC0005"]
+why = "A decoy PBX that accepts fake registrations and takes call attempts."
+
+[http_trap]
+label = "HTTP trap"
+activities = ["EAC0005"]
+why = "Decoy web applications built from the scenario."
+
+[s3_trap]
+label = "S3 storage trap"
+activities = ["EAC0005"]
+why = "A decoy S3-compatible storage endpoint with the scenario's buckets and objects."
+
+[mllp_trap]
+label = "HL7 MLLP trap"
+activities = ["EAC0005"]
+why = "A decoy HL7 interface engine that acknowledges and answers messages."
+
+[llm_trap]
+label = "Model server trap"
+activities = ["EAC0005", "EAC0023"]
+why = "A decoy model server presented as unprotected (no authentication), answering inventory and generation routes."
+
+[mcp_trap]
+label = "MCP server trap"
+activities = ["EAC0005", "EAC0023"]
+why = "A decoy MCP server presented as unprotected, offering decoy tools, resources and prompts."
+
+[persona_replies]
+label = "Persona shell replies"
+activities = ["EAC0014", "EAC0015"]
+why = "After a login the shell answers discovery commands with the made-up host's output, from the persona model or the deterministic shell."
+
+[lure_files]
+label = "Lure files"
+activities = ["EAC0005"]
+why = "The HTTP trap served a planted .env, Git or AWS credentials file."
+
+[scenario_lures]
+label = "Scenario lures"
+activities = ["EAC0005"]
+why = "A request reached one of the scenario's lures (pages, documents or routes planted to be found)."
+
+[honeytokens]
+label = "Honeytokens"
+activities = ["EAC0005"]
+why = "A planted credential, key or secret came back from the source."
+
+[sites]
+label = "Scenario sites"
+activities = ["EAC0006"]
+why = "The sensor answers as different applications by the host name a client asks for."
+
+[ack_probe]
+label = "Acknowledge probe"
+activities = ["EAC0005"]
+why = "Shell replies carried a planted note asking the reader to acknowledge it, to tell an AI agent from a script."
+
+[captured_files]
+label = "Captured uploads"
+activities = ["EAC0003"]
+why = "Files and objects the source wrote are recorded, and uploads are kept in the quarantine with their hash."
+
+[rule_matching]
+label = "Rule matching"
+activities = ["EAC0004"]
+why = "Sigma, YARA, STIX and Suricata rules were matched against the source's recorded traffic and uploads."
+
+[behaviour_rules]
+label = "Behaviour and indicator rules"
+activities = ["EAC0004"]
+why = "The source's requests and sessions matched the shipped or operator behaviour rules or indicators."
+
+[threat_feeds]
+label = "Threat feeds"
+activities = ["SAC0004"]
+why = "An enabled threat feed held the source address or an upload's hash."
+
+[malwarebazaar]
+label = "MalwareBazaar lookup"
+activities = ["SAC0004"]
+why = "MalwareBazaar knew a captured upload's hash."
+
+[internetdb]
+label = "InternetDB lookup"
+activities = ["SAC0004"]
+why = "Shodan InternetDB's answer about the source address is on the record."
+
+[scenario_identity]
+label = "Scenario identity"
+activities = ["EAC0011", "EAC0015"]
+why = "Every trap answers with the scenario's company, host names, banners, files and data, which support one story."
+
+[os_profiles]
+label = "OS profile"
+activities = ["EAC0015"]
+why = "The OS profile sets the operating system and version every trap reveals."
+
+[response_playbooks]
+label = "Response playbooks"
+activities = ["EAC0005", "EAC0016"]
+why = "Playbook steps plant a per-source token, delay every reply to a source and, after approval, block it."
+
+[otx_exchange]
+label = "OTX exchange"
+activities = ["SAC0004"]
+why = "Confirmed indicators go to an AlienVault OTX pulse, and OTX pulses naming them are read back."
+
+[actor_assessment]
+label = "Actor assessment"
+activities = ["SAC0004"]
+why = "Each source's records are assessed for what kind of actor it looks like."
+
+[stix_export]
+label = "STIX export"
+activities = ["SAC0004"]
+why = "What the sensor saw is written as a STIX 2.1 bundle for other tools."

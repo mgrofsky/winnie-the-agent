@@ -80,6 +80,7 @@ Every page under `docs/` is listed in [docs/README.md](docs/README.md).
 - Token budgets in code for every model call, and learned replies that answer repeats without one.
 - One validated triage record per SSH session or trap campaign, and a daily digest.
 - Tool and behavior rules in editable data files, shown beside the judgement.
+- MITRE Engage labels: the Engage activities the sensor carried out for each record, paired with its ATT&CK techniques.
 - Optional source intelligence: location, network class, reverse DNS, Shodan, and threat feeds.
 - Response playbooks for tarpits, per-source honeytokens, notifications, and approved blocks.
 - A tuner that adds the accounts and lure files attackers go for, in a versioned overlay.
@@ -233,4 +234,6 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 MIT. See [LICENSE](LICENSE). This project is based on
 [DECEIVE](https://github.com/Cisco-Talos/DECEIVE) by Cisco Talos / Splunk, released under the
-MIT License; the original copyright notice is kept in `LICENSE`.
+MIT License; the original copyright notice is kept in `LICENSE`. The MITRE Engage data in
+`detections/engage/matrix.json` comes from [mitre/engage](https://github.com/mitre/engage)
+under the Apache License 2.0, with its license text in `detections/engage/LICENSE`.

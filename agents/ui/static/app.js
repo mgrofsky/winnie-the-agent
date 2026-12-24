@@ -73,6 +73,8 @@
     ["automated", "Automated scanning or botnet"], ["low_skill", "Low-skill operator"],
     ["experienced", "Experienced operator"], ["tracked_group", "Linked to a tracked group"]];
   const ACTOR_KEYS = ACTORS.map(([key]) => key);
+  // A MITRE Engage activity id (agents/engage.py): an engagement or a strategic activity.
+  const ENGAGE_RE = /^(EAC|SAC)\d{4}$/;
   const ACTOR_CATEGORIES = [["network", "Network"], ["location", "Location"],
     ["prior_activity", "Prior activity"], ["tactics", "Tactics"], ["tooling", "Tooling"],
     ["behaviour", "Behaviour"]];
@@ -2094,24 +2096,26 @@
 
   // The filter values the bar sets, every one cleared by "Clear all".
   const SIGNAL_KINDS = ["behaviour", "indicator", "feed", "rule"];
-  const BAR_PARAMS = ["actor", "identity", "net", "framework", "technique", ...SIGNAL_KINDS, "signal"];
+  const BAR_PARAMS = ["actor", "identity", "net", "framework", "technique", "engage", ...SIGNAL_KINDS, "signal"];
 
   // The filter bar's values of a route: a framework name, a technique id, one behaviour,
   // indicator, feed and rule id, an id of any of those kinds (`signal`, from older links),
-  // an identity class, a network class and an actor assessment key, each kept only when it
-  // has the server's form.
+  // an identity class, a network class, an actor assessment key and a MITRE Engage activity
+  // id, each kept only when it has the server's form.
   function signalFilters(params) {
     const framework = (params.get("framework") || "").trim();
     const technique = (params.get("technique") || "").trim().toUpperCase();
     const identity = (params.get("identity") || "").trim();
     const net = (params.get("net") || "").trim();
     const actor = (params.get("actor") || "").trim();
+    const engage = (params.get("engage") || "").trim();
     const out = {
       framework: FRAMEWORK_RE.test(framework) ? framework : "",
       technique: TECHNIQUE_RE.test(technique) ? technique : "",
       identity: IDENTITY_CLASSES.includes(identity) ? identity : "",
       net: NETCLASS_KEYS.includes(net) ? net : "",
       actor: ACTOR_KEYS.includes(actor) ? actor : "",
+      engage: ENGAGE_RE.test(engage) ? engage : "",
     };
     for (const key of [...SIGNAL_KINDS, "signal"]) {
       const v = (params.get(key) || "").trim();
@@ -2177,7 +2181,8 @@
   let barReturn = null;
 
   // The filter bar's options from the list answer's facets, one group per kind: "Actor"
-  // (actor assessments of the sources, when there are any), "What this is" (identity classes), "Network" (network classes), Frameworks, Techniques, Behaviours
+  // (actor assessments of the sources, when there are any), "What this is" (identity classes), "Network" (network classes), Frameworks, Techniques, Engage
+  // (MITRE Engage activities), Behaviours
   // (with the trap signals), Indicators, Feeds (with malware families) and Rules (with the
   // ATT&CK techniques rules name). An option sets its group's filter in the route hash, so
   // one option of each group can be on together; its count is the number of records it
@@ -2230,6 +2235,12 @@
       if (TECHNIQUE_RE.test(str(x.id))) techs.add("technique", x.id, (x.id + " " + str(x.name)).trim(), x.records, "", "");
     }
     if (f.technique) techs.add("technique", f.technique, f.technique, 0, "", "");
+    // MITRE Engage activities the sensor carried out (present with the labels on).
+    const engage = make();
+    for (const x of arr(fx.engage).map(obj)) {
+      if (ENGAGE_RE.test(str(x.id))) engage.add("engage", x.id, (x.id + " " + str(x.name)).trim(), x.records, "", "");
+    }
+    if (f.engage) engage.add("engage", f.engage, f.engage, 0, "", "");
     // Each signal kind's options, under a sub-heading when the group holds two: trap signals
     // after the behaviours, malware families after the feeds, and the ATT&CK techniques
     // rules name after the rules.
@@ -2263,6 +2274,7 @@
       { key: "net", name: "Network", opts: nets.opts },
       { key: "framework", name: "Frameworks", opts: fws.opts },
       { key: "technique", name: "Techniques", opts: techs.opts },
+      { key: "engage", name: "Engage", opts: engage.opts },
       { key: "behaviour", name: "Behaviours", opts: kinds.behaviour.opts },
       { key: "indicator", name: "Indicators", opts: kinds.indicator.opts },
       { key: "feed", name: "Feeds", opts: kinds.feed.opts },
@@ -2667,6 +2679,8 @@
         iocs.map((i) => ({ cells: [str(i.type), el("span", { cls: "mono wrap", text: str(i.value) })] })), { short: true })
       : empty("None extracted."));
     out.push(el("div", "grid-2", tech.node, iocSection.node));
+    const engageSection = engageView(data.engage);
+    if (engageSection) out.push(engageSection);
 
     const creds = section("Credentials tried");
     creds.body.append(credentials(obj(r.credentials)));
@@ -2751,6 +2765,31 @@
     const services = arr(st.services).map(str).filter(Boolean);
     return str(st.name) + ": " + when + ", count " + num(st.count) +
       (services.length ? ", on " + services.join(", ") : "");
+  }
+
+  // The MITRE Engage activities the sensor carried out for a record (agents/engage.py):
+  // activity, approaches, goals and the record's ATT&CK techniques MITRE maps to it.
+  // Nothing when the server sends no list (the labels are off).
+  function engageView(list) {
+    if (!Array.isArray(list)) return null;
+    const names = (xs) => arr(xs).map(obj).map((x) => (str(x.id) + " " + str(x.name)).trim()).join(", ");
+    const techniques = (xs) => {
+      const ids = arr(xs).map(obj).map((t) => str(t.id)).filter((t) => TECHNIQUE_RE.test(t));
+      return ids.length ? el("span", { cls: "mono wrap", text: ids.join(", ") }) : "-";
+    };
+    const rows = list.map(obj).filter((a) => ENGAGE_RE.test(str(a.id))).slice(0, 60).map((a) => ({ cells: [
+      el("span", null, mono(str(a.id)), " " + str(a.name)),
+      names(a.approaches) || "-",
+      names(a.goals) || "-",
+      techniques(a.techniques),
+      arr(a.features).map(obj).map((f) => str(f.label)).filter(Boolean).join(", ") || "-",
+    ] }));
+    const box = section("Engage", { flush: true });
+    box.body.append(rows.length
+      ? table([{ label: "Activity" }, { label: "Approach" }, { label: "Goal" }, { label: "ATT&CK techniques" },
+        { label: "Carried out by" }], rows, { short: true })
+      : empty("No MITRE Engage activity."));
+    return box.node;
   }
 
   // From a record to its raw events: a session's own view, or a campaign's source and

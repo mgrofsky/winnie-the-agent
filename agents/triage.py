@@ -2889,12 +2889,14 @@ def _day_of(r: TriageRecord) -> Optional[str]:
 
 def digest(reports_dir: os.PathLike | str, day: Optional[str] = None, dry_run: bool = False,
            geo: Optional[GeoLookupFn] = None,
-           kinds: Optional[Mapping[str, str]] = None, titles=None, known=None) -> str:
+           kinds: Optional[Mapping[str, str]] = None, titles=None, known=None,
+           engage=None) -> str:
     """The day's Markdown digest. With ``geo``, a record written without a place gets one
     looked up now for its "Who" line (stored places are used as they are). ``kinds`` maps
     behaviour rule ids to kinds, as ``RuleSet.kinds`` gives them, for older records.
     ``titles`` (``ruletitles.TitlePolicy``) hides the rule titles of the sources it names.
-    Records of a ``known`` source are left out."""
+    Records of a ``known`` source are left out. With ``engage`` (``agents.engage.Engage``)
+    one line names the MITRE Engage activities carried out that day."""
     from agents import ruletitles
 
     reports_dir = Path(reports_dir)
@@ -2931,6 +2933,13 @@ def digest(reports_dir: os.PathLike | str, day: Optional[str] = None, dry_run: b
     if signals:
         lines += ["", "## High-signal events", ""]
         lines += [f"- {_md(k, 40)}: {v}" for k, v in signals.most_common()]
+
+    if engage is not None and records:
+        from agents import engage as engage_mod
+
+        line = engage_mod.digest_line(records, engage)
+        if line:
+            lines += ["", "## MITRE Engage", "", line]
 
     limits = sensor_limit_totals(reports_dir, day)
     if limits:

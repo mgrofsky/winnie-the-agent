@@ -67,6 +67,13 @@ project adds traps, scenarios, triage, source intelligence, response, and detect
   multi-stage chain, an AI agent or a replayed script from the acknowledge probe, a probe
   shape, another behaviour, a framework, a tool, a research scanner, or unidentified), and
   the console's Records and map filter by it.
+- **MITRE Engage labels**: every record lists the MITRE Engage activities the sensor carried
+  out for it (Lures, Network Monitoring, Information Manipulation, ...), with their
+  approaches and goals and the record's ATT&CK techniques MITRE maps to each. The console
+  shows them on the record page and filters Records by them, the digest adds one line, and
+  `python -m agents engage` reports coverage over a day or all records, with the
+  activities the sensor does not carry out. Worked out from local data files when a record
+  is read. See [engage.md](engage.md).
 
 ## Source intelligence
 

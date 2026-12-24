@@ -13,6 +13,7 @@ Back to the [README](../README.md).
 - [Logs](logs.md): the event log format.
 - [Operator console](console.md): the local web console, its screens and keys.
 - [Actor assessment](actor-assessment.md): one assessment per source, its format, labels, confidence and evidence.
+- [MITRE Engage labels](engage.md): the Engage activities the sensor carries out per record, their ATT&CK pairing, coverage, and the report.
 - [Export formats and integrations](integrations.md): output files, outbound connectors, feeds, and rule sources.
 - [Portable formats](portable-formats.md): Sigma rule drafts and the STIX 2.1 bundle.
 - [Blocking](blocking.md): Approve and Enforce, the blocklist files, and how to pull them.

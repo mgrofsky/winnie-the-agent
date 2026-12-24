@@ -39,7 +39,7 @@ for entry in (ROOT, TESTS):
 
 from ui_fixture import LAB_NETS, FakeGeo, Tree, build_tree  # noqa: E402
 
-from agents import knownsources  # noqa: E402
+from agents import engage, knownsources  # noqa: E402
 from agents.addresses import public_for_tests  # noqa: E402
 from agents.behaviours import load_rules  # noqa: E402
 from agents.feeds import FeedsSettings  # noqa: E402
@@ -241,6 +241,8 @@ def start(root: Path | str, port: int = 0, token: str = "",
                   # [indicators] and [behaviours] on, as a console started from
                   # config.ini has them.
                   indicators=load_indicators(), behaviours=load_rules(),
+                  # [engage] on, its default.
+                  engage=engage.load(),
                   actions=actions, configuration=lab_configuration(),
                   **({"known_sources": known_sources} if known_sources is not None else {}),
                   **({"switch_config": switch_config} if switch_config is not None else {}))

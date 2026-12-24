@@ -1,6 +1,6 @@
 """CLI: python -m agents {triage,respond,digest,tune,detect,ship,run-all,queue,approve,reject,unblock,
 enforce,playbooks,ui,stix,learned,analyses,behaviours,netclass,wordlists,feeds,bazaar,otx,
-rules,ack-probe}.
+rules,ack-probe,engage}.
 
 Directories:
 - ``--data-dir``: the front-ends' data directory (log, sensor seed). Only read here, except
@@ -52,6 +52,11 @@ and triage puts the stored matches on each record.
 ``ack-probe`` reads the log and counts the acknowledge probe's events per trap: connections
 judged typed, sent or unknown, replies that carried the note, reactions (strict, loose,
 stale) and sessions that closed with no reaction (``agents.ackprobe``). It reads only.
+
+``engage`` reports the MITRE Engage activities the sensor carried out over the triage records
+(``--day`` for one day, ``--json`` for JSON): records per activity, approach and goal, the
+ATT&CK techniques each activity paired, the activities carried out sensor-wide and those no
+feature carries out (``agents.engage``). It reads only.
 
 ``enforce <address>`` moves one tracked blocklist entry to enforced (``[respond]
 track_before_enforce``).
@@ -288,6 +293,11 @@ def _ui(args, cp: ConfigParser, base: Path, *, data_dir: Path, reports: Path, st
         fresh, _base, error = _load_config(args.config)
         return None if error else fresh
     from agents.actor import enabled as actor_enabled
+    from agents import engage
+
+    engage_data, engage_why = engage.from_config(cp)
+    if engage_data is None and not engage_why.startswith("off"):
+        log.warning("console: no Engage labels: %s", engage_why)
 
     # The indicators: [indicators] and the operator's file in the state folder, re-read when
     # the file changes.
@@ -340,7 +350,8 @@ def _ui(args, cp: ConfigParser, base: Path, *, data_dir: Path, reports: Path, st
               known_published=knownsources.published_path(cp, base, args.overlay)
               is not None,
               actions=settings.actions, configuration=configuration,
-              switch_config=switch_config, switch_running=switch_running)
+              switch_config=switch_config, switch_running=switch_running,
+              engage=engage_data)
     try:
         serve(settings, api)
     except (ValueError, OSError) as exc:
@@ -526,6 +537,37 @@ def _ack_probe(log_path: Optional[str]) -> dict:
     return {"text": json.dumps(report, indent=2), **report}
 
 
+def _engage(cp: ConfigParser, reports: Path, known, day: Optional[str],
+            as_json: bool) -> dict:
+    """``engage``: the MITRE Engage coverage over the triage records in ``reports`` (records
+    of known sources left out), or one day's with ``--day``. Read only. The report is printed
+    under ``text``, as plain text or with ``--json`` as JSON."""
+    import datetime
+
+    from agents import engage
+    from agents.triage import _day_of, load_records
+
+    if day is not None:
+        try:
+            if len(day) != 10:
+                raise ValueError
+            datetime.date.fromisoformat(day)
+        except ValueError:
+            return {"error": "--day must be YYYY-MM-DD"}
+    try:
+        data = engage.load()
+    except engage.DataError as exc:
+        return {"error": str(exc)[:200]}
+    records = [r for r in load_records(reports, known)
+               if day is None or _day_of(r) == day]
+    report = engage.coverage(records, data)
+    report["enabled"] = engage.enabled(cp)
+    if day is not None:
+        report["day"] = day
+    shown = json.dumps(report, indent=2) if as_json else engage.text(report, day)
+    return {"text": shown, **report}
+
+
 def _wordlists(cp: ConfigParser, action: Optional[str], transport=None,
                resolver=None) -> dict:
     """``wordlists fetch`` downloads each rule data file the behaviour rules pin into the
@@ -707,7 +749,7 @@ def _known(cp: ConfigParser, state: Path, target: Optional[str],
 # [respond] never_act_on does, rather than judge, act on or share a known source.
 _KNOWN_REQUIRED = ("triage", "respond", "digest", "tune", "detect", "ship", "run-all",
                    "queue", "approve", "reject", "unblock", "enforce", "ui", "stix",
-                   "behaviours", "bazaar", "otx", "rules", "match", "actors")
+                   "behaviours", "bazaar", "otx", "rules", "match", "actors", "engage")
 # Pipeline commands: each publishes the console's known sources for the traps
 # (``knownsources.publish_console``) once it has read them, unless ``_publishes_known``
 # finds the run reads only.
@@ -845,7 +887,8 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
                                             "enforce", "playbooks", "ui", "stix", "learned",
                                             "analyses", "behaviours", "netclass",
                                             "wordlists", "feeds", "bazaar", "otx", "rules",
-                                            "match", "known", "actors", "ack-probe"])
+                                            "match", "known", "actors", "ack-probe",
+                                            "engage"])
     parser.add_argument("target", nargs="?", help="approval id for approve / reject; address "
                                                   "or network for unblock; address for "
                                                   "enforce; fetch or verify for wordlists; "
@@ -881,7 +924,8 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
                         help="tune: restore the overlay as it was before snapshot N")
     parser.add_argument("--max-llm-calls", type=int, default=None)
     parser.add_argument("--max-changes", type=int, default=None)
-    parser.add_argument("--day", default=None, help="digest day YYYY-MM-DD (default today, UTC)")
+    parser.add_argument("--day", default=None, help="digest day YYYY-MM-DD (default today, "
+                                                    "UTC); engage: only records of this day")
     parser.add_argument("--by", default=None,
                         help="approve/reject/unblock/enforce: who decided (default: OS user); ui: the "
                              "operator label (default [ui] operator)")
@@ -929,7 +973,8 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
                         help="approve / reject --all: only items for this source; actors: "
                              "print this source's assessment")
     parser.add_argument("--json", action="store_true",
-                        help="actors --source: print the assessment as JSON")
+                        help="actors --source: print the assessment as JSON; engage: print "
+                             "the report as JSON")
     parser.add_argument("--source-state", default=None, help="per-source state file "
                         "(default $WINNIE_SOURCE_STATE or <repo>/decoy/source_state.json)")
     # Intermixed: a flag between or before the positionals ("feeds fetch --force <id>")
@@ -948,7 +993,7 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
         (["--force"] if args.force and args.command not in ("feeds", "bazaar", "otx")
          else []) + \
         (list(args.more) if not decide else []) + (filters if not decide else [])
-    if args.json and args.command != "actors":
+    if args.json and args.command not in ("actors", "engage"):
         stray.append("--json")
     if args.test is not None and args.command != "otx":
         stray.append("--test")
@@ -1074,6 +1119,9 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
         return results
     if args.command == "ack-probe":
         results["ack-probe"] = _ack_probe(log_path)
+        return results
+    if args.command == "engage":
+        results["engage"] = _engage(cp, reports, known, args.day, args.json)
         return results
     if args.command == "feeds":
         results["feeds"] = _feeds(cp, args, state, detections)
@@ -1776,8 +1824,14 @@ def _run(argv=None, rotation: Optional[dict] = None) -> dict:
             from agents.triage import digest
 
             def _digest():
+                from agents import engage
+
+                labels, why = engage.from_config(cp)
+                if labels is None and not why.startswith("off"):
+                    log.warning("digest: no Engage line: %s", why)
                 text = digest(reports, day=args.day, dry_run=args.dry_run, geo=_geo(),
-                              kinds=_rule_kinds(cp), titles=_titles(), known=known)
+                              kinds=_rule_kinds(cp), titles=_titles(), known=known,
+                              engage=labels)
                 if args.dry_run or args.command == "digest":
                     print(text)
                 return "printed" if args.dry_run else "written"
@@ -1855,7 +1909,7 @@ def log_rotation_status(results: dict, *, log_path, state, readers, local=None,
 def main(argv=None) -> int:
     results = run(argv)
     for name in ("learned", "analyses", "behaviours", "wordlists", "feeds", "bazaar", "otx",
-                 "rules", "approvals", "known", "actors", "ack-probe"):
+                 "rules", "approvals", "known", "actors", "ack-probe", "engage"):
         item = results.get(name)
         if isinstance(item, dict) and "text" in item:
             print(item.pop("text"))
