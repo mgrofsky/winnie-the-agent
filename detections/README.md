@@ -253,6 +253,27 @@ precedence are in [operations.md](../docs/operations.md#what-kind-of-network).
 Check them with `python -m agents netclass --validate`. A file that does not validate is
 left out whole and logged.
 
+## MITRE Engage
+
+`detections/engage/` holds the data behind the MITRE Engage labels
+([docs/engage.md](../docs/engage.md)): which Engage activities the sensor carried out for a
+record, worked out when the record is read.
+
+- `matrix.json`: the MITRE Engage v1.0 matrix from
+  [mitre/engage](https://github.com/mitre/engage) at commit
+  `5ae09f6f7511ebb6d35d70a9107490900380d3d8`, reduced to `goals`, `approaches` and
+  `activities` (id, name, short description, and for activities `type`: Engagement or
+  Strategic), `goal_approaches` and `approach_activities` (id pairs), and
+  `activity_techniques` (the ATT&CK technique ids MITRE maps to each activity, from its
+  `attack_mapping.json`). 5 goals, 9 approaches, 31 activities, 596 activity-technique
+  pairs over 175 techniques. `source` names the repository, commit and license.
+- `features.toml`: one table per sensor feature with `label`, `activities` (ids from
+  `matrix.json`) and `why` (one line on why the activity's description fits). The table
+  names are fixed in `agents/engage.py`, which also decides when each applies.
+- `LICENSE`: the Apache License 2.0, under which MITRE publishes the Engage data.
+
+Both files are validated when first read: bounded sizes, every id known, no unknown keys.
+
 ## Threat feeds
 
 `detections/feeds/catalog.toml` lists the threat feeds Winnie can fetch, every one off. The

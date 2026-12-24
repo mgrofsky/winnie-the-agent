@@ -21,7 +21,8 @@ from ui_fixture import add_signal_records  # noqa: E402
 pytestmark = pytest.mark.browser
 
 MANY = 40
-GROUPS = ("What this is", "Network", "Frameworks", "Techniques", "Behaviours", "Indicators")
+GROUPS = ("What this is", "Network", "Frameworks", "Techniques", "Engage", "Behaviours",
+          "Indicators")
 EVERY_GROUP = GROUPS + ("Feeds", "Rules")
 
 
@@ -318,6 +319,7 @@ def test_a_narrow_screen_wraps_every_group_and_gets_a_full_width_panel(signed_in
         fx["networks"] = [{"class": "cloud", "records": 2}]
         fx["frameworks"] = [{"name": "ARTEX", "records": 2}]
         fx["techniques"] = [{"id": "T1110", "name": "Brute Force", "records": 3}]
+        fx["engage"] = [{"id": "EAC0005", "name": "Lures", "records": 3}]
         fx["signals"] = many_signals() + OTHER_KINDS
         route.fulfill(response=response, json=data)
 
@@ -325,7 +327,7 @@ def test_a_narrow_screen_wraps_every_group_and_gets_a_full_width_panel(signed_in
     page.set_viewport_size({"width": 380, "height": 800})
     page.goto(f"{lab.base_url}/#/records?framework=ARTEX&technique=T1110&net=cloud"
               "&identity=behaviour&behaviour=synthetic-signal-07&indicator=synthetic-signal-08"
-              "&feed=feed.example-drop&rule=attack.t1105")
+              "&feed=feed.example-drop&rule=attack.t1105&engage=EAC0005")
     page.wait_for_load_state("networkidle")
     expect(bar(page).locator(".filterbar-chip")).to_have_count(len(EVERY_GROUP))
     expect(bar(page).locator(".filterbar-button")).to_have_count(len(EVERY_GROUP))

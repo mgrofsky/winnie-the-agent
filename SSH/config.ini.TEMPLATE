@@ -897,6 +897,13 @@ stale_hours = 48
 #type_db = /geoip/GeoIP2-Anonymous-IP.mmdb
 #names = true                 ; words in the AS owner's name, low confidence
 
+# MITRE Engage labels: the Engage activities (goals, approaches, activities) the sensor
+# carried out for each record, worked out when a record is read from local data files
+# (detections/engage/). On by default; shown in the console and one line of the digest,
+# reported by python -m agents engage. Sends nothing. See docs/engage.md.
+#[engage]
+#enabled = true
+
 # Optional reverse DNS of each triage record's source address (python -m agents triage; also
 # run-all). One PTR query through the system resolver, then a forward lookup of the name;
 # the name is kept only when the forward answer holds the same address. The name is shown

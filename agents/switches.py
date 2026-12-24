@@ -77,6 +77,11 @@ def _netclass(raw: Optional[str]) -> Optional[bool]:
     return netclass.flag_value(raw)
 
 
+def _engage(raw: Optional[str]) -> Optional[bool]:
+    from agents import engage
+    return engage.flag_value(raw)
+
+
 def _rules(name: str) -> Callable[[Optional[str]], Optional[bool]]:
     def read(raw: Optional[str]) -> Optional[bool]:
         from agents import rulematch
@@ -179,6 +184,14 @@ SWITCHES: tuple[Switch, ...] = (
            on_note="With [actor] model on, the actor stage includes the network owner's name "
                    "in what it sends the analyst model.",
            off_note=ACTOR_MORE),
+    Switch("engage", "enabled", "MITRE Engage labels",
+           "Label each record with the MITRE Engage activities the sensor carried out, from "
+           "local data files.", True, (PIPELINE, CONSOLE_RESTART), _engage,
+           on_note="The console shows an Engage group on each record and in the Records "
+                   "filter, and the digest adds one line of Engage coverage. Nothing is "
+                   "sent anywhere.",
+           off_note="The console and new digests show no Engage activities; python -m "
+                    "agents engage still reports them."),
     Switch("rules", "yara_scan_events", "YARA over event text",
            "Scan event text with the YARA rules of the rule sources that are on, while rule "
            "matching runs.", True, (PIPELINE, LOOP_RESTART), _rules("yara_scan_events"),

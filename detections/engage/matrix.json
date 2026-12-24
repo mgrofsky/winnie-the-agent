@@ -1,0 +1,1160 @@
+{
+ "source": {
+  "name": "MITRE Engage",
+  "version": "1.0",
+  "repository": "https://github.com/mitre/engage",
+  "commit": "5ae09f6f7511ebb6d35d70a9107490900380d3d8",
+  "commit_date": "2024-04-01",
+  "license": "Apache-2.0"
+ },
+ "goals": [
+  {
+   "id": "EGO0001",
+   "name": "Expose",
+   "description": "Reveal the presence of ongoing adversary operations."
+  },
+  {
+   "id": "EGO0002",
+   "name": "Affect",
+   "description": "Negatively impact the adversaries operations."
+  },
+  {
+   "id": "EGO0003",
+   "name": "Elicit",
+   "description": "Learn about adversaries tactics, techniques, and procedures (TTPs)."
+  },
+  {
+   "id": "SGO0001",
+   "name": "Prepare",
+   "description": "Help the defender think about what they want to accomplish with operations."
+  },
+  {
+   "id": "SGO0002",
+   "name": "Understand",
+   "description": "Make sure that the defender is capturing, utilizing, and refining knowledge learned to improve the defender’s posture."
+  }
+ ],
+ "approaches": [
+  {
+   "id": "EAP0001",
+   "name": "Collect",
+   "description": "Gather adversary tools, observe tactics, and collect other raw intelligence about the adversary’s activity."
+  },
+  {
+   "id": "EAP0002",
+   "name": "Detect",
+   "description": "Establish or maintain awareness regarding adversary activity."
+  },
+  {
+   "id": "EAP0003",
+   "name": "Prevent",
+   "description": "Stop all or part of the adversary’s ability to conduct their operation as intended."
+  },
+  {
+   "id": "EAP0004",
+   "name": "Direct",
+   "description": "Encourage or discourage the adversary from conducting their operation as intended."
+  },
+  {
+   "id": "EAP0005",
+   "name": "Disrupt",
+   "description": "Impair an adversary’s ability to conduct their operation as intended."
+  },
+  {
+   "id": "EAP0006",
+   "name": "Reassure",
+   "description": "Add authenticity to deceptive components to convince an adversary that an environment is real."
+  },
+  {
+   "id": "EAP0007",
+   "name": "Motivate",
+   "description": "Encourage an adversary to conduct part or all of their mission."
+  },
+  {
+   "id": "SAP0001",
+   "name": "Plan",
+   "description": "Identify and align an operation with a desired end-state."
+  },
+  {
+   "id": "SAP0002",
+   "name": "Analyze",
+   "description": "Retrospective review of information gained from an operation ."
+  }
+ ],
+ "activities": [
+  {
+   "id": "EAC0001",
+   "name": "API Monitoring",
+   "description": "Monitor local APIs that might be used by adversary tools and activity.",
+   "type": "Engagement"
+  },
+  {
+   "id": "EAC0002",
+   "name": "Network Monitoring",
+   "description": "Monitor network traffic in order to detect adversary activity.",
+   "type": "Engagement"
+  },
+  {
+   "id": "EAC0003",
+   "name": "System Activity Monitoring",
+   "description": "Collect system activity logs that can reveal adversary activity.",
+   "type": "Engagement"
+  },
+  {
+   "id": "EAC0004",
+   "name": "Network Analysis",
+   "description": "Analyze network traffic to gain intelligence on communications between systems.",
+   "type": "Engagement"
+  },
+  {
+   "id": "EAC0005",
+   "name": "Lures",
+   "description": "Deceptive systems and artifacts intended to serve as decoys, breadcrumbs, or bait to elicit a specific response from the adversary.",
+   "type": "Engagement"
+  },
+  {
+   "id": "EAC0006",
+   "name": "Application Diversity",
+   "description": "Present the adversary with a variety of installed applications and services.",
+   "type": "Engagement"
+  },
+  {
+   "id": "EAC0007",
+   "name": "Network Diversity",
+   "description": "Use a diverse set of devices on the network to help establish the legitimacy of a deceptive network.",
+   "type": "Engagement"
+  },
+  {
+   "id": "EAC0008",
+   "name": "Burn-In",
+   "description": "Exercise a target system in a manner where it will generate desirable system artifacts.",
+   "type": "Engagement"
+  },
+  {
+   "id": "EAC0009",
+   "name": "Email Manipulation",
+   "description": "Modify the flow of email in the environment.",
+   "type": "Engagement"
+  },
+  {
+   "id": "EAC0010",
+   "name": "Peripheral Management",
+   "description": "Manage peripheral devices used on systems within the network for engagement purposes.",
+   "type": "Engagement"
+  },
+  {
+   "id": "EAC0011",
+   "name": "Pocket Litter",
+   "description": "Data used to support the engagement narrative.",
+   "type": "Engagement"
+  },
+  {
+   "id": "EAC0012",
+   "name": "Personas",
+   "description": "Create fictitious human user(s) through a combination of planted data and revealed behavior patterns.",
+   "type": "Engagement"
+  },
+  {
+   "id": "EAC0013",
+   "name": "Malware Detonation",
+   "description": "Execute malware under controlled conditions to analyze its functionality.",
+   "type": "Engagement"
+  },
+  {
+   "id": "EAC0014",
+   "name": "Software Manipulation",
+   "description": "Make changes to a system’s software properties and functions to achieve a desired effect.",
+   "type": "Engagement"
+  },
+  {
+   "id": "EAC0015",
+   "name": "Information Manipulation",
+   "description": "Conceal and reveal both facts and fictions to support a deception story",
+   "type": "Engagement"
+  },
+  {
+   "id": "EAC0016",
+   "name": "Network Manipulation",
+   "description": "Make changes to network properties and functions to achieve a desired effect.",
+   "type": "Engagement"
+  },
+  {
+   "id": "EAC0017",
+   "name": "Hardware Manipulation",
+   "description": "Alter the hardware configuration of a system to limit what an adversary can do with the device.",
+   "type": "Engagement"
+  },
+  {
+   "id": "EAC0018",
+   "name": "Security Controls",
+   "description": "Alter security controls to make the system more or less vulnerable to attack.",
+   "type": "Engagement"
+  },
+  {
+   "id": "EAC0019",
+   "name": "Baseline",
+   "description": "Identify key system elements to establish a baseline and be prepared to reset a system to that baseline when necessary.",
+   "type": "Engagement"
+  },
+  {
+   "id": "EAC0020",
+   "name": "Isolation",
+   "description": "Configure devices, systems, networks, etc. to contain activity and data, thus preventing the expansion of an engagement beyond desired limits.",
+   "type": "Engagement"
+  },
+  {
+   "id": "EAC0021",
+   "name": "Attack Vector Migration",
+   "description": "Move a malicious link, file, or device from its intended location to an engagement system or network for execution/use.",
+   "type": "Engagement"
+  },
+  {
+   "id": "EAC0022",
+   "name": "Artifact Diversity",
+   "description": "Present the adversary with a variety of network and system artifacts.",
+   "type": "Engagement"
+  },
+  {
+   "id": "EAC0023",
+   "name": "Introduced Vulnerabilities",
+   "description": "Intentionally introduce vulnerabilities into the environment for the adversary to exploit.",
+   "type": "Engagement"
+  },
+  {
+   "id": "SAC0001",
+   "name": "Operational Objective",
+   "description": "Define the objective of the desired end-state of your adversary engagement operations.",
+   "type": "Strategic"
+  },
+  {
+   "id": "SAC0002",
+   "name": "Persona Creation",
+   "description": "Plan and create a fictitious human user through a combination of planted data and revealed behavior patterns.",
+   "type": "Strategic"
+  },
+  {
+   "id": "SAC0003",
+   "name": "Storyboarding",
+   "description": "Plan and create the deception story.",
+   "type": "Strategic"
+  },
+  {
+   "id": "SAC0004",
+   "name": "Cyber Threat Intelligence",
+   "description": "The process of analyzing actionable knowledge about adversaries and their malicious activities, enabling defenders and their organizations to reduce harm through better security decision-making",
+   "type": "Strategic"
+  },
+  {
+   "id": "SAC0005",
+   "name": "Gating Criteria",
+   "description": "Define the set of events that would lead to the unnegotiable pause or conclusion to the operation.",
+   "type": "Strategic"
+  },
+  {
+   "id": "SAC0006",
+   "name": "After-Action Review",
+   "description": "Review of operational activities.",
+   "type": "Strategic"
+  },
+  {
+   "id": "SAC0012",
+   "name": "Engagement Environment",
+   "description": "Design the systems and network for the operation.",
+   "type": "Strategic"
+  },
+  {
+   "id": "SAC0009",
+   "name": "Threat Model",
+   "description": "A risk assessment that models organizational strengths and weaknesses",
+   "type": "Strategic"
+  }
+ ],
+ "goal_approaches": [
+  [
+   "EGO0001",
+   "EAP0001"
+  ],
+  [
+   "EGO0001",
+   "EAP0002"
+  ],
+  [
+   "EGO0002",
+   "EAP0003"
+  ],
+  [
+   "EGO0002",
+   "EAP0004"
+  ],
+  [
+   "EGO0002",
+   "EAP0005"
+  ],
+  [
+   "EGO0003",
+   "EAP0006"
+  ],
+  [
+   "EGO0003",
+   "EAP0007"
+  ],
+  [
+   "SGO0001",
+   "SAP0001"
+  ],
+  [
+   "SGO0002",
+   "SAP0002"
+  ]
+ ],
+ "approach_activities": [
+  [
+   "EAP0001",
+   "EAC0001"
+  ],
+  [
+   "EAP0001",
+   "EAC0002"
+  ],
+  [
+   "EAP0001",
+   "EAC0014"
+  ],
+  [
+   "EAP0001",
+   "EAC0003"
+  ],
+  [
+   "EAP0002",
+   "EAC0005"
+  ],
+  [
+   "EAP0002",
+   "EAC0013"
+  ],
+  [
+   "EAP0002",
+   "EAC0004"
+  ],
+  [
+   "EAP0003",
+   "EAC0019"
+  ],
+  [
+   "EAP0003",
+   "EAC0017"
+  ],
+  [
+   "EAP0003",
+   "EAC0020"
+  ],
+  [
+   "EAP0003",
+   "EAC0016"
+  ],
+  [
+   "EAP0003",
+   "EAC0018"
+  ],
+  [
+   "EAP0004",
+   "EAC0005"
+  ],
+  [
+   "EAP0004",
+   "EAC0013"
+  ],
+  [
+   "EAP0004",
+   "EAC0009"
+  ],
+  [
+   "EAP0004",
+   "EAC0021"
+  ],
+  [
+   "EAP0004",
+   "EAC0016"
+  ],
+  [
+   "EAP0004",
+   "EAC0010"
+  ],
+  [
+   "EAP0004",
+   "EAC0018"
+  ],
+  [
+   "EAP0004",
+   "EAC0014"
+  ],
+  [
+   "EAP0005",
+   "EAC0005"
+  ],
+  [
+   "EAP0005",
+   "EAC0020"
+  ],
+  [
+   "EAP0005",
+   "EAC0016"
+  ],
+  [
+   "EAP0005",
+   "EAC0014"
+  ],
+  [
+   "EAP0006",
+   "EAC0006"
+  ],
+  [
+   "EAP0006",
+   "EAC0022"
+  ],
+  [
+   "EAP0006",
+   "EAC0008"
+  ],
+  [
+   "EAP0006",
+   "EAC0009"
+  ],
+  [
+   "EAP0006",
+   "EAC0015"
+  ],
+  [
+   "EAP0006",
+   "EAC0007"
+  ],
+  [
+   "EAP0006",
+   "EAC0010"
+  ],
+  [
+   "EAP0006",
+   "EAC0011"
+  ],
+  [
+   "EAP0007",
+   "EAC0006"
+  ],
+  [
+   "EAP0007",
+   "EAC0022"
+  ],
+  [
+   "EAP0007",
+   "EAC0013"
+  ],
+  [
+   "EAP0007",
+   "EAC0015"
+  ],
+  [
+   "EAP0007",
+   "EAC0012"
+  ],
+  [
+   "EAP0007",
+   "EAC0007"
+  ],
+  [
+   "EAP0002",
+   "EAC0023"
+  ],
+  [
+   "EAP0004",
+   "EAC0023"
+  ],
+  [
+   "EAP0007",
+   "EAC0023"
+  ],
+  [
+   "SAP0001",
+   "SAC0004"
+  ],
+  [
+   "SAP0001",
+   "SAC0012"
+  ],
+  [
+   "SAP0001",
+   "SAC0005"
+  ],
+  [
+   "SAP0001",
+   "SAC0001"
+  ],
+  [
+   "SAP0001",
+   "SAC0002"
+  ],
+  [
+   "SAP0001",
+   "SAC0003"
+  ],
+  [
+   "SAP0001",
+   "SAC0009"
+  ],
+  [
+   "SAP0002",
+   "SAC0006"
+  ],
+  [
+   "SAP0002",
+   "SAC0004"
+  ],
+  [
+   "SAP0002",
+   "SAC0009"
+  ]
+ ],
+ "activity_techniques": {
+  "EAC0001": [
+   "T1007",
+   "T1016",
+   "T1033",
+   "T1049",
+   "T1070",
+   "T1082",
+   "T1083",
+   "T1091",
+   "T1106",
+   "T1132",
+   "T1134",
+   "T1202",
+   "T1216",
+   "T1218",
+   "T1220",
+   "T1485",
+   "T1496",
+   "T1553",
+   "T1556",
+   "T1559",
+   "T1564",
+   "T1569",
+   "T1614"
+  ],
+  "EAC0002": [
+   "T1008",
+   "T1011",
+   "T1020",
+   "T1021",
+   "T1029",
+   "T1030",
+   "T1041",
+   "T1048",
+   "T1052",
+   "T1071",
+   "T1090",
+   "T1095",
+   "T1102",
+   "T1105",
+   "T1132",
+   "T1205",
+   "T1498",
+   "T1537",
+   "T1557",
+   "T1567",
+   "T1570",
+   "T1571",
+   "T1572",
+   "T1599",
+   "T1600"
+  ],
+  "EAC0003": [
+   "T1003",
+   "T1036",
+   "T1053",
+   "T1070",
+   "T1078",
+   "T1080",
+   "T1091",
+   "T1092",
+   "T1098",
+   "T1110",
+   "T1112",
+   "T1133",
+   "T1136",
+   "T1137",
+   "T1207",
+   "T1490",
+   "T1495",
+   "T1531",
+   "T1552",
+   "T1555",
+   "T1562",
+   "T1566"
+  ],
+  "EAC0004": [
+   "T1001",
+   "T1011",
+   "T1020",
+   "T1029",
+   "T1041",
+   "T1048",
+   "T1052",
+   "T1074",
+   "T1132",
+   "T1537",
+   "T1567",
+   "T1573"
+  ],
+  "EAC0005": [
+   "T1003",
+   "T1005",
+   "T1007",
+   "T1011",
+   "T1012",
+   "T1016",
+   "T1018",
+   "T1020",
+   "T1021",
+   "T1025",
+   "T1027",
+   "T1029",
+   "T1030",
+   "T1033",
+   "T1039",
+   "T1040",
+   "T1041",
+   "T1046",
+   "T1047",
+   "T1048",
+   "T1049",
+   "T1052",
+   "T1053",
+   "T1056",
+   "T1057",
+   "T1068",
+   "T1069",
+   "T1072",
+   "T1074",
+   "T1078",
+   "T1080",
+   "T1083",
+   "T1087",
+   "T1098",
+   "T1102",
+   "T1110",
+   "T1111",
+   "T1114",
+   "T1119",
+   "T1123",
+   "T1125",
+   "T1132",
+   "T1133",
+   "T1135",
+   "T1137",
+   "T1176",
+   "T1185",
+   "T1187",
+   "T1189",
+   "T1190",
+   "T1199",
+   "T1203",
+   "T1210",
+   "T1211",
+   "T1212",
+   "T1213",
+   "T1219",
+   "T1220",
+   "T1221",
+   "T1480",
+   "T1485",
+   "T1491",
+   "T1518",
+   "T1526",
+   "T1528",
+   "T1529",
+   "T1530",
+   "T1531",
+   "T1535",
+   "T1537",
+   "T1538",
+   "T1539",
+   "T1550",
+   "T1552",
+   "T1554",
+   "T1555",
+   "T1557",
+   "T1558",
+   "T1560",
+   "T1563",
+   "T1567",
+   "T1578",
+   "T1580",
+   "T1589",
+   "T1590",
+   "T1591",
+   "T1592",
+   "T1594",
+   "T1595",
+   "T1601",
+   "T1602",
+   "T1606",
+   "T1613"
+  ],
+  "EAC0006": [
+   "T1010",
+   "T1021",
+   "T1056",
+   "T1068",
+   "T1072",
+   "T1137",
+   "T1190",
+   "T1203",
+   "T1210",
+   "T1211",
+   "T1212",
+   "T1219",
+   "T1496",
+   "T1505",
+   "T1518",
+   "T1525",
+   "T1531",
+   "T1553",
+   "T1554",
+   "T1560",
+   "T1562",
+   "T1578",
+   "T1613"
+  ],
+  "EAC0007": [
+   "T1018",
+   "T1040",
+   "T1046",
+   "T1133",
+   "T1135",
+   "T1499",
+   "T1530",
+   "T1538",
+   "T1580",
+   "T1595"
+  ],
+  "EAC0008": [
+   "T1005",
+   "T1012",
+   "T1016",
+   "T1049",
+   "T1057",
+   "T1078",
+   "T1082",
+   "T1114",
+   "T1133",
+   "T1185",
+   "T1530",
+   "T1592",
+   "T1602"
+  ],
+  "EAC0009": [
+   "T1114",
+   "T1119",
+   "T1566"
+  ],
+  "EAC0010": [
+   "T1025",
+   "T1052",
+   "T1091",
+   "T1092",
+   "T1120",
+   "T1123",
+   "T1125",
+   "T1135"
+  ],
+  "EAC0011": [
+   "T1003",
+   "T1005",
+   "T1007",
+   "T1010",
+   "T1012",
+   "T1016",
+   "T1018",
+   "T1020",
+   "T1025",
+   "T1033",
+   "T1039",
+   "T1040",
+   "T1046",
+   "T1047",
+   "T1049",
+   "T1056",
+   "T1057",
+   "T1069",
+   "T1078",
+   "T1082",
+   "T1083",
+   "T1087",
+   "T1113",
+   "T1114",
+   "T1115",
+   "T1119",
+   "T1120",
+   "T1123",
+   "T1124",
+   "T1125",
+   "T1133",
+   "T1135",
+   "T1185",
+   "T1213",
+   "T1217",
+   "T1219",
+   "T1485",
+   "T1497",
+   "T1518",
+   "T1526",
+   "T1530",
+   "T1538",
+   "T1555",
+   "T1557",
+   "T1563",
+   "T1565",
+   "T1566",
+   "T1580",
+   "T1589",
+   "T1590",
+   "T1591",
+   "T1592",
+   "T1595",
+   "T1598",
+   "T1600",
+   "T1602",
+   "T1613",
+   "T1614"
+  ],
+  "EAC0012": [
+   "T1033",
+   "T1069",
+   "T1078",
+   "T1083",
+   "T1087",
+   "T1092",
+   "T1098",
+   "T1113",
+   "T1119",
+   "T1125",
+   "T1199",
+   "T1204",
+   "T1212",
+   "T1217",
+   "T1219",
+   "T1531",
+   "T1555",
+   "T1566",
+   "T1589",
+   "T1593",
+   "T1594",
+   "T1598"
+  ],
+  "EAC0013": [
+   "T1027",
+   "T1047",
+   "T1092",
+   "T1204",
+   "T1216",
+   "T1218",
+   "T1219",
+   "T1220",
+   "T1221",
+   "T1561",
+   "T1569"
+  ],
+  "EAC0014": [
+   "T1001",
+   "T1005",
+   "T1006",
+   "T1007",
+   "T1012",
+   "T1016",
+   "T1018",
+   "T1027",
+   "T1033",
+   "T1040",
+   "T1046",
+   "T1047",
+   "T1049",
+   "T1053",
+   "T1057",
+   "T1059",
+   "T1069",
+   "T1072",
+   "T1082",
+   "T1083",
+   "T1087",
+   "T1091",
+   "T1106",
+   "T1110",
+   "T1119",
+   "T1120",
+   "T1124",
+   "T1129",
+   "T1134",
+   "T1135",
+   "T1140",
+   "T1197",
+   "T1201",
+   "T1202",
+   "T1216",
+   "T1217",
+   "T1218",
+   "T1220",
+   "T1485",
+   "T1486",
+   "T1496",
+   "T1518",
+   "T1531",
+   "T1554",
+   "T1559",
+   "T1560",
+   "T1561",
+   "T1564",
+   "T1569",
+   "T1573",
+   "T1578",
+   "T1613",
+   "T1614"
+  ],
+  "EAC0015": [
+   "T1001",
+   "T1005",
+   "T1007",
+   "T1010",
+   "T1011",
+   "T1016",
+   "T1020",
+   "T1025",
+   "T1027",
+   "T1029",
+   "T1030",
+   "T1039",
+   "T1041",
+   "T1047",
+   "T1048",
+   "T1049",
+   "T1052",
+   "T1080",
+   "T1082",
+   "T1083",
+   "T1087",
+   "T1113",
+   "T1114",
+   "T1115",
+   "T1119",
+   "T1123",
+   "T1124",
+   "T1125",
+   "T1132",
+   "T1135",
+   "T1201",
+   "T1204",
+   "T1213",
+   "T1217",
+   "T1480",
+   "T1482",
+   "T1485",
+   "T1486",
+   "T1491",
+   "T1497",
+   "T1530",
+   "T1537",
+   "T1538",
+   "T1561",
+   "T1565",
+   "T1567",
+   "T1593",
+   "T1594",
+   "T1596",
+   "T1597",
+   "T1598",
+   "T1600",
+   "T1602",
+   "T1614"
+  ],
+  "EAC0016": [
+   "T1008",
+   "T1011",
+   "T1018",
+   "T1020",
+   "T1021",
+   "T1029",
+   "T1030",
+   "T1039",
+   "T1040",
+   "T1041",
+   "T1046",
+   "T1048",
+   "T1052",
+   "T1071",
+   "T1080",
+   "T1090",
+   "T1095",
+   "T1102",
+   "T1104",
+   "T1105",
+   "T1111",
+   "T1119",
+   "T1123",
+   "T1125",
+   "T1132",
+   "T1135",
+   "T1187",
+   "T1200",
+   "T1205",
+   "T1219",
+   "T1498",
+   "T1499",
+   "T1530",
+   "T1537",
+   "T1563",
+   "T1567",
+   "T1568",
+   "T1570",
+   "T1571",
+   "T1572",
+   "T1573",
+   "T1580",
+   "T1595",
+   "T1599",
+   "T1610"
+  ],
+  "EAC0017": [
+   "T1113",
+   "T1123",
+   "T1125"
+  ],
+  "EAC0018": [
+   "T1005",
+   "T1008",
+   "T1011",
+   "T1014",
+   "T1020",
+   "T1029",
+   "T1030",
+   "T1039",
+   "T1041",
+   "T1047",
+   "T1048",
+   "T1052",
+   "T1055",
+   "T1059",
+   "T1068",
+   "T1070",
+   "T1072",
+   "T1080",
+   "T1091",
+   "T1092",
+   "T1098",
+   "T1110",
+   "T1111",
+   "T1112",
+   "T1134",
+   "T1135",
+   "T1136",
+   "T1187",
+   "T1197",
+   "T1199",
+   "T1200",
+   "T1203",
+   "T1207",
+   "T1210",
+   "T1211",
+   "T1212",
+   "T1213",
+   "T1222",
+   "T1489",
+   "T1525",
+   "T1528",
+   "T1530",
+   "T1531",
+   "T1535",
+   "T1537",
+   "T1539",
+   "T1542",
+   "T1543",
+   "T1546",
+   "T1548",
+   "T1550",
+   "T1553",
+   "T1556",
+   "T1558",
+   "T1562",
+   "T1563",
+   "T1567",
+   "T1574",
+   "T1599",
+   "T1600",
+   "T1601",
+   "T1602",
+   "T1606",
+   "T1609",
+   "T1611",
+   "T1612"
+  ],
+  "EAC0019": [
+   "T1014",
+   "T1037",
+   "T1112",
+   "T1136",
+   "T1137",
+   "T1176",
+   "T1480",
+   "T1490",
+   "T1505",
+   "T1543",
+   "T1546",
+   "T1547",
+   "T1561",
+   "T1601"
+  ],
+  "EAC0020": [
+   "T1091",
+   "T1092",
+   "T1105",
+   "T1195",
+   "T1200",
+   "T1204"
+  ],
+  "EAC0021": [
+   "T1091",
+   "T1092",
+   "T1104",
+   "T1195",
+   "T1204",
+   "T1554",
+   "T1566"
+  ],
+  "EAC0022": [
+   "T1057",
+   "T1059",
+   "T1069",
+   "T1078",
+   "T1083",
+   "T1087",
+   "T1120",
+   "T1176",
+   "T1221",
+   "T1222",
+   "T1482",
+   "T1486",
+   "T1489",
+   "T1526",
+   "T1529",
+   "T1552",
+   "T1564",
+   "T1592",
+   "T1601",
+   "T1602",
+   "T1606"
+  ],
+  "EAC0023": [
+   "T1040",
+   "T1046",
+   "T1068",
+   "T1072"
+  ]
+ }
+}

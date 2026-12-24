@@ -45,6 +45,12 @@ A record page shows the **Actor assessment** of the record's source, and the Rec
 shows each source's label and an **Actor** filter group; see
 [actor-assessment.md](actor-assessment.md).
 
+With `[engage] enabled` on (the default), a record page has an **Engage** section (each
+MITRE Engage activity the sensor carried out, its approaches and goals, the record's ATT&CK
+techniques MITRE maps to it, and the features that carried it out), and the Records filter
+bar has an **Engage** group that narrows the list to records with one activity
+(`engage=EAC0005` in the route); see [engage.md](engage.md).
+
 The routes behind the Queue screen's bulk decision (`POST /api/queue/bulk`) and the Rules
 screen, and their audit records, are in [operations.md](operations.md#turning-actions-on)
 and [operations.md](operations.md#rules).
@@ -194,8 +200,8 @@ disk with its folder.
 
 The Feature switches part, above Configuration, turns a short, fixed list of features on or
 off without editing `config.ini`: indicators, behaviour rules, the network class and its
-owner names, YARA over event text, STIX indicators in the feed store, the actor assessment,
-and Suricata rule titles. The list and what
+owner names, the MITRE Engage labels, YARA over event text, STIX indicators in the feed
+store, the actor assessment, and Suricata rule titles. The list and what
 is never switched are in [configuration.md](configuration.md#feature-switches). The choices
 are stored in `settings.toml` in the state folder.
 

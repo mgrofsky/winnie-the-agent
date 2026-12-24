@@ -82,6 +82,7 @@ from typing import Callable, Optional
 from pydantic import ValidationError
 
 from agents import actor, analyses, identity, knownsources, ruletitles, triage
+from agents import engage as engage_mod
 from agents.budget import ip_key
 from agents.chain import source_key
 from agents.feeds import FeedsSettings
@@ -639,6 +640,7 @@ class _Signals:
     identity: tuple[str, str] = ("unidentified", "Unidentified")   # (class, label)
     net: str = ""                            # network class of the source, or empty
     actor: str = ""                          # the source's actor assessment key, or empty
+    engage: frozenset[str] = frozenset()     # MITRE Engage activity ids (``agents.engage``)
 
 
 FEED_SIGNAL_PREFIX = "feed."
@@ -720,7 +722,18 @@ def _net_of(r: TriageRecord) -> str:
     return g.netclass.klass if g is not None and g.netclass is not None else ""
 
 
-def _signals_of(r: TriageRecord, kinds: Optional[dict] = None) -> _Signals:
+def _engage_of(r: TriageRecord, data) -> frozenset[str]:
+    """The MITRE Engage activity ids of a record; none with the labels off or when they
+    cannot be worked out."""
+    if data is None:
+        return frozenset()
+    try:
+        return engage_mod.activity_ids(r, data)
+    except Exception:  # noqa: BLE001 - display only
+        return frozenset()
+
+
+def _signals_of(r: TriageRecord, kinds: Optional[dict] = None, engage=None) -> _Signals:
     frameworks: dict[str, str] = {}
     for m in r.indicator_matches:
         if m.framework and FRAMEWORK_RE.fullmatch(m.framework):
@@ -774,7 +787,8 @@ def _signals_of(r: TriageRecord, kinds: Optional[dict] = None) -> _Signals:
                     feed_ids=frozenset(feeds), rule_ids=frozenset(rules),
                     operator_ids=frozenset(b.id for b in r.behaviours
                                            if b.origin == "operator"),
-                    identity=_identity_of(r, kinds), net=_net_of(r))
+                    identity=_identity_of(r, kinds), net=_net_of(r),
+                    engage=_engage_of(r, engage))
 
 
 def _identity_of(r: TriageRecord, kinds: Optional[dict] = None) -> tuple[str, str]:
@@ -799,9 +813,10 @@ def _signals_view(sig: _Signals) -> dict:
             "identity": _identity_view(sig.identity)}
 
 
-def _facets(groups: dict[str, list[_Signals]]) -> dict:
+def _facets(groups: dict[str, list[_Signals]], engage=None) -> dict:
     """Framework, technique and signal entries with their record counts, most first, each
-    group counted over the records ``groups`` names for it."""
+    group counted over the records ``groups`` names for it. With ``engage``
+    (``agents.engage.Engage``), the MITRE Engage activities in matrix order."""
     frameworks: Counter = Counter()
     framework_names: dict[str, str] = {}
     for sig in groups["framework"]:
@@ -859,6 +874,13 @@ def _facets(groups: dict[str, list[_Signals]]) -> dict:
     if actors:
         out["actors"] = [{"key": k, "label": actor.LABELS[k], "records": actors[k]}
                          for k in actor.KEYS if actors[k]]
+    # MITRE Engage activities (``agents.engage``): present only with the labels on.
+    if engage is not None:
+        acts: Counter = Counter()
+        for sig in groups.get("engage", ()):
+            acts.update(sig.engage)
+        out["engage"] = [{"id": k, "name": a.name, "records": acts[k]}
+                         for k, a in engage.activities.items() if acts[k]]
     return out
 
 
@@ -1239,6 +1261,10 @@ class Api:
     # value this console runs on, as read at start.
     switch_config: Optional[Callable[[], object]] = None
     switch_running: Optional[dict] = None
+    # The MITRE Engage data (``agents.engage.Engage``) with ``[engage]`` on: each record
+    # page lists its Engage activities and the Records filter has an Engage group. None
+    # leaves both out.
+    engage: Optional[object] = None
 
     def __post_init__(self) -> None:
         self._sightings = SightingsReader(self.sightings.file(self.paths.state), self.sightings)
@@ -1509,7 +1535,7 @@ class Api:
         actors = actor.load_all(self.paths.reports) if self.actor_enabled else {}
         signals = {}
         for r in records:
-            sig = _signals_of(self._shown(r), self._rule_kinds)
+            sig = _signals_of(self._shown(r), self._rule_kinds, self.engage)
             found = actors.get(source_group(r.src_ip)) if actors and r.id not in known else None
             signals[r.id] = dataclasses.replace(sig, actor=found.assessment) if found else sig
         full = self._built(records, signals, known, actors)
@@ -1908,7 +1934,11 @@ class Api:
             # With [actor] off the filter does not exist: the value is ignored, as before.
             query = {k: v for k, v in query.items() if k != "actor"}
         mask = self._masker()
-        items, facets = self._signal_filter(items, self._actor_signals(items, recs, mask), query)
+        if self.engage is None:
+            # With the Engage labels off the filter does not exist: the value is ignored.
+            query = {k: v for k, v in query.items() if k != "engage"}
+        items, facets = self._signal_filter(items, self._actor_signals(items, recs, mask), query,
+                                            self.engage)
         page = paginate(items, query)
         page["items"] = [self._listed(r, recs, mask) for r in page["items"]]
         page["facets"] = facets
@@ -1953,16 +1983,18 @@ class Api:
 
     @staticmethod
     def _signal_filter(items: list[TriageRecord], index: dict[str, _Signals],
-                       query: dict[str, str]) -> tuple[list[TriageRecord], dict]:
+                       query: dict[str, str], engage=None) -> tuple[list[TriageRecord], dict]:
         """``items`` narrowed by ``framework`` (exact, any case), ``technique`` (an id; a
         technique also matches its sub-techniques), ``behaviour`` (a behaviour or listed
         trap signal id), ``indicator`` (an indicator id), ``feed`` (``feed.<feed id>`` or
         ``malware.<family>``), ``rule`` (``rule.<source id>.<rule id>``, ``rule.incomplete``
         or ``attack.<technique>``), ``signal`` (an id of any of those four kinds),
         ``identity`` (a class of ``agents.identity``), ``net`` (a network class of
-        ``agents.netclass``) and ``actor`` (an actor assessment key of ``agents.actor``),
-        and the facets of what remains. Each facet group is counted over the records that
-        match every filter but its own, so an entry's count is the list it selects."""
+        ``agents.netclass``), ``actor`` (an actor assessment key of ``agents.actor``) and
+        ``engage`` (a MITRE Engage activity id of ``engage``, the loaded
+        ``agents.engage.Engage``), and the facets of what remains. Each facet group is
+        counted over the records that match every filter but its own, so an entry's count
+        is the list it selects."""
         framework = (query.get("framework") or "").strip()
         technique = (query.get("technique") or "").strip().upper()
         signal = (query.get("signal") or "").strip()
@@ -1977,6 +2009,10 @@ class Api:
             raise _BadQuery
         who = (query.get("actor") or "").strip()
         if who and who not in actor.KEYS:
+            raise _BadQuery
+        act = (query.get("engage") or "").strip()
+        if act and (engage is None or not engage_mod.ACTIVITY_RE.fullmatch(act)
+                    or act not in engage.activities):
             raise _BadQuery
         if framework and not FRAMEWORK_RE.fullmatch(framework):
             raise _BadQuery
@@ -1996,7 +2032,8 @@ class Api:
                  "signal": (lambda s: signal in s.signal_ids) if signal else None,
                  "identity": (lambda s: s.identity[0] == ident) if ident else None,
                  "net": (lambda s: s.net == net) if net else None,
-                 "actor": (lambda s: s.actor == who) if who else None}
+                 "actor": (lambda s: s.actor == who) if who else None,
+                 "engage": (lambda s: act in s.engage) if act else None}
         pairs = [(r, index[r.id]) for r in items]
 
         def keep(*but: str) -> list[tuple[TriageRecord, _Signals]]:
@@ -2010,7 +2047,7 @@ class Api:
                      if any(signal in getattr(p[1], attr) for p in pairs)), "") if signal else ""
         groups = {k: [p[1] for p in (keep(k, "signal") if k == home else keep(k))]
                   for k in tests if k != "signal"}
-        return [p[0] for p in keep()], _facets(groups)
+        return [p[0] for p in keep()], _facets(groups, engage)
 
     def record(self, query: dict[str, str], rid: str) -> tuple[int, object]:
         r = self._record_id(rid)
@@ -2046,6 +2083,11 @@ class Api:
         if r.src_geo is not None:
             out.update(geo=geo_view(r.src_geo), geo_stored=stored)
         out["identity"] = _identity_view(_identity_of(r, self._rule_kinds))
+        if self.engage is not None:
+            try:
+                out["engage"] = engage_mod.for_record(r, self.engage)
+            except Exception:  # noqa: BLE001 - display only
+                out["engage"] = []
         known = self._records.get().known.get(r.id)
         if known is not None:
             out["known_source"] = known

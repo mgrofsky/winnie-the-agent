@@ -1222,6 +1222,56 @@ def test_the_record_page_and_findings_carry_the_identity(api, tree, signals):
     assert "findings" not in plain
 
 
+# ---- MITRE Engage ----------------------------------------------------------------------------
+
+@pytest.fixture
+def engage_api(tree):
+    from agents import engage
+
+    return Api(tree.api_paths(), cache_seconds=0, engage=engage.load())
+
+
+def test_engage_facet_counts_records_per_activity(engage_api, tree, signals):
+    body = ok(engage_api, "/api/records", per=200)
+    got = {f["id"]: f["records"] for f in body["facets"]["engage"]}
+    assert got["EAC0002"] == body["total"]                  # every record: the event log
+    assert got["EAC0004"] == 3                              # behaviour or indicator matches
+    order = [f["id"] for f in body["facets"]["engage"]]
+    assert order == sorted(order)
+    assert next(f for f in body["facets"]["engage"] if f["id"] == "EAC0005")["name"] == "Lures"
+
+
+@pytest.mark.parametrize("query,expected", [
+    ({"engage": "EAC0004"}, {"artex_a", "artex_b", "plain"}),
+    ({"engage": "EAC0004", "framework": "ARTEX"}, {"artex_a", "artex_b"}),
+    ({"engage": "EAC0013"}, set()),                         # never carried out
+])
+def test_engage_filter(engage_api, tree, signals, query, expected):
+    body = ok(engage_api, "/api/records", **query, per=200)
+    assert names_of(body, tree, signals) == expected and body["total"] == len(expected)
+
+
+@pytest.mark.parametrize("value", ["EAC9999", "eac0005", "T1110", "<b>", "EAC0005\tx", "x" * 70])
+def test_bad_engage_filters_are_400(engage_api, signals, value):
+    assert engage_api.get("/api/records", {"engage": value}) == (400, {"error": "bad query"})
+
+
+def test_the_record_page_lists_its_engage_activities(engage_api, tree, signals):
+    body = ok(engage_api, f"/api/records/{signals['artex_b']}")
+    acts = {a["id"]: a for a in body["engage"]}
+    assert {"EAC0002", "EAC0004", "EAC0005"} <= set(acts)
+    assert acts["EAC0005"]["techniques"] == [{"id": "T1110", "name": "Brute Force"}]
+    assert [g["name"] for g in acts["EAC0005"]["goals"]] == ["Expose", "Affect"]
+    assert {f["name"] for f in acts["EAC0004"]["features"]} == {"behaviour_rules"}
+
+
+def test_without_engage_data_there_is_no_engage_group(api, tree, signals):
+    body = ok(api, "/api/records", per=200)
+    assert "engage" not in body["facets"]
+    assert ok(api, "/api/records", engage="EAC9999", per=200)["total"] == body["total"]
+    assert "engage" not in ok(api, f"/api/records/{signals['artex_b']}")
+
+
 def test_configured_rule_kinds_name_an_old_match_of_a_custom_rule(tree):
     from agents.behaviours import BehaviourMatch
 

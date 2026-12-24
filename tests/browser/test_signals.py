@@ -52,7 +52,8 @@ def test_a_signal_filters_the_records_sets_the_hash_and_survives_reload(signed_i
     open_section(page, lab.base_url, "#/records")
     # One group per kind after "What this is" and "Network", most records first in each.
     expect(bar(page).locator(".filterbar-button")).to_have_text(
-        ["What this is", "Network", "Frameworks", "Techniques", "Behaviours", "Indicators"])
+        ["What this is", "Network", "Frameworks", "Techniques", "Engage", "Behaviours",
+         "Indicators"])
     group = open_group(page, "Frameworks")
     artex = group.get_by_role("button", name=re.compile(r"^ARTEX \d+$"))
     expect(artex).to_have_attribute("aria-pressed", "false")
